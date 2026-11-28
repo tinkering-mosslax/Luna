@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Purrca</title>
+  <link rel="stylesheet" href="chat.css" />
+</head>
+<body>
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <img src="cat-face.svg" alt="" class="avatar" data-tauri-drag-region />
+      <div data-tauri-drag-region>
+        <div class="name" data-tauri-drag-region>Purrca</div>
+        <div class="status" id="status" data-tauri-drag-region>Napping</div>
+      </div>
+    </div>
+    <div class="win-buttons">
+      <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-min" title="Minimise" aria-label="Minimise">
+        <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+      </button>
+      <button class="icon-btn close" id="btn-close" title="Close (the cat keeps running)" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="context" id="context">
+    <button class="context-summary" id="context-summary" aria-expanded="false">
+      <span id="summary-text">Choose a project</span>
+      <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div class="picker" id="picker">
+      <label>Project
+        <select id="sel-project"></select>
+      </label>
+      <label>Worktree
+        <select id="sel-worktree"></select>
+      </label>
+      <div class="field">
+        <span class="field-label">Agent</span>
+        <div class="segmented" id="sel-agent" role="radiogroup">
+          <button data-agent="claude" role="radio">Claude Code</button>
+          <button data-agent="pi" role="radio">Pi</button>
+        </div>
+      </div>
+      <label>Conversation
+        <select id="sel-conversation"></select>
+      </label>
+      <label class="check" id="fork-row" hidden>
+        <input type="checkbox" id="sel-fork" />
+        <span>Open a copy (leave the original untouched)</span>
+      </label>
+      <p class="hint" id="picker-hint"></p>
+    </div>
+  </section>
+
+  <main class="messages" id="messages" aria-live="polite"></main>
+
+  <footer class="composer">
+    <div class="composer-box">
+      <textarea id="input" rows="1" placeholder="Message your agent…"></textarea>
+      <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
+        <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+      </button>
+    </div>
+    <div class="composer-note" id="composer-note"></div>
+  </footer>
+
+  <div class="sheet" id="settings" hidden>
+    <div class="sheet-head">
+      <h2>Settings</h2>
+      <button class="icon-btn" id="btn-settings-close" aria-label="Close settings">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+      <h3>Claude Code approvals</h3>
+      <div class="radios" id="set-perm">
+        <label><input type="radio" name="perm" value="ask" /> <span><b>Ask me</b> — Allow / Deny buttons for commands and edits</span></label>
+        <label><input type="radio" name="perm" value="acceptEdits" /> <span><b>Auto-approve file edits</b>, ask for commands</span></label>
+        <label><input type="radio" name="perm" value="bypass" /> <span><b>Allow everything</b> — like Orca's default (no questions)</span></label>
+      </div>
+      <p class="hint">Pi never asks before running commands, in Orca or here.</p>
+
+      <h3>Memory</h3>
+      <label class="row">Close the agent after
+        <input type="number" id="set-idle" min="0" max="240" step="1" /> idle minutes
+      </label>
+      <p class="hint">The next message picks the conversation back up. 0 keeps it running.</p>
+
+      <h3>The cat</h3>
+      <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam around the screen</span></label>
+      <label class="switch"><input type="checkbox" id="set-floor" /> <span>Stay on the bottom edge</span></label>
+      <label class="row">Speed <input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
+      <label class="row">Size <input type="range" id="set-scale" min="0.7" max="1.6" step="0.05" /></label>
+      <button class="link-btn" id="btn-home">Bring the cat back to the corner</button>
+
+      <h3>Windows</h3>
+      <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start Purrca when I sign in</span></label>
+
+      <h3>Projects</h3>
+      <p class="hint" id="orca-status"></p>
+      <ul class="folder-list" id="extra-list"></ul>
+      <div class="add-row">
+        <input type="text" id="extra-input" placeholder="Add a folder, e.g. F:\Projects\My App" />
+        <button class="btn" id="btn-add-folder">Add</button>
+      </div>
+
+      <h3>Programs</h3>
+      <label class="stack">Claude Code
+        <input type="text" id="set-claude-path" placeholder="Found automatically" />
+      </label>
+      <label class="stack">Pi
+        <input type="text" id="set-pi-path" placeholder="Found automatically" />
+      </label>
+      <p class="hint">Leave empty unless Purrca can't find the program.</p>
+
+      <div class="sheet-actions">
+        <button class="btn primary" id="btn-save-settings">Save</button>
+        <button class="btn danger" id="btn-quit">Quit Purrca</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="chat.js"></script>
+</body>
+</html>

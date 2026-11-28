@@ -1,0 +1,265 @@
+//! Tests against the real tools. Run with:
+//!   cargo test -- --test-threads=1            (fast tests)
+//!   cargo test -- --ignored --test-threads=1  (needs `claude` / `pi` installed and logged in)
+
+use crate::agent::{lock, Agent, SharedAgent, Snapshot};
+use crate::config::{Config, Selection};
+use crate::{projects, sessions};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("purrca-test-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Keep Purrca's own config out of the real user folder.
+fn isolate_config() {
+    let d = temp_dir("config");
+    std::env::set_var("XDG_CONFIG_HOME", &d);
+}
+
+fn new_agent(cfg: Config) -> SharedAgent {
+    Agent::new(Box::new(|_, _| {}), cfg)
+}
+
+fn wait_until<F: Fn(&Snapshot) -> bool>(a: &SharedAgent, secs: u64, f: F) -> Snapshot {
+    let start = Instant::now();
+    loop {
+        let s = a.snapshot();
+        if f(&s) {
+            return s;
+        }
+        if start.elapsed() > Duration::from_secs(secs) {
+            panic!("timed out; items: {:#?}", s.items);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn reads_orca_project_list_from_sqlite() {
+    let root = temp_dir("orca");
+    std::env::set_var("XDG_CONFIG_HOME", &root);
+    let orca = root.join("orca");
+    let prof = orca.join("profiles").join("p1");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(orca.join("orca-profile-index.json"), r#"{"schemaVersion":1,"activeProfileId":"p1","profiles":[]}"#).unwrap();
+    let real = temp_dir("orca-proj");
+    let repos = serde_json::json!([
+        { "id": "a", "path": real.to_string_lossy(), "displayName": "Second Brain", "kind": "git" },
+        { "id": "b", "path": "/does/not/exist", "displayName": "Gone" },
+        { "id": "c", "path": real.to_string_lossy(), "displayName": "Remote", "connectionId": "ssh-1" }
+    ]);
+    let conn = rusqlite::Connection::open(prof.join("profile-state.db")).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, domain_version INTEGER NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO profile_state_documents VALUES ('repos', ?1, 1, 1, 0, 'x')",
+        [repos.to_string()],
+    )
+    .unwrap();
+    // Keep the connection open (like a running Orca) while we read.
+    let list = projects::list_projects(&[]);
+    assert_eq!(list.projects.len(), 1, "{:?}", list);
+    assert_eq!(list.projects[0].name, "Second Brain");
+    assert_eq!(list.projects[0].source, "orca");
+    drop(conn);
+}
+
+#[test]
+fn lists_git_worktrees() {
+    let repo = temp_dir("git");
+    let run = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+        assert!(o.status.success(), "{:?}", String::from_utf8_lossy(&o.stderr));
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"]);
+    let wt = repo.parent().unwrap().join(format!("purrca-wt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&wt);
+    run(&["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+    let list = projects::list_worktrees(repo.to_str().unwrap());
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(list[0].is_main);
+    assert_eq!(list[0].name, "main");
+    assert_eq!(list[1].name, "feature");
+    let _ = std::fs::remove_dir_all(&wt);
+}
+
+#[test]
+fn folder_without_git_is_its_own_worktree() {
+    let d = temp_dir("plain");
+    let list = projects::list_worktrees(d.to_str().unwrap());
+    assert_eq!(list.len(), 1);
+    assert!(list[0].is_main);
+}
+
+#[test]
+#[ignore]
+fn claude_code_end_to_end() {
+    isolate_config();
+    let work = temp_dir("claude-work");
+    let cwd = work.to_string_lossy().to_string();
+    let a = new_agent(Config::default());
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "claude".into(), ..Default::default() });
+
+    // 1. A command needs approval; approve it from "the UI".
+    a.send("Use the Bash tool to run exactly this command: echo purrca-ok > out.txt   Then reply with only the word DONE.".into())
+        .unwrap();
+    let s = wait_until(&a, 120, |s| s.items.iter().any(|i| i.role == "permission") || !s.busy);
+    let perm = s.items.iter().find(|i| i.role == "permission").expect("expected an approval request");
+    let rid = perm.meta["requestId"].as_str().unwrap().to_string();
+    assert!(perm.text.contains("echo purrca-ok"), "{}", perm.text);
+    a.answer_permission(&rid, "allow").unwrap();
+    let s = wait_until(&a, 120, |s| !s.busy);
+    assert!(work.join("out.txt").exists(), "command didn't run: {:#?}", s.items);
+    let reply: String = s.items.iter().filter(|i| i.role == "assistant").map(|i| i.text.clone()).collect();
+    assert!(reply.contains("DONE"), "{:#?}", s.items);
+    let session_id = s.selection.conversation.clone();
+    assert!(!session_id.is_empty(), "session id wasn't captured");
+
+    // 2. The conversation shows up in the list for this folder.
+    let convs = sessions::list_conversations("claude", &cwd);
+    assert!(convs.iter().any(|c| c.id == session_id && !c.title.is_empty()), "{convs:?}");
+
+    // 3. Re-selecting it (what happens after an idle shutdown or app restart) shows history and resumes.
+    let snap = a.select(s.selection.clone());
+    assert!(!snap.running);
+    assert!(snap.items.iter().any(|i| i.role == "user" && i.text.contains("purrca-ok")), "{:#?}", snap.items);
+    a.send("What single word did you reply with in your previous message? Answer with just that word.".into()).unwrap();
+    let s = wait_until(&a, 120, |s| !s.busy);
+    let last = s.items.iter().rev().find(|i| i.role == "assistant").unwrap();
+    assert!(last.text.contains("DONE"), "resume lost context: {:#?}", s.items);
+    assert_eq!(s.selection.conversation, session_id, "resume should keep the same session");
+
+    // 4. Denying works too.
+    a.send("Use the Bash tool to run: echo second > second.txt".into()).unwrap();
+    let s = wait_until(&a, 120, |s| s.items.iter().any(|i| i.role == "permission" && i.meta["status"] == "pending") || !s.busy);
+    if let Some(p) = s.items.iter().find(|i| i.role == "permission" && i.meta["status"] == "pending") {
+        a.answer_permission(p.meta["requestId"].as_str().unwrap(), "deny").unwrap();
+    }
+    wait_until(&a, 120, |s| !s.busy);
+    assert!(!work.join("second.txt").exists());
+
+    // 5. Stop button interrupts a long reply.
+    a.send("Count slowly from 1 to 300, one number per line.".into()).unwrap();
+    wait_until(&a, 60, |s| s.items.last().map(|i| i.role == "assistant" && i.text.len() > 20).unwrap_or(false));
+    a.interrupt();
+    let s = wait_until(&a, 60, |s| !s.busy);
+    let counted = s.items.iter().rev().find(|i| i.role == "assistant").unwrap();
+    assert!(!counted.text.contains("300"), "interrupt didn't stop it");
+
+    a.shutdown();
+    assert!(lock(&a.inner).sel.conversation == session_id);
+}
+
+#[test]
+#[ignore]
+fn pi_rpc_basics() {
+    isolate_config();
+    let work = temp_dir("pi-work");
+    let cwd = work.to_string_lossy().to_string();
+    let a = new_agent(Config::default());
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    a.send("Say hello".into()).unwrap();
+    // Without an API key Pi reports an error — the point is that we get a clean
+    // answer back and don't hang.
+    let s = wait_until(&a, 90, |s| !s.busy);
+    println!("{:#?}", s.items);
+    assert!(s.items.iter().any(|i| i.role == "assistant" || i.role == "error"), "{:#?}", s.items);
+    a.shutdown();
+}
+
+/// A stand-in for `pi --mode rpc` that replays the documented event shapes.
+#[cfg(unix)]
+#[test]
+fn pi_streaming_with_fake_pi() {
+    use std::os::unix::fs::PermissionsExt;
+    isolate_config();
+    let work = temp_dir("fakepi-work");
+    let cwd = work.to_string_lossy().to_string();
+    let script = work.join("fake-pi");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+def out(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] == "get_state":
+        out({"id": c.get("id"), "type": "response", "command": "get_state", "success": True, "data": {"sessionFile": "/tmp/fake-session.jsonl", "sessionId": "s1"}})
+    elif c["type"] == "prompt":
+        out({"id": c.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        out({"type": "agent_start"})
+        out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_start", "contentIndex": 0}})
+        for d in ["Hel", "lo ", "there"]:
+            out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": d}})
+        out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_end", "contentIndex": 0, "content": "Hello there"}})
+        out({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {"command": "ls -la"}})
+        out({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash", "result": {}, "isError": True})
+        out({"type": "extension_ui_request", "id": "u1", "method": "confirm", "title": "Proceed?"})
+        out({"type": "agent_end", "messages": [], "willRetry": False})
+        out({"type": "agent_settled", "aborted": False})
+    elif c["type"] == "extension_ui_response":
+        sys.stderr.write("got ui response cancelled=%s\n" % c.get("cancelled"))
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() };
+    let a = new_agent(cfg);
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    a.send("hi".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    let texts: Vec<(&str, &str)> = s.items.iter().map(|i| (i.role.as_str(), i.text.as_str())).collect();
+    assert!(texts.contains(&("assistant", "Hello there")), "{texts:?}");
+    assert!(texts.contains(&("tool", "bash · ls -la")), "{texts:?}");
+    let tool = s.items.iter().find(|i| i.role == "tool").unwrap();
+    assert_eq!(tool.meta["failed"], true);
+    assert_eq!(s.selection.conversation, "/tmp/fake-session.jsonl");
+    // Second message on the same process works.
+    a.send("again".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert_eq!(s.items.iter().filter(|i| i.role == "assistant").count(), 2);
+    a.shutdown();
+}
+
+#[test]
+fn pi_session_files_are_listed_and_read() {
+    let root = temp_dir("pisessions");
+    std::env::set_var("PI_CODING_AGENT_SESSION_DIR", &root);
+    let cwd = "/home/me/Second Brain";
+    let dir = root.join(sessions::pi_folder_name(cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("2026-11-28T10-00-00-000Z_abc.jsonl");
+    let lines = [
+        r#"{"type":"session","version":3,"id":"abc","timestamp":"2026-11-28T10:00:00.000Z","cwd":"/home/me/Second Brain"}"#,
+        r#"{"type":"message","id":"m0","parentId":null,"timestamp":"x","message":{"role":"system","content":"","sections":{}}}"#,
+        r#"{"type":"message","id":"m1","parentId":"m0","timestamp":"x","message":{"role":"user","content":"Tidy my notes","timestamp":1}}"#,
+        r#"{"type":"message","id":"m2","parentId":"m1","timestamp":"x","message":{"role":"assistant","content":[{"type":"text","text":"Sure!"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"stopReason":"toolUse","timestamp":2}}"#,
+        r#"{"type":"message","id":"m3","parentId":"m2","timestamp":"x","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"a.md"}],"isError":false,"timestamp":3}}"#,
+        r#"{"type":"session_info","id":"i1","parentId":"m3","timestamp":"x","name":"Notes cleanup"}"#,
+    ];
+    std::fs::write(&file, lines.join("\n")).unwrap();
+    let convs = sessions::list_conversations("pi", cwd);
+    assert_eq!(convs.len(), 1);
+    assert_eq!(convs[0].title, "Notes cleanup");
+    let hist = sessions::load_history("pi", cwd, &convs[0].id, 40);
+    let flat: Vec<(String, String)> = hist.into_iter().map(|h| (h.role, h.text)).collect();
+    assert_eq!(
+        flat,
+        vec![
+            ("user".into(), "Tidy my notes".into()),
+            ("assistant".into(), "Sure!".into()),
+            ("tool".into(), "bash · ls".into())
+        ]
+    );
+    std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
+}

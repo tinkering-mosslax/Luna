@@ -1,0 +1,551 @@
+mod agent;
+mod config;
+mod projects;
+mod sessions;
+mod util;
+
+#[cfg(test)]
+mod tests;
+
+use agent::{lock, Agent, SharedAgent, Snapshot};
+use config::{Config, Selection};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+const CAT_W: f64 = 150.0;
+const CAT_H: f64 = 130.0;
+
+// ---------- the cat's walking engine ----------
+
+#[derive(Default)]
+struct WalkState {
+    /// Target top-left corner of the cat window, in physical pixels.
+    target: Option<(f64, f64)>,
+    /// Logical pixels per second.
+    speed: f64,
+    /// Sub-pixel position so slow walking stays smooth.
+    exact: Option<(f64, f64)>,
+}
+
+struct Walker(Arc<Mutex<WalkState>>);
+
+fn start_walker(app: AppHandle, state: Arc<Mutex<WalkState>>) {
+    std::thread::spawn(move || loop {
+        let target = state.lock().map(|s| s.target).unwrap_or(None);
+        let Some((tx, ty)) = target else {
+            std::thread::sleep(Duration::from_millis(120));
+            continue;
+        };
+        let frame = Duration::from_millis(30);
+        std::thread::sleep(frame);
+        let Some(win) = app.get_webview_window("cat") else { continue };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let mut st = match state.lock() {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        if st.target.is_none() {
+            continue;
+        }
+        let (cx, cy) = match st.exact {
+            Some(p) => p,
+            None => match win.outer_position() {
+                Ok(p) => (p.x as f64, p.y as f64),
+                Err(_) => continue,
+            },
+        };
+        let step = st.speed * scale * frame.as_secs_f64();
+        let (dx, dy) = (tx - cx, ty - cy);
+        let dist = (dx * dx + dy * dy).sqrt();
+        let (nx, ny, arrived) = if dist <= step.max(1.0) {
+            (tx, ty, true)
+        } else {
+            (cx + dx / dist * step, cy + dy / dist * step, false)
+        };
+        st.exact = if arrived { None } else { Some((nx, ny)) };
+        if arrived {
+            st.target = None;
+        }
+        drop(st);
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(nx.round() as i32, ny.round() as i32)));
+        if arrived {
+            let _ = app.emit_to("cat", "walk-done", ());
+        }
+    });
+}
+
+// ---------- window helpers ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScreenInfo {
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    scale: f64,
+}
+
+fn work_area_for(win: &WebviewWindow) -> Option<(i32, i32, i32, i32, f64)> {
+    let mon = win.current_monitor().ok().flatten().or_else(|| win.primary_monitor().ok().flatten())?;
+    let wa = mon.work_area();
+    Some((wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32, mon.scale_factor()))
+}
+
+fn cat_size(cfg: &Config) -> (f64, f64) {
+    let s = cfg.cat_scale.clamp(0.6, 1.8);
+    (CAT_W * s, CAT_H * s)
+}
+
+fn place_cat_initially(app: &AppHandle, cfg: &Config) {
+    let Some(win) = app.get_webview_window("cat") else { return };
+    let (w, h) = cat_size(cfg);
+    let _ = win.set_size(Size::Logical(tauri::LogicalSize::new(w, h)));
+    // Use the saved spot if it's still on a connected screen.
+    if let (Some(x), Some(y)) = (cfg.cat_x, cfg.cat_y) {
+        let on_screen = win
+            .available_monitors()
+            .unwrap_or_default()
+            .iter()
+            .any(|m| {
+                let p = m.position();
+                let s = m.size();
+                x >= p.x - 20 && y >= p.y - 20 && x < p.x + s.width as i32 - 40 && y < p.y + s.height as i32 - 40
+            });
+        if on_screen {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+            return;
+        }
+    }
+    bring_cat_home(&win);
+}
+
+/// Put the cat at the bottom-right corner of the main screen.
+fn bring_cat_home(win: &WebviewWindow) {
+    let mon = win.primary_monitor().ok().flatten();
+    let Some(mon) = mon else { return };
+    let wa = mon.work_area();
+    // A hidden window can report a zero size, so work it out from the settings instead.
+    let scale = mon.scale_factor();
+    let cat_scale = win
+        .app_handle()
+        .try_state::<SharedAgent>()
+        .map(|a| lock(&a.inner).cfg.clone())
+        .map(|c| cat_size(&c))
+        .unwrap_or((CAT_W, CAT_H));
+    let mut size = win.outer_size().unwrap_or(PhysicalSize::new(0, 0));
+    if size.width < 50 || size.height < 50 {
+        size = PhysicalSize::new((cat_scale.0 * scale) as u32, (cat_scale.1 * scale) as u32);
+    }
+    let x = wa.position.x + wa.size.width as i32 - size.width as i32 - 40;
+    let y = wa.position.y + wa.size.height as i32 - size.height as i32;
+    let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+}
+
+fn save_cat_position(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("cat") else { return };
+    let Ok(p) = win.outer_position() else { return };
+    let agent = app.state::<SharedAgent>();
+    let mut g = lock(&agent.inner);
+    g.cfg.cat_x = Some(p.x);
+    g.cfg.cat_y = Some(p.y);
+    config::save(&g.cfg);
+}
+
+fn open_chat_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("chat") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    if let Some(walk) = app.try_state::<Walker>() {
+        if let Ok(mut s) = walk.0.lock() {
+            s.target = None;
+            s.exact = None;
+        }
+    }
+
+    // Put the chat next to the cat, on whichever side has room.
+    let (chat_w, chat_h) = (410.0, 620.0);
+    let mut pos: Option<(f64, f64)> = None;
+    if let Some(cat) = app.get_webview_window("cat") {
+        if let (Ok(p), Ok(s), Some((wx, wy, ww, wh, scale))) = (cat.outer_position(), cat.outer_size(), work_area_for(&cat)) {
+            let (cw, ch) = (chat_w * scale, chat_h * scale);
+            let left = p.x as f64 - cw - 8.0;
+            let right = p.x as f64 + s.width as f64 + 8.0;
+            let x = if left >= wx as f64 { left } else { right.min((wx + ww) as f64 - cw) };
+            let y = (p.y as f64 + s.height as f64 - ch).clamp(wy as f64, ((wy + wh) as f64 - ch).max(wy as f64));
+            pos = Some((x / scale, y / scale));
+        }
+    }
+
+    let mut b = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("chat.html".into()))
+        .title("Purrca")
+        .inner_size(chat_w, chat_h)
+        .min_inner_size(330.0, 420.0)
+        .decorations(false)
+        .shadow(true)
+        .resizable(true)
+        .visible(true)
+        .focused(true);
+    if let Some((x, y)) = pos {
+        b = b.position(x, y);
+    }
+    let win = b.build().map_err(|e| e.to_string())?;
+    {
+        let agent = app.state::<SharedAgent>();
+        let mut g = lock(&agent.inner);
+        g.chat_open = true;
+        g.unread = false;
+        agent.emit_status(&g);
+    }
+    let app2 = app.clone();
+    win.on_window_event(move |e| {
+        if let WindowEvent::Destroyed = e {
+            let agent = app2.state::<SharedAgent>();
+            let mut g = lock(&agent.inner);
+            g.chat_open = false;
+            agent.emit_status(&g);
+            let _ = app2.emit_to("cat", "chat-closed", ());
+        }
+    });
+    let _ = app.emit_to("cat", "chat-opened", ());
+    Ok(())
+}
+
+fn toggle_chat_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("chat") {
+        if w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false) {
+            // Closing frees the chat's memory; the conversation stays in the background.
+            let _ = w.close();
+        } else {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    } else {
+        let _ = open_chat_window(app);
+    }
+}
+
+// ---------- commands called from the UI ----------
+
+type R<T> = Result<T, String>;
+
+#[tauri::command]
+fn screen_info(app: AppHandle) -> R<ScreenInfo> {
+    let win = app.get_webview_window("cat").ok_or("no cat")?;
+    let p = win.outer_position().map_err(|e| e.to_string())?;
+    let s = win.outer_size().map_err(|e| e.to_string())?;
+    let (wx, wy, ww, wh, scale) = work_area_for(&win).ok_or("no monitor")?;
+    Ok(ScreenInfo { work_x: wx, work_y: wy, work_w: ww, work_h: wh, x: p.x, y: p.y, w: s.width as i32, h: s.height as i32, scale })
+}
+
+#[tauri::command]
+fn walk_to(walker: State<Walker>, app: AppHandle, x: f64, y: f64, speed: f64) {
+    let factor = {
+        let agent = app.state::<SharedAgent>();
+        let g = lock(&agent.inner);
+        g.cfg.speed.clamp(0.3, 3.0)
+    };
+    if let Ok(mut s) = walker.0.lock() {
+        s.target = Some((x, y));
+        s.speed = speed * factor;
+        s.exact = None;
+    }
+}
+
+#[tauri::command]
+fn walk_stop(walker: State<Walker>) {
+    if let Ok(mut s) = walker.0.lock() {
+        s.target = None;
+        s.exact = None;
+    }
+}
+
+#[tauri::command]
+fn cat_dropped(app: AppHandle) {
+    save_cat_position(&app);
+}
+
+#[tauri::command]
+fn toggle_chat(app: AppHandle) {
+    toggle_chat_window(&app);
+}
+
+#[tauri::command]
+fn open_chat(app: AppHandle) -> R<()> {
+    open_chat_window(&app)
+}
+
+#[tauri::command]
+fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
+    let extra = lock(&agent.inner).cfg.extra_projects.clone();
+    projects::list_projects(&extra)
+}
+
+#[tauri::command]
+fn get_worktrees(path: String) -> Vec<projects::Worktree> {
+    projects::list_worktrees(&path)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentInfo {
+    id: String,
+    name: String,
+    available: bool,
+    path: String,
+}
+
+#[tauri::command]
+fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
+    let (cp, pp) = {
+        let g = lock(&agent.inner);
+        (g.cfg.claude_path.clone(), g.cfg.pi_path.clone())
+    };
+    [("claude", "Claude Code", cp), ("pi", "Pi", pp)]
+        .into_iter()
+        .map(|(id, name, o)| {
+            let found = util::find_executable(id, &o);
+            AgentInfo {
+                id: id.into(),
+                name: name.into(),
+                available: found.is_some(),
+                path: found.map(|p| p.display().to_string()).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn list_conversations(agent: String, cwd: String) -> Vec<sessions::Conversation> {
+    sessions::list_conversations(&agent, &cwd)
+}
+
+#[tauri::command]
+fn select(agent: State<SharedAgent>, selection: Selection) -> Snapshot {
+    agent.select(selection)
+}
+
+#[tauri::command]
+fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
+    agent.snapshot()
+}
+
+#[tauri::command]
+fn send_message(agent: State<SharedAgent>, text: String) -> R<()> {
+    agent.inner().send(text)
+}
+
+#[tauri::command]
+fn stop_agent(agent: State<SharedAgent>) {
+    agent.interrupt();
+}
+
+#[tauri::command]
+fn answer_permission(agent: State<SharedAgent>, request_id: String, decision: String) -> R<()> {
+    agent.answer_permission(&request_id, &decision)
+}
+
+#[tauri::command]
+fn mark_read(agent: State<SharedAgent>) {
+    agent.mark_read();
+}
+
+#[tauri::command]
+fn get_settings(agent: State<SharedAgent>) -> Value {
+    let g = lock(&agent.inner);
+    let mut v = serde_json::to_value(&g.cfg).unwrap_or(json!({}));
+    v["autostart"] = json!(config::autostart_enabled());
+    v["isWindows"] = json!(cfg!(windows));
+    v
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> R<()> {
+    let restart_agent;
+    {
+        let mut g = lock(&agent.inner);
+        let mut merged = serde_json::to_value(&g.cfg).map_err(|e| e.to_string())?;
+        if let (Some(m), Some(s)) = (merged.as_object_mut(), settings.as_object()) {
+            for (k, v) in s {
+                if m.contains_key(k) && k != "last" {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+        restart_agent = new_cfg.claude_permission_mode != g.cfg.claude_permission_mode
+            || new_cfg.claude_path != g.cfg.claude_path
+            || new_cfg.pi_path != g.cfg.pi_path;
+        g.cfg = new_cfg;
+        config::save(&g.cfg);
+    }
+    if restart_agent {
+        // New permission mode / program path takes effect on the next message.
+        let sel = lock(&agent.inner).sel.clone();
+        agent.select(sel);
+    }
+    if let Some(a) = settings.get("autostart").and_then(|v| v.as_bool()) {
+        if a != config::autostart_enabled() {
+            config::set_autostart(a)?;
+        }
+    }
+    if let Some(cat) = app.get_webview_window("cat") {
+        let (w, h) = cat_size(&lock(&agent.inner).cfg);
+        let _ = cat.set_size(Size::Logical(tauri::LogicalSize::new(w, h)));
+    }
+    let _ = app.emit("settings-changed", get_settings(agent));
+    Ok(())
+}
+
+#[tauri::command]
+fn bring_cat_back(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("cat") {
+        bring_cat_home(&w);
+        save_cat_position(&app);
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    save_cat_position(&app);
+    app.state::<SharedAgent>().shutdown();
+    app.exit(0);
+}
+
+// ---------- tray ----------
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+    let open = MenuItem::with_id(app, "open", "Open chat", true, None::<&str>)?;
+    let roam = CheckMenuItem::with_id(app, "roam", "Let the cat roam", true, cfg.wander, None::<&str>)?;
+    let home = MenuItem::with_id(app, "home", "Bring the cat back", true, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", cfg!(windows), config::autostart_enabled(), None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Purrca", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &roam, &home, &auto, &sep, &quit])?;
+
+    let roam2 = roam.clone();
+    let auto2 = auto.clone();
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("Purrca")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, e| match e.id.as_ref() {
+            "open" => {
+                let _ = open_chat_window(app);
+            }
+            "roam" => {
+                let agent = app.state::<SharedAgent>();
+                let on = {
+                    let mut g = lock(&agent.inner);
+                    g.cfg.wander = !g.cfg.wander;
+                    config::save(&g.cfg);
+                    g.cfg.wander
+                };
+                let _ = roam2.set_checked(on);
+                let _ = app.emit("settings-changed", get_settings(agent));
+            }
+            "home" => bring_cat_back(app.clone()),
+            "autostart" => {
+                let want = !config::autostart_enabled();
+                let _ = config::set_autostart(want);
+                let _ = auto2.set_checked(config::autostart_enabled());
+            }
+            "quit" => quit_app(app.clone()),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                toggle_chat_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let walk_state = Arc::new(Mutex::new(WalkState { speed: 60.0, ..Default::default() }));
+    let walk_for_setup = walk_state.clone();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = open_chat_window(app);
+        }))
+        .manage(Walker(walk_state))
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let cfg = config::load();
+            let emitter = handle.clone();
+            let agent = Agent::new(
+                Box::new(move |event, payload| {
+                    let _ = emitter.emit(event, payload);
+                }),
+                cfg.clone(),
+            );
+            app.manage(agent);
+            place_cat_initially(&handle, &cfg);
+            if let Some(cat) = handle.get_webview_window("cat") {
+                let _ = cat.show();
+            }
+            start_walker(handle.clone(), walk_for_setup.clone());
+            build_tray(&handle)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            screen_info,
+            walk_to,
+            walk_stop,
+            cat_dropped,
+            toggle_chat,
+            open_chat,
+            get_projects,
+            get_worktrees,
+            get_agents,
+            list_conversations,
+            select,
+            get_snapshot,
+            send_message,
+            stop_agent,
+            answer_permission,
+            mark_read,
+            get_settings,
+            save_settings,
+            bring_cat_back,
+            quit_app
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while starting Purrca")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                // Closing the chat window must not quit the app; only "Quit" does.
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+            if let tauri::RunEvent::Exit = event {
+                save_cat_position(app);
+                if let Some(a) = app.try_state::<SharedAgent>() {
+                    a.shutdown();
+                }
+            }
+        });
+}

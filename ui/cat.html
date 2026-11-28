@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Purrca</title>
+  <link rel="stylesheet" href="cat.css" />
+</head>
+<body>
+  <div id="stage" class="sitting">
+    <div id="bubble" hidden><span id="bubble-text"></span></div>
+    <div id="zzz" aria-hidden="true"><span>z</span><span>z</span><span>Z</span></div>
+    <div id="hearts" aria-hidden="true"></div>
+    <svg id="cat" viewBox="0 0 150 130" aria-label="Purrca the cat — click to chat, drag to move">
+      <defs>
+        <radialGradient id="furShade" cx="45%" cy="35%" r="75%">
+          <stop offset="0%" stop-color="#fffdf9" />
+          <stop offset="70%" stop-color="#fbf0e2" />
+          <stop offset="100%" stop-color="#f1dcc4" />
+        </radialGradient>
+      </defs>
+      <ellipse id="shadow" cx="74" cy="125" rx="44" ry="5" />
+      <g id="flip">
+        <g id="tail">
+          <g id="tail-fluff"></g>
+        </g>
+        <g id="legs">
+          <g class="leg back l1"><rect x="44" y="102" width="12" height="19" rx="6" /><ellipse cx="50" cy="121" rx="8" ry="4.5" /></g>
+          <g class="leg back l2"><rect x="58" y="102" width="12" height="19" rx="6" /><ellipse cx="64" cy="121" rx="8" ry="4.5" /></g>
+          <g class="leg front l3"><rect x="80" y="102" width="12" height="19" rx="6" /><ellipse cx="86" cy="121" rx="8" ry="4.5" /></g>
+          <g class="leg front l4"><rect x="94" y="102" width="12" height="19" rx="6" /><ellipse cx="100" cy="121" rx="8" ry="4.5" /></g>
+        </g>
+        <g id="body">
+          <g id="body-fluff"></g>
+          <ellipse cx="72" cy="89" rx="38" ry="19" fill="url(#furShade)" />
+          <ellipse class="patch" cx="58" cy="82" rx="14" ry="9" />
+        </g>
+        <g id="head">
+          <polygon class="ear" points="90,58 92,30 110,50" />
+          <polygon class="ear" points="116,50 132,30 136,60" />
+          <polygon class="ear-in" points="94,54 95,38 106,50" />
+          <polygon class="ear-in" points="120,50 130,38 132,56" />
+          <g id="head-fluff"></g>
+          <ellipse cx="113" cy="70" rx="24" ry="21" fill="url(#furShade)" />
+          <g id="eyes">
+            <g class="eye"><ellipse cx="105" cy="68" rx="4.2" ry="5.2" /><circle class="glint" cx="106.4" cy="66.2" r="1.4" /></g>
+            <g class="eye"><ellipse cx="123" cy="68" rx="4.2" ry="5.2" /><circle class="glint" cx="124.4" cy="66.2" r="1.4" /></g>
+          </g>
+          <g id="eyes-closed">
+            <path d="M101 69 q4 3 8 0" /><path d="M119 69 q4 3 8 0" />
+          </g>
+          <path id="nose" d="M112 76 h4 l-2 2.6 z" />
+          <path id="mouth" d="M114 78.5 q-2 3 -4.5 1.5 M114 78.5 q2 3 4.5 1.5" />
+          <ellipse class="cheek" cx="100" cy="78" rx="4" ry="2.4" />
+          <ellipse class="cheek" cx="128" cy="78" rx="4" ry="2.4" />
+          <g id="whiskers">
+            <path d="M98 78 l-12 -2 M98 80 l-12 2" /><path d="M130 78 l12 -2 M130 80 l12 2" />
+          </g>
+        </g>
+      </g>
+    </svg>
+  </div>
+  <script src="cat.js"></script>
+</body>
+</html>

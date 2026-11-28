@@ -1,0 +1,122 @@
+//! Small helpers shared by the other modules.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Stop child processes from flashing a console window on Windows.
+pub fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn mtime_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Turn a path into the form the OS would show (backslashes on Windows, no trailing slash).
+pub fn native_path(p: &str) -> String {
+    let mut s = if cfg!(windows) { p.replace('/', "\\") } else { p.to_string() };
+    while s.len() > 3 && (s.ends_with('\\') || s.ends_with('/')) {
+        s.pop();
+    }
+    s
+}
+
+/// Key used to compare two paths (case-insensitive on Windows).
+pub fn path_key(p: &str) -> String {
+    let s = native_path(p);
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
+    }
+}
+
+pub fn home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Find an executable by name, looking at an explicit override first, then PATH,
+/// then the places the Claude Code and Pi installers usually use.
+pub fn find_executable(name: &str, override_path: &str) -> Option<PathBuf> {
+    let o = override_path.trim().trim_matches('"');
+    if !o.is_empty() {
+        let p = PathBuf::from(o);
+        return if p.is_file() { Some(p) } else { None };
+    }
+
+    let exts: Vec<&str> = if cfg!(windows) {
+        vec![".exe", ".cmd", ".bat", ".com"]
+    } else {
+        vec![""]
+    };
+
+    let mut dirs_to_search: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs_to_search.extend(std::env::split_paths(&path));
+    }
+    let home = home_dir();
+    dirs_to_search.push(home.join(".local").join("bin"));
+    dirs_to_search.push(home.join(".claude").join("local"));
+    dirs_to_search.push(home.join(".pi").join("bin"));
+    dirs_to_search.push(home.join(".bun").join("bin"));
+    dirs_to_search.push(home.join(".npm-global").join("bin"));
+    if let Some(appdata) = dirs::config_dir() {
+        dirs_to_search.push(appdata.join("npm"));
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        dirs_to_search.push(local.join("Programs").join("pi"));
+        dirs_to_search.push(local.join("pi").join("bin"));
+        dirs_to_search.push(local.join("pnpm"));
+    }
+    if !cfg!(windows) {
+        dirs_to_search.push(PathBuf::from("/usr/local/bin"));
+        dirs_to_search.push(PathBuf::from("/opt/homebrew/bin"));
+    }
+
+    for dir in dirs_to_search {
+        for ext in &exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Shorten text for one-line summaries.
+pub fn one_line(s: &str, max: usize) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let flat = flat.trim();
+    if flat.chars().count() <= max {
+        flat.to_string()
+    } else {
+        let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+        format!("{cut}…")
+    }
+}

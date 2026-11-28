@@ -1,0 +1,630 @@
+// Purrca — chat window.
+(() => {
+  const T = window.__TAURI__;
+  const invoke = T.core.invoke;
+  const listen = T.event.listen;
+  const win = T.window.getCurrentWindow();
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    status: $("status"),
+    context: $("context"),
+    summary: $("context-summary"),
+    summaryText: $("summary-text"),
+    project: $("sel-project"),
+    worktree: $("sel-worktree"),
+    agent: $("sel-agent"),
+    conversation: $("sel-conversation"),
+    forkRow: $("fork-row"),
+    fork: $("sel-fork"),
+    pickerHint: $("picker-hint"),
+    messages: $("messages"),
+    input: $("input"),
+    send: $("btn-send"),
+    note: $("composer-note"),
+    settings: $("settings"),
+  };
+
+  let sel = { project: "", worktree: "", agent: "claude", conversation: "", fork: false };
+  let projects = [];
+  let worktrees = [];
+  let conversations = [];
+  let agents = [];
+  let settings = {};
+  let busy = false;
+  let running = false;
+  let waiting = false;
+  let items = new Map(); // id -> item
+  let noteTimer = null;
+
+  // ---------- helpers ----------
+  const esc = (s) =>
+    String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+  function rel(ms) {
+    if (!ms) return "";
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
+    return new Date(ms).toLocaleDateString();
+  }
+
+  function inline(s) {
+    return s
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
+      .replace(/(^|[\s(])_([^_\s][^_]*)_/g, "$1<i>$2</i>")
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "<u>$1</u>");
+  }
+
+  // Small, safe markdown: everything is escaped first.
+  function md(src) {
+    const parts = [];
+    const re = /```[^\n]*\n?([\s\S]*?)(```|$)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(src))) {
+      parts.push({ text: src.slice(last, m.index) });
+      parts.push({ code: m[1] });
+      last = re.lastIndex;
+      if (m[0].length === 0) break;
+    }
+    parts.push({ text: src.slice(last) });
+    let html = "";
+    for (const p of parts) {
+      if (p.code !== undefined) {
+        html += `<pre><code>${esc(p.code.replace(/\n$/, ""))}</code></pre>`;
+        continue;
+      }
+      const lines = esc(p.text).split("\n");
+      let para = [];
+      let list = null;
+      const flushPara = () => {
+        if (para.length) html += `<p>${inline(para.join("<br>"))}</p>`;
+        para = [];
+      };
+      const flushList = () => {
+        if (list) html += `<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`;
+        list = null;
+      };
+      for (const line of lines) {
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        const ul = line.match(/^\s*[-*•]\s+(.*)$/);
+        const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+        if (h) {
+          flushPara(); flushList();
+          html += `<h4>${inline(h[1])}</h4>`;
+        } else if (ul || ol) {
+          flushPara();
+          const tag = ul ? "ul" : "ol";
+          if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+          list.items.push((ul || ol)[1]);
+        } else if (line.trim() === "") {
+          flushPara(); flushList();
+        } else {
+          flushList();
+          para.push(line);
+        }
+      }
+      flushPara(); flushList();
+    }
+    return html;
+  }
+
+  function showNote(text, ms = 4000) {
+    clearTimeout(noteTimer);
+    els.note.textContent = text;
+    noteTimer = setTimeout(updateNote, ms);
+  }
+
+  function updateNote() {
+    if (sel.agent === "pi") {
+      els.note.textContent = "Pi · runs commands without asking";
+    } else {
+      const mode = { ask: "asks before commands & edits", acceptEdits: "auto-approves edits", bypass: "allowed to do everything" }[settings.claudePermissionMode] || "";
+      els.note.textContent = `Claude Code · ${mode}`;
+    }
+  }
+
+  function nearBottom() {
+    const m = els.messages;
+    return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
+  }
+  function scrollDown(force) {
+    if (force || nearBottom()) els.messages.scrollTop = els.messages.scrollHeight;
+  }
+
+  // ---------- rendering messages ----------
+  function emptyState() {
+    const agentName = sel.agent === "pi" ? "Pi" : "Claude Code";
+    const where = worktrees.find((w) => w.path === sel.worktree);
+    const div = document.createElement("div");
+    div.className = "empty";
+    div.innerHTML = sel.worktree
+      ? `<img src="cat-face.svg" alt=""><p><b>Mrrp!</b> Ask ${esc(agentName)} anything about <b>${esc(where ? where.name : "this project")}</b>.</p>`
+      : `<img src="cat-face.svg" alt=""><p>Pick a project above to start.</p>`;
+    return div;
+  }
+
+  function renderItem(item) {
+    const el = document.createElement("div");
+    el.dataset.id = item.id;
+    const meta = item.meta || {};
+    switch (item.role) {
+      case "user":
+        el.className = "msg user";
+        el.textContent = item.text;
+        break;
+      case "assistant":
+        el.className = "msg assistant";
+        el.innerHTML = md(item.text);
+        break;
+      case "tool":
+        el.className = "tool" + (meta.failed ? " failed" : "");
+        el.innerHTML = `<svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg><span></span>`;
+        el.querySelector("span").textContent = item.text;
+        el.title = item.text;
+        break;
+      case "permission": {
+        const status = meta.status || "pending";
+        el.className = "perm" + (status === "pending" ? "" : " done");
+        const [first, ...rest] = item.text.split("\n");
+        el.innerHTML = `<div class="perm-title"></div><div class="perm-detail"></div>`;
+        el.querySelector(".perm-title").textContent = `Claude wants to use ${meta.tool || "a tool"}${rest.length ? " — " + rest.join(" ") : ""}`;
+        el.querySelector(".perm-detail").textContent = first;
+        if (status === "pending") {
+          const actions = document.createElement("div");
+          actions.className = "perm-actions";
+          const mk = (label, decision, cls) => {
+            const b = document.createElement("button");
+            b.className = "btn " + (cls || "");
+            b.textContent = label;
+            b.onclick = async () => {
+              actions.querySelectorAll("button").forEach((x) => (x.disabled = true));
+              try {
+                await invoke("answer_permission", { requestId: meta.requestId, decision });
+              } catch (e) {
+                showNote(String(e));
+                actions.querySelectorAll("button").forEach((x) => (x.disabled = false));
+              }
+            };
+            return b;
+          };
+          actions.append(mk("Allow", "allow", "primary"));
+          if (meta.canAlways) actions.append(mk("Always allow this", "always"));
+          actions.append(mk("Deny", "deny"));
+          el.append(actions);
+        } else {
+          const r = document.createElement("div");
+          r.className = `perm-result ${status}`;
+          r.textContent = { allowed: "✓ Allowed", denied: "✕ Denied", expired: "No longer needed" }[status] || status;
+          el.append(r);
+        }
+        break;
+      }
+      case "error":
+        el.className = "error";
+        el.textContent = item.text;
+        break;
+      default:
+        el.className = "info" + (meta.warn ? " warn" : "");
+        el.textContent = item.text;
+    }
+    if (meta.history) el.classList.add("history");
+    return el;
+  }
+
+  function renderAll(list) {
+    items = new Map(list.map((i) => [i.id, i]));
+    els.messages.innerHTML = "";
+    if (list.length === 0) {
+      els.messages.append(emptyState());
+    } else {
+      for (const item of list) els.messages.append(renderItem(item));
+    }
+    renderTyping();
+    scrollDown(true);
+  }
+
+  function upsertItem(item) {
+    const stick = nearBottom();
+    const empty = els.messages.querySelector(".empty");
+    if (empty) empty.remove();
+    items.set(item.id, item);
+    const existing = els.messages.querySelector(`[data-id="${item.id}"]`);
+    const el = renderItem(item);
+    if (existing) existing.replaceWith(el);
+    else {
+      const typing = els.messages.querySelector(".typing");
+      if (typing) typing.before(el);
+      else els.messages.append(el);
+    }
+    renderTyping();
+    if (stick) scrollDown(true);
+  }
+
+  function renderTyping() {
+    const existing = els.messages.querySelector(".typing");
+    const lastEl = [...els.messages.children].filter((c) => !c.classList.contains("typing")).pop();
+    const lastIsStreaming = lastEl && lastEl.classList.contains("assistant");
+    const show = busy && !waiting && !lastIsStreaming;
+    if (show && !existing) {
+      const t = document.createElement("div");
+      t.className = "typing";
+      t.innerHTML = "<i></i><i></i><i></i>";
+      els.messages.append(t);
+      scrollDown(true);
+    } else if (!show && existing) {
+      existing.remove();
+    }
+  }
+
+  function renderStatus() {
+    let text = "Napping · wakes when you send a message";
+    let cls = "";
+    if (waiting) { text = "Needs your OK"; cls = "working"; }
+    else if (busy) { text = "Working…"; cls = "working"; }
+    else if (running) text = "Awake";
+    els.status.textContent = text;
+    els.status.className = "status " + cls;
+    els.send.classList.toggle("stop", busy);
+    els.send.title = busy ? "Stop" : "Send (Enter)";
+    els.send.setAttribute("aria-label", busy ? "Stop" : "Send");
+    els.send.innerHTML = busy
+      ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>';
+    renderTyping();
+  }
+
+  // ---------- pickers ----------
+  function option(value, label) {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
+    return o;
+  }
+
+  function renderSummary() {
+    const p = projects.find((x) => x.path === sel.project);
+    const w = worktrees.find((x) => x.path === sel.worktree);
+    const c = conversations.find((x) => x.id === sel.conversation);
+    if (!p) {
+      els.summaryText.innerHTML = "Choose a project";
+      return;
+    }
+    const agentName = sel.agent === "pi" ? "Pi" : "Claude Code";
+    const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
+    els.summaryText.innerHTML = `<b>${esc(p.name)}</b> › ${esc(w ? w.name : "")} › ${esc(agentName)} › ${esc(conv)}${sel.fork ? " (copy)" : ""}`;
+  }
+
+  function renderProjects() {
+    els.project.innerHTML = "";
+    if (projects.length === 0) els.project.append(option("", "No projects found — add one in Settings"));
+    const groups = { orca: "From Orca", added: "Added by you", found: "Folders with conversations" };
+    for (const [src, label] of Object.entries(groups)) {
+      const list = projects.filter((p) => p.source === src);
+      if (!list.length) continue;
+      const g = document.createElement("optgroup");
+      g.label = label;
+      for (const p of list) g.append(option(p.path, p.name));
+      els.project.append(g);
+    }
+    els.project.value = sel.project;
+  }
+
+  function renderWorktrees() {
+    els.worktree.innerHTML = "";
+    for (const w of worktrees) {
+      els.worktree.append(option(w.path, w.isMain ? `${w.name} (main folder)` : w.name));
+    }
+    els.worktree.value = sel.worktree;
+  }
+
+  function renderAgents() {
+    for (const b of els.agent.querySelectorAll("button")) {
+      const a = agents.find((x) => x.id === b.dataset.agent);
+      b.disabled = a ? !a.available : false;
+      b.title = a && !a.available ? `${a.name} isn't installed (or set its path in Settings)` : a ? a.path : "";
+      b.setAttribute("aria-checked", String(b.dataset.agent === sel.agent));
+    }
+  }
+
+  function renderConversations() {
+    els.conversation.innerHTML = "";
+    els.conversation.append(option("", "✨ New conversation"));
+    for (const c of conversations) {
+      els.conversation.append(option(c.id, `${c.title}  ·  ${rel(c.updatedMs)}${c.recent ? "  ● active" : ""}`));
+    }
+    if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) {
+      els.conversation.append(option(sel.conversation, "Current conversation"));
+    }
+    els.conversation.value = sel.conversation;
+    els.forkRow.hidden = !sel.conversation;
+    els.fork.checked = !!sel.fork;
+    const recent = conversations.find((c) => c.id === sel.conversation && c.recent);
+    els.pickerHint.textContent = recent && !sel.fork ? "This conversation was used in the last 2 minutes — it may still be open in Orca." : "";
+    renderSummary();
+  }
+
+  async function loadProjects() {
+    try {
+      const res = await invoke("get_projects");
+      projects = res.projects;
+      $("orca-status").textContent = res.orcaStatus;
+    } catch (e) {
+      projects = [];
+    }
+    renderProjects();
+  }
+
+  async function loadWorktrees() {
+    worktrees = sel.project ? await invoke("get_worktrees", { path: sel.project }) : [];
+    renderWorktrees();
+  }
+
+  async function loadConversations() {
+    conversations = sel.worktree ? await invoke("list_conversations", { agent: sel.agent, cwd: sel.worktree }) : [];
+    renderConversations();
+  }
+
+  async function applySelection() {
+    renderAgents();
+    renderSummary();
+    const snap = await invoke("select", { selection: sel });
+    sel = snap.selection;
+    busy = snap.busy;
+    running = snap.running;
+    renderAll(snap.items);
+    renderStatus();
+    updateNote();
+  }
+
+  els.project.addEventListener("change", async () => {
+    sel.project = els.project.value;
+    await loadWorktrees();
+    sel.worktree = worktrees[0] ? worktrees[0].path : "";
+    renderWorktrees();
+    sel.conversation = "";
+    sel.fork = false;
+    await loadConversations();
+    await applySelection();
+  });
+  els.worktree.addEventListener("change", async () => {
+    sel.worktree = els.worktree.value;
+    sel.conversation = "";
+    sel.fork = false;
+    await loadConversations();
+    await applySelection();
+  });
+  els.agent.addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled || b.dataset.agent === sel.agent) return;
+    sel.agent = b.dataset.agent;
+    sel.conversation = "";
+    sel.fork = false;
+    await loadConversations();
+    await applySelection();
+  });
+  els.conversation.addEventListener("change", async () => {
+    sel.conversation = els.conversation.value;
+    sel.fork = false;
+    renderConversations();
+    await applySelection();
+  });
+  els.fork.addEventListener("change", async () => {
+    sel.fork = els.fork.checked;
+    renderConversations();
+    await applySelection();
+  });
+  els.summary.addEventListener("click", () => {
+    const open = !els.context.classList.contains("open");
+    els.context.classList.toggle("open", open);
+    els.summary.setAttribute("aria-expanded", String(open));
+    if (open) loadConversations();
+  });
+
+  // ---------- sending ----------
+  function autosize() {
+    els.input.style.height = "auto";
+    els.input.style.height = Math.min(160, els.input.scrollHeight) + "px";
+  }
+  els.input.addEventListener("input", autosize);
+  els.input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  });
+  els.send.addEventListener("click", () => (busy ? invoke("stop_agent") : send()));
+
+  async function send() {
+    const text = els.input.value;
+    if (!text.trim()) return;
+    if (busy) {
+      showNote("Still working — press Stop to interrupt.");
+      return;
+    }
+    if (!sel.worktree) {
+      els.context.classList.add("open");
+      showNote("Pick a project first.");
+      return;
+    }
+    els.input.value = "";
+    autosize();
+    if (els.context.classList.contains("open") && projects.length) {
+      els.context.classList.remove("open");
+      els.summary.setAttribute("aria-expanded", "false");
+    }
+    try {
+      await invoke("send_message", { text });
+    } catch (e) {
+      if (String(e).startsWith("Still working")) els.input.value = text;
+      showNote(String(e), 6000);
+    }
+  }
+
+  // ---------- events from the backend ----------
+  let convRefresh = null;
+  listen("chat", (e) => {
+    const p = e.payload || {};
+    if (p.kind === "item") upsertItem(p.item);
+    if (p.kind === "reset") {
+      sel = p.snapshot.selection;
+      busy = p.snapshot.busy;
+      running = p.snapshot.running;
+      renderAll(p.snapshot.items);
+      renderStatus();
+    }
+    if (p.kind === "status") {
+      busy = p.busy;
+      running = p.running;
+      waiting = p.waitingForYou;
+      if (p.selection && p.selection.conversation !== sel.conversation) {
+        sel.conversation = p.selection.conversation;
+        sel.fork = p.selection.fork;
+        clearTimeout(convRefresh);
+        convRefresh = setTimeout(loadConversations, 1200);
+        renderConversations();
+      }
+      renderStatus();
+      if (p.unread && document.hasFocus()) invoke("mark_read");
+    }
+  });
+  listen("settings-changed", (e) => {
+    settings = e.payload || settings;
+    updateNote();
+  });
+  window.addEventListener("focus", () => invoke("mark_read").catch(() => {}));
+
+  // ---------- window buttons ----------
+  $("btn-min").addEventListener("click", () => win.minimize());
+  $("btn-close").addEventListener("click", () => win.close());
+
+  // ---------- settings ----------
+  let extraFolders = [];
+  function renderExtra() {
+    const ul = $("extra-list");
+    ul.innerHTML = "";
+    for (const f of extraFolders) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector("span").textContent = f;
+      li.title = f;
+      li.querySelector("button").onclick = () => {
+        extraFolders = extraFolders.filter((x) => x !== f);
+        renderExtra();
+      };
+      ul.append(li);
+    }
+  }
+  async function openSettings() {
+    settings = await invoke("get_settings");
+    for (const r of document.querySelectorAll('input[name="perm"]')) r.checked = r.value === (settings.claudePermissionMode || "ask");
+    $("set-idle").value = settings.idleMinutes;
+    $("set-wander").checked = settings.wander;
+    $("set-floor").checked = settings.stayOnFloor;
+    $("set-speed").value = settings.speed;
+    $("set-scale").value = settings.catScale;
+    $("set-autostart").checked = settings.autostart;
+    $("set-autostart").disabled = !settings.isWindows;
+    $("set-claude-path").value = settings.claudePath;
+    $("set-pi-path").value = settings.piPath;
+    const a = agents.find((x) => x.id === "claude");
+    const p = agents.find((x) => x.id === "pi");
+    $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
+    $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
+    extraFolders = [...(settings.extraProjects || [])];
+    renderExtra();
+    els.settings.hidden = false;
+  }
+  $("btn-settings").addEventListener("click", openSettings);
+  $("btn-settings-close").addEventListener("click", () => (els.settings.hidden = true));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !els.settings.hidden) els.settings.hidden = true;
+  });
+  $("btn-add-folder").addEventListener("click", () => {
+    const v = $("extra-input").value.trim().replace(/^"|"$/g, "");
+    if (v && !extraFolders.includes(v)) extraFolders.push(v);
+    $("extra-input").value = "";
+    renderExtra();
+  });
+  $("btn-home").addEventListener("click", () => invoke("bring_cat_back"));
+  $("btn-quit").addEventListener("click", () => invoke("quit_app"));
+  $("btn-save-settings").addEventListener("click", async () => {
+    const perm = document.querySelector('input[name="perm"]:checked');
+    const next = {
+      claudePermissionMode: perm ? perm.value : "ask",
+      idleMinutes: Math.max(0, parseInt($("set-idle").value || "0", 10)),
+      wander: $("set-wander").checked,
+      stayOnFloor: $("set-floor").checked,
+      speed: parseFloat($("set-speed").value),
+      catScale: parseFloat($("set-scale").value),
+      autostart: $("set-autostart").checked,
+      claudePath: $("set-claude-path").value.trim(),
+      piPath: $("set-pi-path").value.trim(),
+      extraProjects: extraFolders,
+    };
+    try {
+      await invoke("save_settings", { settings: next });
+      settings = await invoke("get_settings");
+      els.settings.hidden = true;
+      agents = await invoke("get_agents");
+      renderAgents();
+      await loadProjects();
+      updateNote();
+      showNote("Settings saved.", 2500);
+    } catch (e) {
+      showNote(`Couldn't save: ${e}`, 6000);
+    }
+  });
+
+  // ---------- start ----------
+  (async () => {
+    try { settings = await invoke("get_settings"); } catch (_) {}
+    try { agents = await invoke("get_agents"); } catch (_) {}
+    await loadProjects();
+    const snap = await invoke("get_snapshot");
+    sel = snap.selection;
+    busy = snap.busy;
+    running = snap.running;
+    waiting = (snap.items || []).some((i) => i.role === "permission" && i.meta && i.meta.status === "pending");
+
+    let changed = false;
+    if (!projects.some((p) => p.path === sel.project)) {
+      sel.project = projects[0] ? projects[0].path : "";
+      changed = true;
+    }
+    els.project.value = sel.project;
+    await loadWorktrees();
+    if (!worktrees.some((w) => w.path === sel.worktree)) {
+      sel.worktree = worktrees[0] ? worktrees[0].path : "";
+      sel.conversation = "";
+      changed = true;
+    }
+    const agentInfo = agents.find((a) => a.id === sel.agent);
+    if (!sel.agent || (agentInfo && !agentInfo.available)) {
+      const firstOk = agents.find((a) => a.available);
+      if (firstOk && firstOk.id !== sel.agent) {
+        sel.agent = firstOk.id;
+        sel.conversation = "";
+        changed = true;
+      }
+    }
+    renderWorktrees();
+    renderAgents();
+    await loadConversations();
+    if (changed) {
+      await applySelection();
+    } else {
+      renderAll(snap.items);
+      renderStatus();
+      updateNote();
+    }
+    if (!sel.project) els.context.classList.add("open");
+    invoke("mark_read").catch(() => {});
+    els.input.focus();
+  })();
+})();

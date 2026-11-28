@@ -1,0 +1,797 @@
+//! Runs Claude Code or Pi as a hidden background process and turns their output
+//! into chat bubbles.
+//!
+//! Claude Code: `claude -p --input-format stream-json --output-format stream-json ...`
+//!   approvals arrive as `control_request` / `can_use_tool` and are answered with
+//!   `control_response` (same channel the official Agent SDK uses).
+//! Pi: `pi --mode rpc` with JSON commands on stdin and events on stdout.
+//!
+//! The process only lives while you're chatting; after a few idle minutes it is
+//! closed to free memory, and the next message resumes the same conversation.
+
+use crate::config::{self, Config, Selection};
+use crate::sessions;
+use crate::util::{find_executable, hide_console, now_ms, one_line};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub id: u64,
+    /// user | assistant | tool | permission | error | info
+    pub role: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub meta: Value,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub selection: Selection,
+    pub items: Vec<Item>,
+    pub busy: bool,
+    pub running: bool,
+    pub unread: bool,
+}
+
+struct Proc {
+    kind: String,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stderr_tail: Arc<Mutex<String>>,
+}
+
+pub struct Inner {
+    pub cfg: Config,
+    pub sel: Selection,
+    items: Vec<Item>,
+    next_id: u64,
+    pub busy: bool,
+    proc: Option<Proc>,
+    generation: u64,
+    streaming: Option<u64>,
+    tool_items: HashMap<String, u64>,
+    pending_perms: HashMap<String, (Value, Value)>,
+    pub unread: bool,
+    pub chat_open: bool,
+    last_activity: Instant,
+    req_counter: u64,
+}
+
+/// Sends an event to the UI windows (a closure so the logic can be tested without a window).
+pub type EmitFn = Box<dyn Fn(&str, Value) + Send + Sync>;
+
+pub struct Agent {
+    pub inner: Mutex<Inner>,
+    emit: EmitFn,
+}
+
+pub type SharedAgent = Arc<Agent>;
+
+pub fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Agent {
+    pub fn new(emit: EmitFn, cfg: Config) -> SharedAgent {
+        let sel = cfg.last.clone();
+        let agent = Arc::new(Agent {
+            inner: Mutex::new(Inner {
+                cfg,
+                sel,
+                items: vec![],
+                next_id: 1,
+                busy: false,
+                proc: None,
+                generation: 0,
+                streaming: None,
+                tool_items: HashMap::new(),
+                pending_perms: HashMap::new(),
+                unread: false,
+                chat_open: false,
+                last_activity: Instant::now(),
+                req_counter: 0,
+            }),
+            emit,
+        });
+        // Load the history of the last conversation so the chat isn't empty on first open.
+        {
+            let mut g = lock(&agent.inner);
+            agent.load_selection_history(&mut g);
+        }
+        // Idle watchdog.
+        let weak = Arc::downgrade(&agent);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(20));
+            let Some(a) = weak.upgrade() else { break };
+            let mut g = lock(&a.inner);
+            let idle = g.cfg.idle_minutes;
+            if idle > 0
+                && g.proc.is_some()
+                && !g.busy
+                && g.pending_perms.is_empty()
+                && g.last_activity.elapsed() > Duration::from_secs(idle * 60)
+            {
+                a.stop_proc(&mut g);
+                a.emit_status(&g);
+            }
+        });
+        agent
+    }
+
+    // ---------- events to the UI ----------
+
+    fn emit_item(&self, item: &Item) {
+        (self.emit)("chat", json!({ "kind": "item", "item": item }));
+    }
+
+    pub fn emit_status(&self, g: &Inner) {
+        (self.emit)(
+            "chat",
+            json!({
+                "kind": "status",
+                "busy": g.busy,
+                "running": g.proc.is_some(),
+                "unread": g.unread,
+                "waitingForYou": !g.pending_perms.is_empty(),
+                "selection": g.sel,
+            }),
+        );
+    }
+
+    fn emit_reset(&self, g: &Inner) {
+        (self.emit)("chat", json!({ "kind": "reset", "snapshot": snapshot(g) }));
+    }
+
+    fn push(&self, g: &mut Inner, role: &str, text: String, meta: Value) -> u64 {
+        let id = g.next_id;
+        g.next_id += 1;
+        let item = Item { id, role: role.into(), text, meta };
+        self.emit_item(&item);
+        g.items.push(item);
+        // Keep memory bounded for very long chats.
+        if g.items.len() > 400 {
+            let drop = g.items.len() - 400;
+            g.items.drain(0..drop);
+        }
+        id
+    }
+
+    fn update<F: FnOnce(&mut Item)>(&self, g: &mut Inner, id: u64, f: F) {
+        if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
+            f(item);
+            let copy = item.clone();
+            self.emit_item(&copy);
+        }
+    }
+
+    fn append_assistant(&self, g: &mut Inner, delta: &str) {
+        match g.streaming {
+            Some(id) => self.update(g, id, |i| i.text.push_str(delta)),
+            None => {
+                let id = self.push(g, "assistant", delta.to_string(), Value::Null);
+                g.streaming = Some(id);
+            }
+        }
+    }
+
+    fn finish_turn(&self, g: &mut Inner) {
+        g.busy = false;
+        g.streaming = None;
+        if !g.chat_open {
+            g.unread = true;
+        }
+        self.emit_status(g);
+    }
+
+    // ---------- selection ----------
+
+    fn load_selection_history(&self, g: &mut Inner) {
+        g.items.clear();
+        g.streaming = None;
+        g.tool_items.clear();
+        g.pending_perms.clear();
+        let sel = g.sel.clone();
+        if sel.worktree.is_empty() || sel.conversation.is_empty() {
+            return;
+        }
+        let history = sessions::load_history(&sel.agent, &sel.worktree, &sel.conversation, 40);
+        for h in history {
+            let id = g.next_id;
+            g.next_id += 1;
+            g.items.push(Item { id, role: h.role, text: h.text, meta: json!({ "history": true }) });
+        }
+    }
+
+    pub fn select(&self, sel: Selection) -> Snapshot {
+        let mut g = lock(&self.inner);
+        self.stop_proc(&mut g);
+        g.busy = false;
+        g.sel = sel;
+        g.cfg.last = g.sel.clone();
+        config::save(&g.cfg);
+        self.load_selection_history(&mut g);
+        if !g.sel.conversation.is_empty() {
+            let recent = sessions::list_conversations(&g.sel.agent, &g.sel.worktree)
+                .into_iter()
+                .any(|c| c.id == g.sel.conversation && c.recent);
+            if g.sel.fork {
+                self.push(&mut g, "info", "You're in a copy of this conversation. The original stays untouched.".into(), Value::Null);
+            } else if recent {
+                self.push(&mut g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, or pick \"Open a copy\" so the two don't overwrite each other.".into(), json!({ "warn": true }));
+            }
+        }
+        self.emit_reset(&g);
+        snapshot(&g)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        snapshot(&lock(&self.inner))
+    }
+
+    pub fn mark_read(&self) {
+        let mut g = lock(&self.inner);
+        if g.unread {
+            g.unread = false;
+            self.emit_status(&g);
+        }
+    }
+
+    // ---------- process control ----------
+
+    fn stop_proc(&self, g: &mut Inner) {
+        g.generation += 1;
+        if let Some(mut p) = g.proc.take() {
+            drop(p.stdin.take()); // closing stdin asks both agents to exit cleanly
+            std::thread::spawn(move || {
+                for _ in 0..30 {
+                    if let Ok(Some(_)) = p.child.try_wait() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                kill_tree(&mut p.child);
+            });
+        }
+        g.busy = false;
+        g.streaming = None;
+        for (_, _) in g.pending_perms.drain() {}
+    }
+
+    pub fn shutdown(&self) {
+        let mut g = lock(&self.inner);
+        g.generation += 1;
+        if let Some(mut p) = g.proc.take() {
+            drop(p.stdin.take());
+            for _ in 0..20 {
+                if let Ok(Some(_)) = p.child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            kill_tree(&mut p.child);
+        }
+    }
+
+    fn spawn(self: &Arc<Self>, g: &mut Inner) -> Result<(), String> {
+        let sel = g.sel.clone();
+        if sel.worktree.is_empty() {
+            return Err("Pick a project first.".into());
+        }
+        if !std::path::Path::new(&sel.worktree).is_dir() {
+            return Err(format!("Folder not found: {}", sel.worktree));
+        }
+        let (exe_name, override_path) = match sel.agent.as_str() {
+            "pi" => ("pi", g.cfg.pi_path.clone()),
+            _ => ("claude", g.cfg.claude_path.clone()),
+        };
+        let exe = find_executable(exe_name, &override_path).ok_or_else(|| {
+            format!("Couldn't find `{exe_name}`. Install it, or set its full path in Settings.")
+        })?;
+
+        let mut args: Vec<String> = vec![];
+        if sel.agent == "pi" {
+            args.extend(["--mode", "rpc"].map(String::from));
+            if !sel.conversation.is_empty() {
+                args.push(if sel.fork { "--fork".into() } else { "--session".into() });
+                args.push(sel.conversation.clone());
+            }
+        } else {
+            args.extend(
+                ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+                    .map(String::from),
+            );
+            match g.cfg.claude_permission_mode.as_str() {
+                "bypass" => args.push("--dangerously-skip-permissions".into()),
+                "acceptEdits" => {
+                    args.extend(["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"].map(String::from))
+                }
+                _ => args.extend(["--permission-prompt-tool", "stdio"].map(String::from)),
+            }
+            if !sel.conversation.is_empty() {
+                args.push("--resume".into());
+                args.push(sel.conversation.clone());
+                if sel.fork {
+                    args.push("--fork-session".into());
+                }
+            }
+        }
+
+        let mut cmd = Command::new(&exe);
+        cmd.args(&args)
+            .current_dir(&sel.worktree)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {}: {e}", exe.display()))?;
+
+        g.generation += 1;
+        let gen = g.generation;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = child.stderr.take().ok_or("no stderr")?;
+        let stdin = child.stdin.take();
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+
+        // stderr: keep the last few KB for error messages.
+        {
+            let tail = stderr_tail.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(stderr);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    t.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if t.len() > 4000 {
+                        let cut = t.len() - 4000;
+                        let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
+                        t.drain(..cut);
+                    }
+                }
+            });
+        }
+
+        // stdout: one JSON record per line.
+        {
+            let me = self.clone();
+            let kind = sel.agent.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(stdout);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    match r.read_until(b'\n', &mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let s = String::from_utf8_lossy(&line);
+                            let s = s.trim();
+                            if s.is_empty() {
+                                continue;
+                            }
+                            if let Ok(v) = serde_json::from_str::<Value>(s) {
+                                me.on_record(gen, &kind, v);
+                            }
+                        }
+                    }
+                }
+                me.on_exit(gen);
+            });
+        }
+
+        g.proc = Some(Proc { kind: sel.agent.clone(), child, stdin, stderr_tail });
+        if sel.agent == "pi" {
+            // Ask Pi which session file it is using, so we can resume it later.
+            let _ = write_line(g, &json!({ "id": "purrca-state", "type": "get_state" }));
+        }
+        Ok(())
+    }
+
+    pub fn send(self: &Arc<Self>, text: String) -> Result<(), String> {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Ok(());
+        }
+        let mut g = lock(&self.inner);
+        if g.busy {
+            return Err("Still working on the last message. Press Stop first if you want to change course.".into());
+        }
+        if g.proc.is_none() {
+            if let Err(e) = self.spawn(&mut g) {
+                self.push(&mut g, "error", e.clone(), Value::Null);
+                return Err(e);
+            }
+        }
+        self.push(&mut g, "user", text.clone(), Value::Null);
+        g.req_counter += 1;
+        let record = if g.proc.as_ref().map(|p| p.kind.as_str()) == Some("pi") {
+            json!({ "id": format!("purrca-{}", g.req_counter), "type": "prompt", "message": text })
+        } else {
+            json!({ "type": "user", "message": { "role": "user", "content": text } })
+        };
+        if let Err(e) = write_line(&mut g, &record) {
+            self.stop_proc(&mut g);
+            let msg = format!("Couldn't talk to the agent ({e}). Try again.");
+            self.push(&mut g, "error", msg.clone(), Value::Null);
+            self.emit_status(&g);
+            return Err(msg);
+        }
+        g.busy = true;
+        g.streaming = None;
+        g.last_activity = Instant::now();
+        self.emit_status(&g);
+        Ok(())
+    }
+
+    pub fn interrupt(&self) {
+        let mut g = lock(&self.inner);
+        if g.proc.is_none() {
+            return;
+        }
+        let is_pi = g.proc.as_ref().map(|p| p.kind == "pi").unwrap_or(false);
+        let rec = if is_pi {
+            json!({ "type": "abort" })
+        } else {
+            json!({ "type": "control_request", "request_id": format!("purrca-int-{}", now_ms()), "request": { "subtype": "interrupt" } })
+        };
+        if write_line(&mut g, &rec).is_err() {
+            self.stop_proc(&mut g);
+            self.emit_status(&g);
+        }
+    }
+
+    pub fn answer_permission(&self, request_id: &str, decision: &str) -> Result<(), String> {
+        let mut g = lock(&self.inner);
+        let Some((input, suggestions)) = g.pending_perms.remove(request_id) else {
+            return Err("That request has already been answered or expired.".into());
+        };
+        let response = if decision == "deny" {
+            json!({ "behavior": "deny", "message": "The user said no to this action from Purrca." })
+        } else if decision == "always" && suggestions.is_array() {
+            json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions })
+        } else {
+            json!({ "behavior": "allow", "updatedInput": input })
+        };
+        let rec = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response }
+        });
+        write_line(&mut g, &rec)?;
+        g.last_activity = Instant::now();
+        let item_id = g
+            .items
+            .iter()
+            .rev()
+            .find(|i| i.role == "permission" && i.meta.get("requestId").and_then(|r| r.as_str()) == Some(request_id))
+            .map(|i| i.id);
+        if let Some(id) = item_id {
+            let status = if decision == "deny" { "denied" } else { "allowed" };
+            self.update(&mut g, id, |i| i.meta["status"] = json!(status));
+        }
+        self.emit_status(&g);
+        Ok(())
+    }
+
+    // ---------- reading agent output ----------
+
+    fn on_exit(&self, gen: u64) {
+        let mut g = lock(&self.inner);
+        if g.generation != gen {
+            return; // we stopped it on purpose
+        }
+        let Some(mut p) = g.proc.take() else { return };
+        let code = p.child.wait().ok().and_then(|s| s.code());
+        let tail = p.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default();
+        let was_busy = g.busy;
+        g.busy = false;
+        g.streaming = None;
+        g.pending_perms.clear();
+        if was_busy || code.map(|c| c != 0).unwrap_or(false) {
+            let detail = one_line(tail.trim(), 400);
+            let msg = if detail.is_empty() {
+                format!("The agent stopped unexpectedly (exit code {}).", code.map(|c| c.to_string()).unwrap_or("?".into()))
+            } else {
+                format!("The agent stopped: {detail}")
+            };
+            self.push(&mut g, "error", msg, Value::Null);
+            if !g.chat_open {
+                g.unread = true;
+            }
+        }
+        self.emit_status(&g);
+    }
+
+    fn on_record(&self, gen: u64, kind: &str, v: Value) {
+        let mut g = lock(&self.inner);
+        if g.generation != gen {
+            return;
+        }
+        g.last_activity = Instant::now();
+        if kind == "pi" {
+            self.on_pi(&mut g, v);
+        } else {
+            self.on_claude(&mut g, v);
+        }
+    }
+
+    fn remember_conversation(&self, g: &mut Inner, id: String) {
+        if id.is_empty() || (g.sel.conversation == id && !g.sel.fork) {
+            return;
+        }
+        g.sel.conversation = id;
+        g.sel.fork = false;
+        g.cfg.last = g.sel.clone();
+        config::save(&g.cfg);
+        self.emit_status(g);
+    }
+
+    fn on_claude(&self, g: &mut Inner, v: Value) {
+        let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        // Ignore output from sub-agents; only show the main conversation.
+        let from_subagent = v.get("parent_tool_use_id").map(|p| !p.is_null()).unwrap_or(false);
+        match ty {
+            "system" => {
+                if v.get("subtype").and_then(|s| s.as_str()) == Some("init") {
+                    if let Some(id) = v.get("session_id").and_then(|s| s.as_str()) {
+                        self.remember_conversation(g, id.to_string());
+                    }
+                }
+            }
+            "stream_event" if !from_subagent => {
+                let ev = &v["event"];
+                match ev.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "message_start" | "content_block_stop" => g.streaming = None,
+                    "content_block_start" => {
+                        g.streaming = None;
+                    }
+                    "content_block_delta" => {
+                        if ev["delta"]["type"] == "text_delta" {
+                            if let Some(t) = ev["delta"]["text"].as_str() {
+                                self.append_assistant(g, t);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "assistant" if !from_subagent => {
+                if let Some(blocks) = v["message"]["content"].as_array() {
+                    for b in blocks {
+                        if b["type"] == "tool_use" {
+                            let name = b["name"].as_str().unwrap_or("tool");
+                            let text = sessions::tool_summary(name, &b["input"]);
+                            let id = self.push(g, "tool", text, Value::Null);
+                            if let Some(tid) = b["id"].as_str() {
+                                g.tool_items.insert(tid.to_string(), id);
+                            }
+                        }
+                    }
+                }
+                g.streaming = None;
+            }
+            "user" if !from_subagent => {
+                if let Some(blocks) = v["message"]["content"].as_array() {
+                    for b in blocks {
+                        if b["type"] == "tool_result" && b["is_error"].as_bool() == Some(true) {
+                            if let Some(item_id) = b["tool_use_id"].as_str().and_then(|t| g.tool_items.get(t).copied()) {
+                                self.update(g, item_id, |i| i.meta = json!({ "failed": true }));
+                            }
+                        }
+                    }
+                }
+            }
+            "control_request" => {
+                let req = &v["request"];
+                let request_id = v["request_id"].as_str().unwrap_or("").to_string();
+                if req["subtype"] == "can_use_tool" {
+                    let tool = req["tool_name"].as_str().unwrap_or("tool");
+                    let input = req.get("input").cloned().unwrap_or(json!({}));
+                    let suggestions = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
+                    let mut text = sessions::tool_summary(tool, &input);
+                    if let Some(d) = req["description"].as_str().or(req["decision_reason"].as_str()) {
+                        if !d.is_empty() && !text.contains(d) {
+                            text = format!("{text}\n{}", one_line(d, 160));
+                        }
+                    }
+                    g.pending_perms.insert(request_id.clone(), (input, suggestions.clone()));
+                    self.push(
+                        g,
+                        "permission",
+                        text,
+                        json!({ "requestId": request_id, "tool": tool, "status": "pending", "canAlways": suggestions.is_array() }),
+                    );
+                    g.streaming = None;
+                    if !g.chat_open {
+                        g.unread = true;
+                    }
+                    self.emit_status(g);
+                } else {
+                    let rec = json!({
+                        "type": "control_response",
+                        "response": { "subtype": "error", "request_id": request_id, "error": "Not supported by Purrca" }
+                    });
+                    let _ = write_line(g, &rec);
+                }
+            }
+            "control_cancel_request" => {
+                if let Some(id) = v["request_id"].as_str() {
+                    g.pending_perms.remove(id);
+                }
+            }
+            "result" => {
+                let is_error = v["is_error"].as_bool().unwrap_or(false);
+                if is_error {
+                    let msg = v["result"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| {
+                            v["errors"].as_array().map(|a| {
+                                a.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ")
+                            })
+                        })
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Claude Code reported an error.".into());
+                    self.push(g, "error", msg, Value::Null);
+                }
+                self.expire_permissions(g);
+                self.finish_turn(g);
+            }
+            _ => {}
+        }
+    }
+
+    fn expire_permissions(&self, g: &mut Inner) {
+        g.pending_perms.clear();
+        let ids: Vec<u64> = g
+            .items
+            .iter()
+            .filter(|i| i.role == "permission" && i.meta["status"] == "pending")
+            .map(|i| i.id)
+            .collect();
+        for id in ids {
+            self.update(g, id, |i| i.meta["status"] = json!("expired"));
+        }
+    }
+
+    fn on_pi(&self, g: &mut Inner, v: Value) {
+        let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match ty {
+            "response" => {
+                let cmd = v["command"].as_str().unwrap_or("");
+                let ok = v["success"].as_bool().unwrap_or(false);
+                if cmd == "get_state" && ok {
+                    if let Some(f) = v["data"]["sessionFile"].as_str() {
+                        self.remember_conversation(g, f.to_string());
+                    }
+                } else if cmd == "prompt" {
+                    if !ok {
+                        let msg = v["error"].as_str().unwrap_or("Pi rejected the message.").to_string();
+                        self.push(g, "error", msg, Value::Null);
+                        self.finish_turn(g);
+                    } else if v["data"]["disposition"] == "handled" {
+                        self.finish_turn(g);
+                    }
+                    // A new session's file appears after the first prompt; ask again.
+                    let _ = write_line(g, &json!({ "id": "purrca-state", "type": "get_state" }));
+                }
+            }
+            "message_update" => {
+                let e = &v["assistantMessageEvent"];
+                match e["type"].as_str().unwrap_or("") {
+                    "text_start" => g.streaming = None,
+                    "text_delta" => {
+                        if let Some(d) = e["delta"].as_str() {
+                            self.append_assistant(g, d);
+                        }
+                    }
+                    "text_end" => {
+                        if let (Some(id), Some(c)) = (g.streaming, e["content"].as_str()) {
+                            let c = c.to_string();
+                            self.update(g, id, |i| i.text = c);
+                        }
+                        g.streaming = None;
+                    }
+                    _ => {}
+                }
+            }
+            "message_end" => {
+                let m = &v["message"];
+                if m["role"] == "assistant" {
+                    match m["stopReason"].as_str() {
+                        Some("error") => {
+                            let msg = m["errorMessage"].as_str().unwrap_or("Pi reported an error.").to_string();
+                            self.push(g, "error", msg, Value::Null);
+                        }
+                        Some("aborted") => {
+                            self.push(g, "info", "Stopped.".into(), Value::Null);
+                        }
+                        _ => {}
+                    }
+                }
+                g.streaming = None;
+            }
+            "tool_execution_start" => {
+                let name = v["toolName"].as_str().unwrap_or("tool");
+                let text = sessions::tool_summary(name, &v["args"]);
+                let id = self.push(g, "tool", text, Value::Null);
+                if let Some(tid) = v["toolCallId"].as_str() {
+                    g.tool_items.insert(tid.to_string(), id);
+                }
+                g.streaming = None;
+            }
+            "tool_execution_end" => {
+                if v["isError"].as_bool() == Some(true) {
+                    if let Some(item_id) = v["toolCallId"].as_str().and_then(|t| g.tool_items.get(t).copied()) {
+                        self.update(g, item_id, |i| i.meta = json!({ "failed": true }));
+                    }
+                }
+            }
+            "auto_retry_end" => {
+                if v["success"].as_bool() == Some(false) {
+                    let msg = v["finalError"].as_str().unwrap_or("Pi gave up retrying.").to_string();
+                    self.push(g, "error", msg, Value::Null);
+                }
+            }
+            "agent_settled" => self.finish_turn(g),
+            "extension_ui_request" => {
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                match v["method"].as_str().unwrap_or("") {
+                    "select" | "confirm" | "input" | "editor" => {
+                        // Purrca has no UI for extension dialogs yet: decline so Pi doesn't wait forever.
+                        let _ = write_line(g, &json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
+                        let title = v["title"].as_str().unwrap_or("a question");
+                        self.push(g, "info", format!("A Pi extension asked \"{}\" — answer it in Orca; Purrca skipped it.", one_line(title, 80)), Value::Null);
+                    }
+                    "notify" => {
+                        if let Some(m) = v["message"].as_str() {
+                            self.push(g, "info", one_line(m, 300), Value::Null);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn snapshot(g: &Inner) -> Snapshot {
+    Snapshot {
+        selection: g.sel.clone(),
+        items: g.items.clone(),
+        busy: g.busy,
+        running: g.proc.is_some(),
+        unread: g.unread,
+    }
+}
+
+fn write_line(g: &mut Inner, v: &Value) -> Result<(), String> {
+    let p = g.proc.as_mut().ok_or("The agent isn't running.")?;
+    let stdin = p.stdin.as_mut().ok_or("The agent's input is closed.")?;
+    let mut s = serde_json::to_string(v).map_err(|e| e.to_string())?;
+    s.push('\n');
+    stdin.write_all(s.as_bytes()).map_err(|e| e.to_string())?;
+    stdin.flush().map_err(|e| e.to_string())
+}
+
+/// Kill the agent and anything it started (on Windows `claude.cmd`/`pi.cmd` run through cmd.exe).
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+        hide_console(&mut cmd);
+        let _ = cmd.output();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
