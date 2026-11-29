@@ -98,7 +98,7 @@ fn read_repos_from_db(db: &Path) -> Result<Value, String> {
 /// Returns (repos, status text).
 fn read_orca_repos() -> (Vec<Project>, String) {
     let Some(dir) = orca_data_dir() else {
-        return (vec![], "Orca data folder not found.".into());
+        return (vec![], "Orca not found".into());
     };
 
     let active = read_json(&dir.join("orca-profile-index.json"))
@@ -142,9 +142,9 @@ fn read_orca_repos() -> (Vec<Project>, String) {
 
     let Some(Value::Array(arr)) = repos_value else {
         let msg = if last_error.is_empty() {
-            "Couldn't find Orca's project list.".to_string()
+            "No projects in Orca yet".to_string()
         } else {
-            format!("Couldn't read Orca's project list ({last_error}).")
+            format!("Couldn't read Orca's projects ({last_error})")
         };
         return (vec![], msg);
     };
@@ -175,7 +175,7 @@ fn read_orca_repos() -> (Vec<Project>, String) {
         out.push(Project { name, path, source: "orca".into() });
     }
     let n = out.len();
-    (out, format!("Read {n} project(s) from Orca."))
+    (out, plural(n, "project from Orca", "projects from Orca"))
 }
 
 pub fn folder_name(path: &str) -> String {
@@ -209,7 +209,7 @@ pub fn list_projects(extra: &[String]) -> ProjectList {
             added += 1;
         }
         if added > 0 {
-            status.push_str(&format!(" Showing {added} folder(s) that already have conversations."));
+            status.push_str(&format!(" · {}", plural(added, "folder with conversations", "folders with conversations")));
         }
     }
     ProjectList { projects, orca_status: status }
@@ -273,4 +273,9 @@ pub fn list_worktrees(project: &str) -> Vec<Worktree> {
         });
     }
     out
+}
+
+/// "1 project", "3 projects".
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }

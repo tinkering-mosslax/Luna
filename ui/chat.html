@@ -62,9 +62,20 @@
       </label>
       <label class="check" id="fork-row" hidden>
         <input type="checkbox" id="sel-fork" />
-        <span>Open a copy (leave the original untouched)</span>
+        <span>Open as a copy</span>
       </label>
       <p class="hint" id="picker-hint"></p>
+
+      <h3>Projects</h3>
+      <p class="hint" id="orca-status"></p>
+      <ul class="folder-list" id="extra-list"></ul>
+      <div class="add-row">
+        <input type="text" id="extra-input" placeholder="Add a folder" />
+        <button class="btn" id="btn-add-folder">Add</button>
+      </div>
+      <label class="stack">Orca
+        <input type="text" id="set-orca-path" placeholder="Found automatically" />
+      </label>
     </div>
   </section>
 
@@ -74,23 +85,9 @@
       <h2>Settings</h2>
     </div>
     <div class="sheet-body">
-      <h3>Claude Code approvals</h3>
-      <div class="radios">
-        <label><input type="radio" name="perm" value="ask" /> <span><b>Ask me</b> — Allow / Deny buttons for commands and edits</span></label>
-        <label><input type="radio" name="perm" value="acceptEdits" /> <span><b>Auto-approve file edits</b>, ask for commands</span></label>
-        <label><input type="radio" name="perm" value="bypass" /> <span><b>Allow everything</b> — like Orca's default (no questions)</span></label>
-      </div>
-      <p class="hint">Pi never asks before running commands, in Orca or here.</p>
-
-      <h3>Memory</h3>
-      <label class="row">Close the agent after
-        <input type="number" id="set-idle" min="0" max="240" step="1" /> idle minutes
-      </label>
-      <p class="hint">The next message picks the conversation back up. 0 keeps it running.</p>
-
       <h3>Luna</h3>
-      <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam around the screen</span></label>
-      <label class="switch"><input type="checkbox" id="set-perch" /> <span>Hop onto the window I'm using</span></label>
+      <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam</span></label>
+      <label class="switch"><input type="checkbox" id="set-perch" /> <span>Sit on windows</span></label>
       <label class="row">Speed <input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
       <div class="row">Size
         <div class="segmented small" id="set-size" role="radiogroup">
@@ -99,64 +96,56 @@
           <button data-size="1.25" role="radio">Large</button>
         </div>
       </div>
-      <button class="link-btn" id="btn-home">Bring Luna back to the corner</button>
+      <button class="link-btn" id="btn-home">Move her back to the corner</button>
 
-      <h3>Luna's bubbles</h3>
-      <p class="hint">Chat, Orca and Settings are always there. Add up to 3 of your own, for an app, a folder or a website.</p>
+      <h3>She talks about</h3>
+      <label class="switch"><input type="checkbox" id="set-talk-greet" /> <span>Hellos and little things</span></label>
+      <label class="switch"><input type="checkbox" id="set-talk-agent" /> <span>Your agent's progress</span></label>
+      <label class="switch"><input type="checkbox" id="set-talk-well" /> <span>Breaks and bedtime</span></label>
+
+      <h3>Bubbles</h3>
       <ul class="folder-list" id="shortcut-list"></ul>
       <div class="agent-form" id="shortcut-form">
-        <input type="text" id="new-shortcut-name" placeholder="Name, e.g. Spotify" />
-        <input type="text" id="new-shortcut-target" placeholder="e.g. C:\Program Files\Spotify\Spotify.exe, a folder, or a web address" />
+        <input type="text" id="new-shortcut-name" placeholder="Name" />
+        <input type="text" id="new-shortcut-target" placeholder="App, folder or link" />
         <button class="btn" id="btn-add-shortcut">Add bubble</button>
       </div>
       <p class="hint" id="shortcut-cap"></p>
 
-      <h3>Luna talks</h3>
-      <label class="switch"><input type="checkbox" id="set-talk-greet" /> <span>Greetings &amp; little reactions</span></label>
-      <label class="switch"><input type="checkbox" id="set-talk-agent" /> <span>Agent updates ("Claude finished!")</span></label>
-      <label class="switch"><input type="checkbox" id="set-talk-well" /> <span>Gentle stretch / water / bedtime nudges</span></label>
-      <p class="hint">She stays quiet during full-screen apps, games and presentations.</p>
-
-      <h3>Windows</h3>
-      <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start Luna when I sign in</span></label>
-      <label class="switch" id="classic-row"><input type="checkbox" id="set-classic" /> <span>Use the classic cat (uses more memory; restart Luna)</span></label>
-
-      <h3>Projects</h3>
-      <p class="hint" id="orca-status"></p>
-      <ul class="folder-list" id="extra-list"></ul>
-      <div class="add-row">
-        <input type="text" id="extra-input" placeholder="Add a folder, e.g. F:\Projects\My App" />
-        <button class="btn" id="btn-add-folder">Add</button>
+      <h3>Claude Code</h3>
+      <div class="radios">
+        <label><input type="radio" name="perm" value="ask" /> <span>Ask before commands and edits</span></label>
+        <label><input type="radio" name="perm" value="acceptEdits" /> <span>Allow edits, ask before commands</span></label>
+        <label><input type="radio" name="perm" value="bypass" /> <span>Allow everything</span></label>
       </div>
 
       <h3>Agents</h3>
-      <p class="hint">Pi and Claude Code are built in. Add any other command-line agent: each message runs it in your project folder, with <code>{prompt}</code> replaced by your message (leave it out and the message is typed into the agent instead).</p>
+      <label class="row">Close after
+        <input type="number" id="set-idle" min="0" max="240" step="1" /> idle min
+      </label>
       <ul class="folder-list" id="custom-agent-list"></ul>
       <div class="preset-row" id="agent-presets">
-        <span class="hint">Quick fill:</span>
         <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
         <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
         <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
         <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
       </div>
       <div class="agent-form">
-        <input type="text" id="new-agent-name" placeholder="Name, e.g. Codex" />
-        <input type="text" id="new-agent-cmd" placeholder="Command, e.g. codex" />
-        <input type="text" id="new-agent-args" placeholder="Arguments, e.g. exec {prompt}" />
+        <input type="text" id="new-agent-name" placeholder="Name" />
+        <input type="text" id="new-agent-cmd" placeholder="Command" />
+        <input type="text" id="new-agent-args" placeholder="Arguments, with {prompt} for your message" />
         <button class="btn" id="btn-add-agent">Add agent</button>
       </div>
-
-      <h3>Programs</h3>
       <label class="stack">Claude Code
         <input type="text" id="set-claude-path" placeholder="Found automatically" />
       </label>
       <label class="stack">Pi
         <input type="text" id="set-pi-path" placeholder="Found automatically" />
       </label>
-      <label class="stack">Orca
-        <input type="text" id="set-orca-path" placeholder="Found automatically" />
-      </label>
-      <p class="hint">Leave empty unless Luna can't find the program.</p>
+
+      <h3>Windows</h3>
+      <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start with Windows</span></label>
+      <label class="switch" id="classic-row"><input type="checkbox" id="set-classic" /> <span>Classic cat (after a restart)</span></label>
 
       <div class="sheet-actions">
         <button class="btn primary" id="btn-save-settings">Save</button>

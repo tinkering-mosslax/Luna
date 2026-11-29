@@ -14,7 +14,13 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   commands (Pi reports its own; for Claude Code, its skill and command folders). Pick one
   and it's filled in; it runs just as it does in Orca (`/skill:name …`).
 - Drag her anywhere, on any monitor, or give her a flick and she glides to a soft stop.
-  She glances toward the pointer when it comes near.
+  She glances toward the pointer when it comes near; wiggle it near her and she crouches,
+  wiggles and pounces on it. Stroke the pointer back and forth over her and she purrs.
+  A click wakes her from a nap.
+- Projects, your own folders and where Orca is installed are in the chat's "Chat with"
+  panel, next to everything else about Orca.
+- Quitting, she says goodbye, a little bed appears beside her, and she curls up in it
+  and falls asleep before Luna closes.
 - She roams the whole screen and across monitors, naps after bursts of activity, hops
   onto the window you're using and rides along when you move it.
 - She greets you by time of day, tells you when your agent is done or needs you, and

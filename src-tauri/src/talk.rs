@@ -30,6 +30,10 @@ pub enum Moment {
     Startled,
     Purr,
     Landed,
+    /// She pounced on the wiggling pointer.
+    Pounced,
+    /// You woke her from a nap.
+    Woken,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +136,9 @@ fn lines(m: Moment, part: DayPart, weekday: u32) -> Vec<&'static str> {
         (Startled, _) => vec!["Whoa!", "Hey, my perch!", "Eep!", "Mrow!"],
         (Purr, _) => vec!["*purrs*", "*purrrr*", "Mrrp~"],
         (Landed, _) => vec!["Nailed it.", "*lands gracefully*", "Ta-da!"],
+        (Pounced, _) => vec!["Got it!", "*pounce*", "Mine!", "Almost had it."],
+        (Woken, Night | SmallHours) => vec!["Mrrp… it's late.", "*yawns* Still up?"],
+        (Woken, _) => vec!["Mrrp… I was napping.", "*yawns* Hi.", "Oh! Hello."],
     };
     // A few day-specific extras.
     if matches!(m, Startup | NewDay) && matches!(part, EarlyMorning | Morning) {

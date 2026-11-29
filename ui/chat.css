@@ -94,7 +94,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 .bubble.live { opacity: 1; }
 /* the entrance; the class comes off when it ends, so nothing stays animated (crisp text) */
-.bubble.pop { animation: pop-in 0.5s var(--spring) both, fade-in 0.12s ease-out both; }
+.bubble.pop { animation: pop-in 0.42s var(--spring-soft) both, fade-in 0.12s ease-out both; }
 /* while switching what it shows (out of sight): no fades, no springs */
 .bubble.instant, .bubble.instant * { transition: none !important; animation: none !important; }
 [data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
@@ -124,25 +124,31 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
 [data-side="below"] .content { bottom: auto; top: 0; }
 
-@keyframes pop-in { from { transform: translateY(var(--enter-y, 8px)) scale(0.82); } }
+/* Coming and going, the bubble is revealed by a circle growing out of Luna (at its tail)
+   instead of being scaled: the text inside is never resized, so it can't shimmer. */
+@keyframes pop-in {
+  from { clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); transform: translateY(var(--enter-y, 8px)); }
+  to { clip-path: circle(150% at var(--tail-x) var(--origin-y, 100%)); transform: none; }
+}
 @keyframes fade-in { from { opacity: 0; } }
-[data-side="below"] { --enter-y: -8px; }
+[data-side="below"] { --enter-y: -8px; --origin-y: 0%; }
 .bubble.closing { animation: pop-out 0.17s var(--ease-in) both; }
-@keyframes pop-out { to { opacity: 0; transform: translateY(var(--enter-y, 8px)) scale(0.9); } }
+@keyframes pop-out { to { opacity: 0; transform: translateY(var(--enter-y, 8px)); clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); } }
 /* Back: the bubble sinks into Luna along one smooth curve while her bubbles come out */
 .bubble.settle { animation: settle 0.3s cubic-bezier(0.45, 0, 0.25, 1) both; }
 @keyframes settle {
   35% { opacity: 1; }
-  to { opacity: 0; transform: translateY(var(--enter-y, 8px)) scale(0.3); }
+  from { clip-path: circle(150% at var(--tail-x) var(--origin-y, 100%)); }
+  to { opacity: 0; transform: translateY(var(--enter-y, 8px)); clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); }
 }
 /* Settings opened from Luna's bubbles stands alone: the chat isn't underneath it */
 .bubble.solo-settings .content { visibility: hidden; }
 .bubble.solo-settings .content > * { filter: none !important; }
 .bubble.flip { animation: fade-out-in 0.24s var(--ease) both; }
-@keyframes fade-out-in { 45% { opacity: 0; transform: scale(0.96); } }
+@keyframes fade-out-in { 45% { opacity: 0; } }
 /* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
 .bubble.nudge { animation: nudge 0.5s var(--spring-soft); }
-@keyframes nudge { 30% { transform: scale(1.025); } }
+@keyframes nudge { 30% { transform: translateY(-3px); } }
 
 /* When a sheet slides up, the chat behind it softly recedes (blur + dim). */
 .content > * { transition: filter 0.3s var(--ease), opacity 0.3s var(--ease); }
@@ -176,7 +182,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   overflow-wrap: anywhere;
   animation: msg-in 0.28s var(--spring) both;
 }
-@keyframes msg-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
+/* text never scales while it moves (scaling makes letters shimmer): fade and rise only */
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } }
 .msg.user {
   align-self: flex-end;
   color: var(--accent-ink);
@@ -460,7 +467,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   background: var(--sheet);
   box-shadow: inset 0 1px 0 var(--rim);
   z-index: 10;
-  transform: translateY(12px) scale(0.985);
+  transform: translateY(12px);
   opacity: 0;
   pointer-events: none;
   transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.18s cubic-bezier(0.4, 0, 0.2, 1);
@@ -508,7 +515,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   flex-direction: column;
   gap: 8px;
 }
-.sheet-body h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 12px 0 0; }
+.sheet-body h3, .picker h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 12px 0 0; }
 .picker label, .field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
 select, input[type="text"], input[type="number"] {
   font: inherit;
@@ -561,9 +568,9 @@ select option { color: #1d1d22; }
   animation: list-in 0.22s var(--spring-soft) both;
 }
 .select-list.up { transform-origin: 50% 100%; }
-@keyframes list-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } }
+@keyframes list-in { from { opacity: 0; transform: translateY(-4px); } }
 .select-list.up { animation-name: list-in-up; }
-@keyframes list-in-up { from { opacity: 0; transform: translateY(4px) scale(0.97); } }
+@keyframes list-in-up { from { opacity: 0; transform: translateY(4px); } }
 .select-list .grp { font-size: 10.5px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 7px 9px 3px; }
 .select-list .opt {
   display: flex;

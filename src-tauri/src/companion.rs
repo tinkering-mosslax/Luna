@@ -169,7 +169,7 @@ impl Companion {
         let p = (self.prefs)();
         match m {
             Moment::Startup | Moment::Returned | Moment::NewDay | Moment::Chatter => p.greetings,
-            Moment::PickedUp | Moment::Startled | Moment::Purr | Moment::Landed => p.greetings,
+            Moment::PickedUp | Moment::Startled | Moment::Purr | Moment::Landed | Moment::Pounced | Moment::Woken => p.greetings,
             Moment::AgentDone | Moment::AgentNeedsYou | Moment::AgentError => p.agent,
             Moment::Stretch | Moment::Water | Moment::LateNight => p.wellbeing,
         }
@@ -202,6 +202,7 @@ impl Companion {
             Moment::Purr => 0.7,
             Moment::PickedUp => 0.45,
             Moment::Landed => 0.12,
+            Moment::Pounced => 0.5,
             _ => 1.0,
         };
         let go = self.st.lock().map(|mut s| s.talk.chance(chance)).unwrap_or(false);

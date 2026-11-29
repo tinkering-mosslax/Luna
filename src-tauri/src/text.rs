@@ -34,7 +34,31 @@ pub fn covers(text: &str) -> bool {
 /// Lay out and draw `text` at `px` pixels per em, wrapping at `max_w` pixels.
 /// One line is centred; longer text wraps into left-aligned lines.
 pub fn render(text: &str, px: f64, max_w: f64) -> Option<TextMask> {
-    const SS: f64 = 3.0;
+    render_with(text, px, max_w, Style::CRISP)
+}
+
+/// How letters are put on pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    /// Drawn at this many times the size, then scaled down (1 = drawn at real size).
+    pub supersample: f64,
+    /// Each letter starts on a whole pixel (sharper stems, like Windows' own text).
+    pub snap: bool,
+    /// Extra contrast on the soft edge pixels (1 = none).
+    pub contrast: f32,
+}
+
+impl Style {
+    /// What Luna uses: real size, whole pixels, a touch more edge contrast.
+    pub const CRISP: Style = Style { supersample: 1.0, snap: true, contrast: 1.25 };
+    /// The earlier look: drawn at 3x and scaled down (smooth but softer). For comparison.
+    #[cfg(test)]
+    pub const SMOOTH: Style = Style { supersample: 3.0, snap: false, contrast: 1.0 };
+}
+
+#[allow(non_snake_case)]
+pub fn render_with(text: &str, px: f64, max_w: f64, style: Style) -> Option<TextMask> {
+    let SS: f64 = style.supersample.max(1.0);
     let f = font()?;
     let size = (px * SS) as f32;
     let adv = |a: char, b: Option<char>| -> f64 {
@@ -74,18 +98,20 @@ pub fn render(text: &str, px: f64, max_w: f64) -> Option<TextMask> {
     let gap = size as f64 * 0.32; // between lines
     let widths: Vec<f64> = lines.iter().map(|l| width_of(l)).collect();
     let wbig = widths.iter().cloned().fold(1.0, f64::max).ceil() as usize + 2;
-    let hbig = (box_h * lines.len() as f64 + gap * (lines.len() as f64 - 1.0)).ceil() as usize + 1;
+    // whole-pixel baselines; the box ends exactly at the last line's descender
+    let baseline_of = |li: usize| (li as f64 * (box_h + gap) + cap_h).round();
+    let hbig = (baseline_of(lines.len() - 1) + desc_h.round()).max(1.0) as usize;
     let mut big = vec![0f32; wbig * hbig];
     let single = lines.len() == 1;
     for (li, line) in lines.iter().enumerate() {
-        let baseline = li as f64 * (box_h + gap) + cap_h;
+        let baseline = baseline_of(li);
         let mut pen = if single { (wbig as f64 - widths[li]) / 2.0 } else { 1.0 };
         let cs: Vec<char> = line.chars().collect();
         for i in 0..cs.len() {
             let c = cs[i];
             // glyphs placed at fractional positions: draw at the pen's exact offset
             let (m, bmp) = f.rasterize(c, size);
-            let ox = pen + m.xmin as f64;
+            let ox = if style.snap { pen.round() + m.xmin as f64 } else { pen + m.xmin as f64 };
             let oy = baseline - (m.height as f64 + m.ymin as f64);
             let (ix, iy) = (ox.floor() as i64, oy.round() as i64);
             let fx = (ox - ox.floor()) as f32;
@@ -109,7 +135,7 @@ pub fn render(text: &str, px: f64, max_w: f64) -> Option<TextMask> {
         }
     }
     // down to the real size: 3x3 box filter
-    let s = SS as usize;
+    let s = SS.max(1.0) as usize;
     let (w, h) = (wbig.div_ceil(s), hbig.div_ceil(s));
     let mut cov = vec![0u8; w * h];
     for y in 0..h {
@@ -123,7 +149,10 @@ pub fn render(text: &str, px: f64, max_w: f64) -> Option<TextMask> {
                     }
                 }
             }
-            cov[y * w + x] = ((sum / (s * s) as f32) * 255.0).round().clamp(0.0, 255.0) as u8;
+            // contrast: pull soft edges toward solid or clear (stems read sharper)
+            let v = sum / (s * s) as f32;
+            let v = ((v - 0.5) * style.contrast + 0.5).clamp(0.0, 1.0).min(v * style.contrast.max(1.0));
+            cov[y * w + x] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
     Some(TextMask { cov, w: w as i32, h: h as i32, lines: lines.len() })
@@ -171,5 +200,45 @@ mod tests {
     fn covers_latin_and_reports_what_it_cannot_draw() {
         assert!(covers("Good evening. Café, naïve…"));
         assert!(!covers("日本語"));
+    }
+}
+
+#[cfg(test)]
+mod preview {
+    use super::*;
+
+    /// `LUNA_PREVIEW_DIR=... cargo test text_styles -- --ignored`: the same words in each style.
+    #[test]
+    #[ignore]
+    fn text_styles() {
+        let dir = std::env::var("LUNA_PREVIEW_DIR").unwrap();
+        let rows: Vec<(Style, f64, &str)> = vec![
+            (Style::SMOOTH, 1.0, "Good evening. I'm right here. Pi is working on it…"),
+            (Style::CRISP, 1.0, "Good evening. I'm right here. Pi is working on it…"),
+            (Style::SMOOTH, 4.0 / 3.0, "Good evening. I'm right here."),
+            (Style::CRISP, 4.0 / 3.0, "Good evening. I'm right here."),
+        ];
+        let (w, h) = (520usize, 150usize);
+        let mut img = vec![[34u8, 34, 39]; w * h];
+        let mut y = 8;
+        for (st, ui, t) in rows {
+            let m = render_with(t, 13.0 * ui, 1000.0, st).unwrap();
+            for yy in 0..m.h as usize {
+                for xx in 0..(m.w as usize).min(w - 8) {
+                    let a = m.cov[yy * m.w as usize + xx] as f32 / 255.0;
+                    let p = &mut img[(y + yy) * w + 8 + xx];
+                    for ch in p.iter_mut() {
+                        *ch = (*ch as f32 * (1.0 - a) + 244.0 * a) as u8;
+                    }
+                }
+            }
+            y += m.h as usize + 14;
+        }
+        let f = std::fs::File::create(format!("{dir}/styles.png")).unwrap();
+        let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+        e.set_color(png::ColorType::Rgb);
+        e.set_depth(png::BitDepth::Eight);
+        let flat: Vec<u8> = img.iter().flat_map(|p| p.iter().copied()).collect();
+        e.write_header().unwrap().write_image_data(&flat).unwrap();
     }
 }

@@ -367,7 +367,7 @@
     els.forkRow.hidden = !sel.conversation;
     els.fork.checked = !!sel.fork;
     const recent = conversations.find((c) => c.id === sel.conversation && c.recent);
-    els.pickerHint.textContent = recent && !sel.fork ? "This conversation was used in the last 2 minutes — it may still be open in Orca." : "";
+    els.pickerHint.textContent = recent && !sel.fork ? "Used just now, maybe still open in Orca" : "";
     renderSummary();
   }
 
@@ -445,7 +445,10 @@
     const open = !els.context.classList.contains("open");
     els.context.classList.toggle("open", open);
     els.summary.setAttribute("aria-expanded", String(open));
-    if (open) loadConversations();
+    if (open) {
+      loadConversations();
+      showProjectSettings();
+    }
     retarget();
   });
 
@@ -494,7 +497,7 @@
     cmdList.innerHTML = "";
     if (!list.length) {
       const where = sel.agent === "pi" ? "~/.pi/agent/skills or .pi/skills" : "~/.claude/skills or .claude/commands";
-      return showCommandNote(commands.length ? "No skill by that name." : cmdList.dataset.error || `No skills yet. ${shortName(sel.agent)} looks in ${where}.`);
+      return showCommandNote(commands.length ? "No match" : cmdList.dataset.error || `No skills yet · ${where}`);
     }
     list.forEach((c, i) => {
       const d = document.createElement("div");
@@ -581,13 +584,13 @@
     const text = els.input.value;
     if (!text.trim()) return;
     if (busy) {
-      showNote("Still working — press Stop to interrupt.");
+      showNote("Still working · press Stop to interrupt");
       return;
     }
     if (!sel.worktree) {
       els.context.classList.add("open");
       retarget();
-      showNote("Pick a project first.");
+      showNote("Pick a project first");
       return;
     }
     els.input.value = "";
@@ -831,12 +834,12 @@
     }
     const full = shortcuts.length >= MAX_SHORTCUTS;
     $("shortcut-form").classList.toggle("full", full);
-    $("shortcut-cap").textContent = full ? "That's the most: six bubbles in all keeps her menu a quick glance." : `${MAX_SHORTCUTS - shortcuts.length} more can be added.`;
+    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${MAX_SHORTCUTS} of your own`;
   }
   $("btn-add-shortcut").addEventListener("click", () => {
     const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
     const name = $("new-shortcut-name").value.trim();
-    if (!target) return showNote("Add an app, a folder or a web address.", 4000);
+    if (!target) return showNote("Add an app, folder or link", 4000);
     if (shortcuts.length >= MAX_SHORTCUTS) return;
     shortcuts.push({ name, target });
     $("new-shortcut-target").value = "";
@@ -870,7 +873,7 @@
     const name = $("new-agent-name").value.trim();
     const command = $("new-agent-cmd").value.trim();
     const args = $("new-agent-args").value.trim();
-    if (!name || !command) return showNote("Give the agent a name and a command.", 4000);
+    if (!name || !command) return showNote("Add a name and a command", 4000);
     let id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent";
     while (customAgents.some((a) => a.id === id)) id += "-2";
     customAgents.push({ id, name, command, args });
@@ -888,6 +891,7 @@
       li.querySelector("button").onclick = () => {
         extraFolders = extraFolders.filter((x) => x !== f);
         renderExtra();
+        saveProjects({ extraProjects: extraFolders });
       };
       ul.append(li);
     }
@@ -909,17 +913,14 @@
     $("set-autostart").disabled = !settings.isWindows;
     $("set-claude-path").value = settings.claudePath;
     $("set-pi-path").value = settings.piPath;
-    $("set-orca-path").value = settings.orcaPath || "";
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
     $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
     $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
-    extraFolders = [...(settings.extraProjects || [])];
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
     renderShortcuts();
     renderCustomAgents();
-    renderExtra();
     els.settings.hidden = false;
     retarget();
   }
@@ -941,12 +942,32 @@
     } else return goBackToLuna();
     retarget();
   });
-  $("btn-add-folder").addEventListener("click", () => {
+  // Projects and Orca live with the chat: changes apply straight away
+  async function saveProjects(patch) {
+    try {
+      await invoke("save_settings", { settings: patch });
+      settings = await invoke("get_settings");
+      await loadProjects();
+    } catch (e) {
+      showNote(String(e), 5000);
+    }
+  }
+  function addFolder() {
     const v = $("extra-input").value.trim().replace(/^"|"$/g, "");
-    if (v && !extraFolders.includes(v)) extraFolders.push(v);
     $("extra-input").value = "";
+    if (!v || extraFolders.includes(v)) return;
+    extraFolders.push(v);
     renderExtra();
-  });
+    saveProjects({ extraProjects: extraFolders });
+  }
+  $("btn-add-folder").addEventListener("click", addFolder);
+  $("extra-input").addEventListener("keydown", (e) => e.key === "Enter" && addFolder());
+  $("set-orca-path").addEventListener("change", (e) => saveProjects({ orcaPath: e.target.value.trim() }));
+  function showProjectSettings() {
+    extraFolders = [...(settings.extraProjects || [])];
+    renderExtra();
+    $("set-orca-path").value = settings.orcaPath || "";
+  }
   $("btn-home").addEventListener("click", () => invoke("bring_cat_back"));
   let chosenSize = 1;
   function setSize(v) {
@@ -974,8 +995,6 @@
       autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
       piPath: $("set-pi-path").value.trim(),
-      orcaPath: $("set-orca-path").value.trim(),
-      extraProjects: extraFolders,
       customAgents,
       shortcuts,
     };
@@ -989,7 +1008,7 @@
       renderAgents();
       await loadProjects();
       updateNote();
-      showNote("Settings saved.", 2500);
+      showNote("Saved", 2000);
     } catch (e) {
       showNote(`Couldn't save: ${e}`, 6000);
     }

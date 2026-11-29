@@ -150,6 +150,8 @@ pub struct View {
     pub left: bool,
     /// Vertical offset in screen pixels (negative = up), for hops and crouches.
     pub dy: i32,
+    /// Sideways offset in screen pixels: the bottom-wiggle before a pounce.
+    pub dx: i32,
     pub status: Option<(Status, usize)>,
     /// Sleeping "z"s: phase 0..1 of each rising z.
     pub zzz: Vec<u16>,
@@ -196,6 +198,17 @@ pub struct Brain {
     pub hovering: bool,
     hover_since: Option<Instant>,
     purred: bool,
+    /// Where the pointer has been lately (for spotting a wiggle she wants to pounce on).
+    trail: Vec<(Instant, f64, f64)>,
+    last_pounce: Instant,
+    /// The leap in progress is a pounce (she says so when she lands).
+    pouncing: bool,
+    /// Petting: strokes back and forth over her, and when she was last stroked.
+    strokes: u32,
+    stroke_dir: f64,
+    stroke_travel: f64,
+    stroke_x: Option<f64>,
+    petted_at: Option<Instant>,
     hearts: Vec<(Instant, f64)>,
     next_heart: Instant,
     dust: Vec<(Instant, i8)>,
@@ -209,6 +222,9 @@ pub struct Brain {
     gaze: bool,
     /// She's saying goodbye (Luna is quitting): no more plans of her own.
     pub leaving: bool,
+    /// Where her goodbye bed is (she lies there), and since when she's been asleep in it.
+    pub bed: Option<(f64, f64)>,
+    pub in_bed_since: Option<Instant>,
     /// The pointer was near her at the last tick (so it's worth glancing more often).
     pointer_near: bool,
     last_turn: Instant,
@@ -254,6 +270,16 @@ impl Brain {
             pressed: false,
             gaze: true,
             leaving: false,
+            bed: None,
+            in_bed_since: None,
+            trail: Vec::new(),
+            last_pounce: now,
+            pouncing: false,
+            strokes: 0,
+            stroke_dir: 0.0,
+            stroke_travel: 0.0,
+            stroke_x: None,
+            petted_at: None,
             pointer_near: false,
             last_turn: now,
         }
@@ -361,20 +387,53 @@ impl Brain {
             || self.last_ride.map(|t| now - t < Duration::from_millis(300)).unwrap_or(false)
     }
 
+    /// How many times a pointer path changes direction (ignoring moves shorter than `min`).
+    fn wiggles(trail: &[(Instant, f64, f64)], min: f64) -> usize {
+        let mut turns = 0;
+        let mut dir = (0.0f64, 0.0f64);
+        let mut anchor = match trail.first() {
+            Some(p) => (p.1, p.2),
+            None => return 0,
+        };
+        for p in trail.iter().skip(1) {
+            let (dx, dy) = (p.1 - anchor.0, p.2 - anchor.1);
+            if dx.abs() < min && dy.abs() < min {
+                continue;
+            }
+            let (sx, sy) = (if dx.abs() >= min { dx.signum() } else { 0.0 }, if dy.abs() >= min { dy.signum() } else { 0.0 });
+            if (sx != 0.0 && dir.0 != 0.0 && sx != dir.0) || (sy != 0.0 && dir.1 != 0.0 && sy != dir.1) {
+                turns += 1;
+            }
+            if sx != 0.0 {
+                dir.0 = sx;
+            }
+            if sy != 0.0 {
+                dir.1 = sy;
+            }
+            anchor = (p.1, p.2);
+        }
+        turns
+    }
+
     pub fn is_held(&self) -> bool {
         matches!(self.motion, Motion::Held)
     }
 
     // ---------- input from the mouse ----------
 
-    pub fn hop(&mut self, now: Instant) {
+    /// A little hop (a click, a happy moment). Wakes her from a nap; returns true if it did.
+    pub fn hop(&mut self, now: Instant) -> bool {
         if matches!(self.motion, Motion::Still) {
             self.hop_since = Some(now);
         }
         if self.rest == Rest::Sleep {
             self.rest = Rest::Sit;
+            self.asleep_for_away = false;
             self.ear_until = Some(now + EAR_LEN);
+            self.next_decision = now + self.secs(8.0, 16.0);
+            return true;
         }
+        false
     }
 
     pub fn start_drag(&mut self, now: Instant) -> Option<Moment> {
@@ -457,31 +516,46 @@ impl Brain {
 
     // ---------- thinking ----------
 
-    /// Saying goodbye: walk off the nearest edge of her screen that doesn't lead onto
-    /// another screen (so she really leaves), at an unhurried pace.
-    pub fn leave(&mut self, now: Instant, w: &World) {
+    /// Saying goodbye: a little bed appears beside her and she goes to sleep in it.
+    /// Returns where she'll lie (the bed is drawn there).
+    pub fn go_to_bed(&mut self, now: Instant, w: &World, walk: bool) -> (f64, f64) {
         self.leaving = true;
         self.on = None;
         self.rest = Rest::Sit;
         let a = Self::screen_of(self.pos, w);
         let (x, y) = self.pos;
-        let off_left = a.x - w.size.0 - 6.0 * w.dpi;
-        let off_right = a.x + a.w + 6.0 * w.dpi;
-        let leads_on = |px: f64| w.screens().iter().any(|s| *s != a && s.contains(px + w.size.0 / 2.0, y + w.size.1 / 2.0));
-        let left_first = x + w.size.0 / 2.0 < a.x + a.w / 2.0;
-        let mut options = if left_first { vec![off_left, off_right] } else { vec![off_right, off_left] };
-        options.retain(|px| !leads_on(*px));
-        let (tx, ty) = match options.first() {
-            Some(px) => (*px, y),
-            None => (x, a.y + a.h + 6.0 * w.dpi), // screens on both sides: down and away
+        // beside her, on the side she's facing if there's room, else the other side
+        let step = w.size.0 * 1.25;
+        let ahead = if self.left { x - step } else { x + step };
+        let behind = if self.left { x + step } else { x - step };
+        let fits = |px: f64| px >= a.x + 4.0 && px + w.size.0 <= a.x + a.w - 4.0;
+        let spot = if !walk {
+            (x, y)
+        } else if fits(ahead) {
+            (ahead, y)
+        } else if fits(behind) {
+            (behind, y)
+        } else {
+            (x, y)
         };
-        if (tx - x).abs() > 2.0 {
-            self.left = tx < x;
+        let spot = Self::clamp_to(&a, spot, w);
+        self.bed = Some(spot);
+        if (spot.0 - x).abs() > 2.0 {
+            self.left = spot.0 < x;
+            self.vmax = 120.0 * w.dpi;
+            self.v = 0.0;
+            self.motion = Motion::Walk { tx: spot.0, ty: spot.1 };
+        } else {
+            self.motion = Motion::Still;
+            self.lie_down(now);
         }
-        self.vmax = 85.0 * w.dpi;
-        self.v = 0.0;
-        self.motion = Motion::Walk { tx, ty };
         self.next_decision = now + Duration::from_secs(60);
+        spot
+    }
+
+    fn lie_down(&mut self, now: Instant) {
+        self.rest = Rest::Sleep;
+        self.in_bed_since = Some(now);
     }
 
     fn decide(&mut self, now: Instant, i: &Inputs, w: &World) {
@@ -691,16 +765,73 @@ impl Brain {
         }
         self.hearts.retain(|(t, _)| (now - *t).as_secs_f64() < HEART_LEN);
         self.dust.retain(|(t, _)| (now - *t).as_secs_f64() < DUST_LEN);
+        // Petting: stroke the pointer back and forth over her. Each change of direction after
+        // a little travel is a stroke; a few strokes and she purrs, with hearts while it lasts.
         if self.hovering && !self.is_held() {
-            if now >= self.next_heart && self.hearts.len() < 3 {
-                let x = self.range(0.45, 0.8);
-                self.hearts.push((now, x));
-                self.next_heart = now + Duration::from_millis(650);
+            if let Some((cx, _)) = w.cursor {
+                if let Some(last) = self.stroke_x {
+                    let dx = cx - last;
+                    if dx.abs() > 0.5 {
+                        if self.stroke_dir != 0.0 && dx.signum() != self.stroke_dir && self.stroke_travel > 10.0 * w.dpi {
+                            self.strokes += 1;
+                            self.stroke_travel = 0.0;
+                            if self.strokes >= 2 {
+                                self.petted_at = Some(now);
+                            }
+                        }
+                        self.stroke_dir = dx.signum();
+                        self.stroke_travel += dx.abs();
+                    }
+                }
+                self.stroke_x = Some(cx);
             }
-            if !self.purred && self.hover_since.map(|t| now - t > Duration::from_millis(1500)).unwrap_or(false) {
+            let petted = self.petted_at.map(|t| now - t < Duration::from_millis(1200)).unwrap_or(false);
+            if petted && now >= self.next_heart && self.hearts.len() < 4 {
+                let x = self.range(0.3, 0.8);
+                self.hearts.push((now, x));
+                self.next_heart = now + Duration::from_millis(420);
+            }
+            if !self.purred && self.strokes >= 3 {
                 self.purred = true;
                 said.push(Moment::Purr);
             }
+        } else {
+            self.strokes = 0;
+            self.stroke_x = None;
+            self.stroke_travel = 0.0;
+            self.stroke_dir = 0.0;
+        }
+
+        // A wiggling pointer nearby is a toy: she crouches, wiggles, and pounces on it.
+        if let Some((cx, cy)) = w.cursor {
+            let (mx, my) = (self.pos.0 + w.size.0 / 2.0, self.pos.1 + w.size.1 / 2.0);
+            let d = (cx - mx).hypot(cy - my);
+            if d < 420.0 * w.dpi {
+                self.trail.push((now, cx, cy));
+            }
+            self.trail.retain(|(t, _, _)| now - *t < Duration::from_millis(900));
+            let ready = matches!(self.motion, Motion::Still)
+                && self.rest == Rest::Sit
+                && !self.hovering
+                && !self.leaving
+                && i.wander
+                && !Self::stays(i)
+                && now - self.last_pounce > Duration::from_secs(12);
+            if ready && d > 70.0 * w.dpi && d < 380.0 * w.dpi && Self::wiggles(&self.trail, 8.0 * w.dpi) >= 4 {
+                let a = Self::screen_of(self.pos, w);
+                let to = Self::clamp_to(&a, (cx - w.size.0 / 2.0, cy - w.size.1 * 0.7), w);
+                self.last_pounce = now;
+                self.trail.clear();
+                self.on = None;
+                self.start_jump(now, to, None, w);
+                // a longer crouch than a hop: the bottom-wiggle before the leap
+                if let Motion::Crouch { jump, .. } = self.motion {
+                    self.motion = Motion::Crouch { until: now + Duration::from_millis(620), jump };
+                }
+                self.pouncing = true;
+            }
+        } else {
+            self.trail.clear();
         }
 
         // something needs her attention: stop and sit
@@ -715,12 +846,18 @@ impl Brain {
             }
         }
 
+        if let Some((cx, cy)) = w.cursor {
+            let d = (cx - self.pos.0 - w.size.0 / 2.0).hypot(cy - self.pos.1 - w.size.1 / 2.0);
+            self.pointer_near = d < 450.0 * w.dpi;
+        } else {
+            self.pointer_near = false;
+        }
+
         // Gaze: when she's sitting and the pointer comes near, she sometimes turns to look.
         // (Never toward it when it's right on top of her, and not too often.)
         if let (Some((cx, cy)), Motion::Still, Rest::Sit, true) = (w.cursor, self.motion, self.rest, self.gaze) {
             let (mx, my) = (self.pos.0 + w.size.0 / 2.0, self.pos.1 + w.size.1 / 2.0);
             let d = (cx - mx).hypot(cy - my);
-            self.pointer_near = d < 450.0 * w.dpi;
             if d < 300.0 * w.dpi && (cx - mx).abs() > 40.0 * w.dpi && now - self.last_turn > Duration::from_millis(900) {
                 let look_left = cx < mx;
                 if look_left != self.left {
@@ -775,7 +912,12 @@ impl Brain {
                 self.walked += step;
                 if dist - step < 0.6 {
                     self.pos = (tx, ty);
-                    if let Some((nx, ny)) = self.next_leg.take() {
+                    if self.leaving && self.bed.is_some() && self.next_leg.is_none() {
+                        // she's reached her bed: curl up in it
+                        self.motion = Motion::Still;
+                        self.v = 0.0;
+                        self.lie_down(now);
+                    } else if let Some((nx, ny)) = self.next_leg.take() {
                         // keep going onto the next monitor without stopping
                         if (nx - tx).abs() > 2.0 {
                             self.left = nx < tx;
@@ -802,7 +944,7 @@ impl Brain {
                     self.pos = j.to;
                     self.on = j.onto;
                     self.land(now);
-                    said.push(Moment::Landed);
+                    said.push(if std::mem::take(&mut self.pouncing) { Moment::Pounced } else { Moment::Landed });
                 }
             }
             Motion::Held | Motion::Still => {}
@@ -883,7 +1025,16 @@ impl Brain {
             .iter()
             .map(|(t, dir)| (*dir, (((now - *t).as_secs_f64() / DUST_LEN).min(1.0) * 1000.0) as u16))
             .collect();
-        View { anim: anim_id, index, left: self.left, dy: dy.round() as i32, status, zzz, hearts, dust }
+        // the wiggle before a pounce: a quick side-to-side shuffle, a pixel each way
+        let dx = match self.motion {
+            Motion::Crouch { until, .. } if self.pouncing && until > now && until - now > Duration::from_millis(140) => {
+                if ((now - self.epoch).as_millis() / 70).is_multiple_of(2) { px } else { -px }
+            }
+            _ => 0.0,
+        };
+        // being petted: eyes closed, content
+        let anim_id = if anim_id == AnimId::Sit && self.petted_at.map(|t| now - t < Duration::from_millis(900)).unwrap_or(false) { AnimId::Blink } else { anim_id };
+        View { anim: anim_id, index, left: self.left, dy: dy.round() as i32, dx: dx.round() as i32, status, zzz, hearts, dust }
     }
 
     /// When the next thing happens if nothing is animating.
@@ -902,9 +1053,9 @@ impl Brain {
         if self.hovering {
             next = next.min(self.next_heart);
         }
-        // while sitting with a wandering eye, glance at the pointer a few times a second
-        if self.gaze && self.pointer_near && self.motion == Motion::Still && self.rest == Rest::Sit {
-            next = next.min(now + ms(250));
+        // the pointer is near: watch it closely (a wiggle to pounce on, a stroke to purr at)
+        if self.pointer_near && self.motion == Motion::Still && self.rest == Rest::Sit {
+            next = next.min(now + ms(33));
         }
         next.saturating_duration_since(now).clamp(ms(15), ms(1000))
     }
@@ -1131,10 +1282,13 @@ impl BubbleShape {
 pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: f64, cat_h: f64, a: Area, dpi: f64, scale: f64, opacity: f64) -> BubbleShape {
     let (bw, bh) = (content.0 + 2.0 * pad.0, content.1 + 2.0 * pad.1);
     let tail_h = 6.0 * dpi;
-    let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x));
-    let above_tip = base_y - 2.0 * dpi;
+    let (bw, bh) = (bw.round(), bh.round());
+    let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x)).round();
+    let above_tip = (base_y - 2.0 * dpi).round();
     let fits_above = above_tip - tail_h - bh >= a.y + 2.0 * dpi;
-    let (tip_y, by) = if fits_above { (above_tip, above_tip - tail_h - bh) } else { (base_y + cat_h + 2.0 * dpi, base_y + cat_h + 2.0 * dpi + tail_h) };
+    let tail_h = tail_h.round();
+    let below_tip = (base_y + cat_h + 2.0 * dpi).round();
+    let (tip_y, by) = if fits_above { (above_tip, above_tip - tail_h - bh) } else { (below_tip, below_tip + tail_h) };
     let one_line = content.1 < 22.0 * dpi;
     BubbleShape {
         lift: 0.0,
@@ -1413,6 +1567,20 @@ impl Canvas<'_> {
         }
     }
 }
+
+/// Luna's goodbye bed, in her own pixels: a cushioned basket 23 wide. The back is drawn
+/// behind her and the front rim over her, so she's tucked in. Rows start at sprite row 10,
+/// columns at sprite column -2.
+pub const BED_BACK: [&str; 2] = ["..###################..", ".#####################."];
+pub const BED_CUSHION: [&str; 1] = ["..###################.."];
+pub const BED_FRONT: [&str; 4] = [".#####################.", "#######################", "#######################", ".#####################."];
+pub const BED_FRONT_LIGHT: [&str; 1] = ["..###################.."];
+/// The basket's darker base, for a little depth.
+pub const BED_FRONT_SHADE: [&str; 4] = ["", "", "", "..###################.."];
+const BED_RIM: [u8; 4] = [92, 76, 118, 255];
+const BED_RIM_LIGHT: [u8; 4] = [128, 108, 156, 255];
+const BED_INSIDE: [u8; 4] = [168, 148, 190, 255];
+const BED_SHADE: [u8; 4] = [70, 58, 92, 255];
 
 pub const Z_GLYPH: [&str; 3] = ["###", ".#.", "###"];
 pub const Z_GLYPH_FULL: [&str; 4] = ["####", "..#.", ".#..", "####"];
@@ -1718,6 +1886,8 @@ mod win {
         was_chat_open: bool,
         /// Saying goodbye since (and whether she has set off walking yet).
         leaving: Option<(Instant, bool)>,
+        /// When her goodbye bed appeared.
+        bed_since: Option<Instant>,
         /// What she says when you rest the pointer on her (kept for the whole hover).
         hover_line: Option<String>,
     }
@@ -1940,15 +2110,16 @@ mod win {
         }
 
         fn poll_environment(&mut self, now: Instant, force: bool) {
-            // Riding a window needs its position every frame; everything else 5x a second.
+            // The pointer every frame (she watches it, and you can pet her); riding a window
+            // needs its position every frame; everything else 5x a second.
+            let mut pt = POINT { x: 0, y: 0 };
+            self.cursor = (unsafe { GetCursorPos(&mut pt) } != 0).then_some((pt.x as f64, pt.y as f64));
             self.perch_now = self.brain.perched().and_then(|on| window_surface(on.id as HWND));
             if !force && now - self.last_env < Duration::from_millis(200) {
                 return;
             }
             self.last_env = now;
             self.user_idle = user_idle_secs();
-            let mut pt = POINT { x: 0, y: 0 };
-            self.cursor = (unsafe { GetCursorPos(&mut pt) } != 0).then_some((pt.x as f64, pt.y as f64));
             // A window only counts as somewhere to sit once it has stopped moving/resizing
             // for a moment (apps often reposition themselves right after opening).
             let fg = window_surface(unsafe { GetForegroundWindow() });
@@ -2096,11 +2267,11 @@ mod win {
                 self.leaving = Some((now, false));
                 self.close_menu(now);
                 self.brain.leaving = true;
-                self.brain.hop(now);
+                let _ = self.brain.hop(now);
                 self.last_key = None;
             }
             if self.shared.hop_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
-                self.brain.hop(now);
+                let _ = self.brain.hop(now);
             }
             if self.shared.menu_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
                 self.open_menu(now);
@@ -2164,18 +2335,23 @@ mod win {
                     self.last_key = None;
                 }
             }
-            if let Some((since, walking)) = self.leaving {
+            // Goodbye: she says it with a hop, her bed appears beside her, she trots over and
+            // curls up in it, and a moment later everything fades out.
+            if let Some((since, started)) = self.leaving {
                 let t = (now - since).as_secs_f64();
-                let (walk_at, fade_at, done_at) = if self.reduced_motion { (f64::MAX, 1.4, 2.0) } else { (0.9, 2.4, 3.1) };
-                if t >= walk_at && !walking {
-                    self.brain.leave(now, &w);
+                let bed_at = if self.reduced_motion { 0.0 } else { 0.45 };
+                if t >= bed_at && !started {
+                    self.brain.go_to_bed(now, &w, !self.reduced_motion);
+                    self.bed_since = Some(now);
                     self.leaving = Some((since, true));
                 }
-                if t >= fade_at && !self.hidden {
+                let asleep = self.brain.in_bed_since.map(|s| (now - s).as_secs_f64());
+                let fade_now = asleep.map(|a| a >= if self.reduced_motion { 0.8 } else { 1.3 }).unwrap_or(false) || t > 5.0;
+                if fade_now && !self.hidden {
                     self.hidden = true;
                     self.fade_from = (self.fade_value(now), now);
                 }
-                if t >= done_at {
+                if self.hidden && now - self.fade_from.1 > Duration::from_millis(750) {
                     self.shared.gone.store(true, Ordering::SeqCst);
                 }
                 inputs.wander = false;
@@ -2189,7 +2365,7 @@ mod win {
         }
 
         fn animating(&self, now: Instant) -> bool {
-            self.leaving.is_some()
+            self.leaving.is_some() || self.bed_since.is_some()
                 || self.fading(now)
                 || !self.hidden
                 && (self.dragging
@@ -2422,7 +2598,9 @@ mod win {
             let view = self.brain.view(now, &self.inputs, &w);
             let k = self.k;
             let (cw, ch) = (SPRITE_W as i32 * k, SPRITE_H as i32 * k);
-            let cx = self.brain.pos.0.round() as i32;
+            // where she stands; her wiggle is drawn on top, the bubbles stay with base_x
+            let base_x = self.brain.pos.0.round() as i32;
+            let cx = base_x + view.dx;
             // where she stands; her little hops and squishes are drawn on top of this, so
             // the things attached to her (words, chat) stay still while she moves
             let base_y = self.brain.pos.1.round() as i32;
@@ -2435,16 +2613,18 @@ mod win {
             let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
             let agent = if agent.is_empty() { "your agent".to_string() } else { agent };
             enum Over {
-                Speech { text: String, scale: f64, opacity: f64 },
-                Label { text: String, scale: f64, opacity: f64 },
+                // `rise`: whole pixels it still has to travel as it appears (never scaled, so
+                // the words are drawn pixel-exact in every frame: no shimmer)
+                Speech { text: String, rise: f64, opacity: f64 },
+                Label { text: String, rise: f64, opacity: f64 },
                 Dots,
                 Pill { text: &'static str, color: [u8; 3] },
             }
             let over = if let Some(b) = &self.bubble {
                 let t = (now - b.since).as_secs_f64();
                 let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
-                let (scale, fade_in) = if self.reduced_motion { (1.0, 1.0) } else { (0.82 + 0.18 * spring(t), smoothstep(t / 0.14)) };
-                Some(Over::Speech { text: b.text.clone(), scale: scale * (1.0 - 0.05 * e), opacity: fade_in * (1.0 - e) })
+                let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - spring(t)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
+                Some(Over::Speech { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
             } else if hover_ok {
                 let text = match status {
                     Some(Status::Dots) => format!("{agent} is working on it…"),
@@ -2469,8 +2649,8 @@ mod win {
                     self.label = Some((text.clone(), now));
                 }
                 let t = self.label.as_ref().map(|(_, since)| (now - *since).as_secs_f64()).unwrap_or(1.0);
-                let (scale, opacity) = if self.reduced_motion { (1.0, 1.0) } else { (0.9 + 0.1 * spring(t), smoothstep(t / 0.12)) };
-                Some(Over::Label { text, scale, opacity })
+                let (rise, opacity) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - spring(t)) * 4.0 * dpi, smoothstep(t / 0.14)) };
+                Some(Over::Label { text, rise: rise.round(), opacity })
             } else if self.menu.is_some() {
                 self.label = None;
                 self.hover_line = None;
@@ -2487,8 +2667,8 @@ mod win {
             };
             let phase = (now - self.epoch).as_secs_f64();
             let sig = match &over {
-                Some(Over::Speech { text, scale, opacity }) | Some(Over::Label { text, scale, opacity }) => {
-                    format!("{text}|{}|{}", (scale * 1000.0) as i32, (opacity * 255.0) as i32)
+                Some(Over::Speech { text, rise, opacity }) | Some(Over::Label { text, rise, opacity }) => {
+                    format!("{text}|{rise}|{}", (opacity * 255.0) as i32)
                 }
                 Some(Over::Dots) => format!("dots|{}", (phase * 25.0) as i64),
                 Some(Over::Pill { text, .. }) => text.to_string(),
@@ -2513,7 +2693,7 @@ mod win {
             // her head, where the tail points
             // anchored to the middle of her, not her head: turning to look around
             // shouldn't make her words jump from side to side
-            let head_x = (cx + cw / 2) as f64;
+            let head_x = (base_x + cw / 2) as f64;
             // content: text mask and padding, or the dots
             let mut text_mask = None;
             let (cw_, ch_, pad_x, pad_y) = match &over {
@@ -2535,15 +2715,23 @@ mod win {
                     (w_ as f64 + 12.0 * dpi, h_ as f64, 11.0 * dpi, 7.0 * dpi)
                 }
                 // the same height as a line of her words
-                Some(Over::Dots) => (24.0 * dpi, (13.0 * 1.07 * dpi).round(), 11.0 * dpi, 7.0 * dpi),
+                // exactly as tall as a line of her words, so every bubble she shows matches
+                Some(Over::Dots) => (24.0 * dpi, self.glyphs("Mrrp", 13.0, 400).map(|g| g.2 as f64).unwrap_or(14.0 * dpi), 11.0 * dpi, 7.0 * dpi),
                 None => (0.0, 0.0, 0.0, 0.0),
             };
+            // padding on whole pixels: with whole-pixel text, the words sit exactly centred
+            let (pad_x, pad_y) = (pad_x.round(), pad_y.round());
             let shape = over.as_ref().map(|o| {
-                let (scale, opacity) = match o {
-                    Over::Speech { scale, opacity, .. } | Over::Label { scale, opacity, .. } => (*scale, *opacity),
-                    _ => (1.0, 1.0),
+                let (rise, opacity) = match o {
+                    Over::Speech { rise, opacity, .. } | Over::Label { rise, opacity, .. } => (*rise, *opacity),
+                    _ => (0.0, 1.0),
                 };
-                speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, scale, opacity)
+                let mut sh = speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity);
+                // it rises toward its place from Luna's side (from below if it's above her)
+                let toward = if sh.tip.1 < sh.y { -1.0 } else { 1.0 };
+                sh.y += toward * rise;
+                sh.tip.1 += toward * rise;
+                sh
             });
 
             // the menu: three round bubbles in a row under her (or over her near the bottom)
@@ -2630,6 +2818,11 @@ mod win {
             let mut top = cy - headroom;
             let mut right = cx + cw + 6 * u;
             let mut bottom = cy + ch + 2 * u;
+            if let Some(b) = self.brain.bed {
+                left = left.min(b.0.round() as i32 - 3 * k);
+                right = right.max(b.0.round() as i32 + cw + 3 * k);
+                bottom = bottom.max(b.1.round() as i32 + ch + 3 * k);
+            }
             if !btns.is_empty() {
                 let m = 16.0 * dpi;
                 let label_room = 34.0 * dpi;
@@ -2668,8 +2861,24 @@ mod win {
                 let y = oy + ch - 2 * u - (age * 3.0 * u as f64) as i32;
                 cv.fill(x, y, 2 * u, 2 * u, pm(DUST, a));
             }
+            // her goodbye bed: it pops up with a little settle, behind and in front of her
+            let bed = self.brain.bed.zip(self.bed_since).map(|(b, since)| {
+                let t = (now - since).as_secs_f64();
+                let a = if self.reduced_motion { 1.0 } else { smoothstep(t / 0.25) };
+                let lift = if self.reduced_motion { 0 } else { ((1.0 - spring(t * 1.2)) * 3.0 * k as f64).round() as i32 };
+                ((b.0.round() as i32 - left) - 2 * k, (b.1.round() as i32 - top) + 10 * k + lift, (a * 255.0) as u8)
+            });
+            if let Some((bx, by, a)) = bed {
+                cv.pattern(&BED_BACK, bx, by, k, BED_RIM, a);
+                cv.pattern(&BED_CUSHION, bx, by + k, k, BED_INSIDE, a);
+            }
             if let Some((sp, sw, sh)) = self.frame(view.anim, view.index) {
                 cv.sprite(sp, *sw, *sh, ox, oy, k, view.left, 255);
+            }
+            if let Some((bx, by, a)) = bed {
+                cv.pattern(&BED_FRONT, bx, by + 2 * k, k, BED_RIM, a);
+                cv.pattern(&BED_FRONT_LIGHT, bx, by + 2 * k, k, BED_RIM_LIGHT, a);
+                cv.pattern(&BED_FRONT_SHADE, bx, by + 2 * k, k, BED_SHADE, a);
             }
             for (p, z) in view.zzz.iter().enumerate() {
                 let z = *z as f64 / 1000.0;
@@ -2792,7 +3001,7 @@ mod win {
                 let (bw_, bh_) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0));
                 if bw_ > 0 {
                     let a = self.area;
-                    let (x, y, _, _) = crate::util::bubble_spot((cx, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
+                    let (x, y, _, _) = crate::util::bubble_spot((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
                     if (x, y, bh) != self.bubble_last {
                         self.bubble_last = (x, y, bh);
                         unsafe {
@@ -2803,7 +3012,7 @@ mod win {
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
-                *r = CatRect { x: cx, y: base_y, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
+                *r = CatRect { x: base_x, y: base_y, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
             }
             self.last_key = Some(key);
         }
@@ -2901,6 +3110,7 @@ mod win {
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 let mut menu_action = None;
+                let mut woke = false;
                 let action = with_state(|s| {
                     if msg == WM_LBUTTONUP {
                         if let Some(i) = s.menu.as_mut().and_then(|m| m.pressed.take()) {
@@ -2933,8 +3143,11 @@ mod win {
                         let p = (s.brain.pos.0 as i32, s.brain.pos.1 as i32);
                         Some((false, p, s.cb.clone()))
                     } else if msg == WM_LBUTTONUP {
-                        s.brain.hop(now);
-                        if s.inputs.chat_open {
+                        if s.brain.hop(now) {
+                            // she was napping: this click wakes her (the next one opens her bubbles)
+                            woke = true;
+                            None
+                        } else if s.inputs.chat_open {
                             // the chat is open: clicking her closes it (or brings it back to front)
                             Some((true, (0, 0), s.cb.clone()))
                         } else {
@@ -2953,6 +3166,9 @@ mod win {
                 .flatten();
                 if msg == WM_LBUTTONUP {
                     ReleaseCapture(); // may send WM_CAPTURECHANGED; state is no longer borrowed
+                }
+                if woke {
+                    fire(vec![Moment::Woken]);
                 }
                 if let Some((i, cb)) = menu_action {
                     std::thread::spawn(move || (cb.on_menu)(i));
@@ -3111,6 +3327,7 @@ mod win {
                     app_icons: Vec::new(),
                     was_chat_open: false,
                     leaving: None,
+                    bed_since: None,
                     hover_line: None,
                 };
                 state.refresh_metrics();
@@ -3470,28 +3687,101 @@ mod tests {
     }
 
     #[test]
-    fn saying_goodbye_she_walks_off_the_screen_not_onto_the_next_one() {
+    fn saying_goodbye_she_curls_up_in_her_bed_beside_her() {
         let t0 = Instant::now();
-        // a second screen to the left: she's on the left half of the main one, but leaves right
-        let mut w = world(None, None);
-        w.screens[1] = Area { x: -1280.0, y: 0.0, w: 1280.0, h: 1040.0 };
-        w.n_screens = 2;
-        let mut b = Brain::new((300.0, 600.0), t0, 3);
+        let w = world(None, None);
         let i = inputs();
-        b.leave(t0, &w);
+        let mut b = Brain::new((800.0, 500.0), t0, 3);
+        let bed = b.go_to_bed(t0, &w, true);
+        assert!((bed.0 - 800.0).abs() > 50.0 && (bed.0 - 800.0).abs() < 120.0, "the bed is right beside her: {bed:?}");
         let mut now = t0;
-        // an unhurried stroll (in the app she fades out along the way)
-        for _ in 0..1800 {
+        for _ in 0..120 {
             now += Duration::from_millis(16);
             b.tick(now, &i, &w);
         }
-        assert!(b.pos.0 >= 1920.0, "she walked off the right edge: {:?}", b.pos);
-        assert!(b.leaving);
-        // and with no screen beside her, she takes the nearest edge
-        let w1 = world(None, None);
-        let mut b = Brain::new((300.0, 600.0), t0, 3);
-        b.leave(t0, &w1);
-        assert!(matches!(b.motion, Motion::Walk { tx, .. } if tx < 0.0));
+        assert_eq!(b.pos, bed, "she walked into it");
+        assert_eq!(b.rest, Rest::Sleep, "and curled up asleep");
+        assert!(b.in_bed_since.is_some());
+        // at a screen edge the bed goes on the side with room
+        let mut b = Brain::new((1920.0 - 80.0, 500.0), t0, 3);
+        b.left = false;
+        let bed = b.go_to_bed(t0, &w, true);
+        assert!(bed.0 < 1840.0, "{bed:?}");
+        // with animations off she just goes to sleep where she is
+        let mut b = Brain::new((800.0, 500.0), t0, 3);
+        assert_eq!(b.go_to_bed(t0, &w, false), (800.0, 500.0));
+        assert_eq!(b.rest, Rest::Sleep);
+    }
+
+    #[test]
+    fn she_pounces_on_a_wiggling_pointer_but_not_a_passing_one() {
+        let t0 = Instant::now();
+        let i = inputs();
+        let mut w = world(None, None);
+        // a pointer gliding past: no pounce
+        let mut b = Brain::new((800.0, 500.0), t0, 9);
+        b.last_pounce = t0 - Duration::from_secs(60);
+        let mut now = t0;
+        for k in 0..40 {
+            now += Duration::from_millis(16);
+            w.cursor = Some((900.0 + k as f64 * 6.0, 420.0));
+            b.tick(now, &i, &w);
+        }
+        assert!(!b.pouncing && matches!(b.motion, Motion::Still), "a passing pointer isn't a toy");
+        // wiggled back and forth 200 px away: she crouches, wiggles, pounces, lands on it
+        let mut b = Brain::new((800.0, 500.0), t0, 9);
+        b.last_pounce = t0 - Duration::from_secs(60);
+        let mut now = t0;
+        let mut said = vec![];
+        let mut wiggled = false;
+        for k in 0..240 {
+            now += Duration::from_millis(16);
+            let x = 1050.0 + if (k / 4) % 2 == 0 { 0.0 } else { 30.0 };
+            w.cursor = Some((x, 500.0));
+            said.extend(b.tick(now, &i, &w));
+            if b.view(now, &i, &w).dx != 0 {
+                wiggled = true;
+            }
+        }
+        assert!(wiggled, "a bottom-wiggle before the leap");
+        assert!(said.contains(&Moment::Pounced), "{said:?}");
+        assert!((b.pos.0 + 38.0 - 1050.0).abs() < 60.0, "she landed by the pointer: {:?}", b.pos);
+    }
+
+    #[test]
+    fn stroking_her_makes_her_purr_but_just_resting_the_pointer_doesnt() {
+        let t0 = Instant::now();
+        let i = inputs();
+        let mut w = world(None, None);
+        let mut b = Brain::new((800.0, 500.0), t0, 4);
+        b.set_hover(true, t0);
+        let mut now = t0;
+        let mut said = vec![];
+        for _ in 0..90 {
+            now += Duration::from_millis(16);
+            w.cursor = Some((830.0, 520.0)); // resting on her
+            said.extend(b.tick(now, &i, &w));
+        }
+        assert!(!said.contains(&Moment::Purr) && b.hearts.is_empty(), "no purring without petting");
+        for k in 0..120 {
+            now += Duration::from_millis(16);
+            let x = 810.0 + if (k / 6) % 2 == 0 { 0.0 } else { 30.0 }; // strokes back and forth
+            w.cursor = Some((x, 520.0));
+            said.extend(b.tick(now, &i, &w));
+        }
+        assert!(said.contains(&Moment::Purr), "{said:?}");
+        assert!(!b.hearts.is_empty(), "hearts while you pet her");
+        assert_eq!(b.view(now, &i, &w).anim, AnimId::Blink, "eyes closed, content");
+    }
+
+    #[test]
+    fn a_click_wakes_her_from_a_nap() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((800.0, 500.0), t0, 4);
+        b.rest = Rest::Sleep;
+        assert!(b.hop(t0), "it woke her");
+        assert_eq!(b.rest, Rest::Sit);
+        assert!(!b.hop(t0 + Duration::from_secs(1)), "already awake");
     }
 
     #[test]
@@ -3688,7 +3978,7 @@ mod speech_render_tests {
     /// and measure where the ink lands inside the bubble.
     fn measure(text: &str, ui: f64) -> (f64, f64, f64, f64, BubbleShape) {
         let m = crate::text::render(text, 13.0 * ui, 230.0 * ui).unwrap();
-        let (pad_x, pad_y) = (12.0 * ui, 7.0 * ui);
+        let (pad_x, pad_y) = ((12.0 * ui).round(), (7.0 * ui).round());
         let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
         let sh = speech_bubble((m.w as f64, m.h as f64), (pad_x, pad_y), 600.0, 500.0, 60.0, area, ui, 1.0, 1.0);
         let (tx, ty) = (sh.x + pad_x, sh.y + pad_y);
@@ -3720,6 +4010,35 @@ mod speech_render_tests {
         }
     }
 
+    #[test]
+    fn bubbles_sit_on_whole_pixels_so_text_is_never_resampled() {
+        let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+        for ui in [1.0, 1.25, 4.0 / 3.0, 1.5, 5.0 / 3.0] {
+            for head_x in [600.3, 600.5, 600.77] {
+                for base_y in [500.2, 500.6] {
+                    let m = crate::text::render("Good evening.", 13.0 * ui, 230.0 * ui).unwrap();
+                    let sh = speech_bubble((m.w as f64, m.h as f64), ((12.0 * ui).round(), (7.0 * ui).round()), head_x, base_y, 60.0, area, ui, 1.0, 1.0);
+                    for v in [sh.x, sh.y, sh.w, sh.h, sh.tip.1] {
+                        assert_eq!(v, v.round(), "@{ui} {head_x},{base_y}: {sh:?}");
+                    }
+                    assert_eq!(sh.scale, 1.0);
+                }
+            }
+        }
+        // and painting text at a whole-pixel spot reproduces the glyphs exactly
+        let m = crate::text::render("Mrrp?", 13.0, 230.0).unwrap();
+        let mut px = vec![0u32; 200 * 60];
+        let mut cv = Canvas { px: &mut px, w: 200, h: 60 };
+        let sh = BubbleShape { lift: 0.0, x: 10.0, y: 10.0, w: 120.0, h: 30.0, r: 15.0, tip: (60.0, 46.0), tail_w: 12.0, scale: 1.0, opacity: 1.0, dpi: 1.0 };
+        paint_text(&mut cv, &sh, &m.cov, m.w, m.h, 20.0, 17.0, [255, 255, 255], false);
+        for y in 0..m.h {
+            for x in 0..m.w {
+                let a = (cv.px[((17 + y) * 200 + 20 + x) as usize] >> 24) as i32;
+                assert!((a - m.cov[(y * m.w + x) as usize] as i32).abs() <= 1, "pixel ({x},{y})");
+            }
+        }
+    }
+
     /// Writes real-size bubbles (light/dark, 100%/125%/150%) for eyeballing:
     /// `LUNA_PREVIEW_DIR=... cargo test real_speech -- --ignored`
     #[test]
@@ -3739,7 +4058,7 @@ mod speech_render_tests {
                 let mut x = 20.0;
                 for t in texts {
                     let m = crate::text::render(t, 13.0 * ui, 230.0 * ui).unwrap();
-                    let (pad_x, pad_y) = (12.0 * ui, 7.0 * ui);
+                    let (pad_x, pad_y) = ((12.0 * ui).round(), (7.0 * ui).round());
                     let (bw, bh) = (m.w as f64 + 2.0 * pad_x, m.h as f64 + 2.0 * pad_y);
                     let area = Area { x: 0.0, y: 0.0, w: w as f64, h: h as f64 + 400.0 };
                     let base = h as f64 - 6.0 * ui;
@@ -3760,5 +4079,42 @@ mod speech_render_tests {
                 e.write_header().unwrap().write_image_data(&rgba).unwrap();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bed_preview {
+    use super::*;
+
+    /// `LUNA_PREVIEW_DIR=... cargo test bed_preview -- --ignored`: Luna asleep in her bed.
+    #[test]
+    #[ignore]
+    fn bed_preview() {
+        let dir = std::env::var("LUNA_PREVIEW_DIR").unwrap();
+        let k = 4;
+        let (w, h) = (2 * (SPRITE_W as i32 + 8) * k, (SPRITE_H as i32 + 8) * k);
+        let mut px = vec![0xff1b1b1fu32; (w * h) as usize];
+        let mut cv = Canvas { px: &mut px, w, h };
+        for (n, (anim, left)) in [(&sprites::SLEEP, false), (&sprites::SIT, true)].iter().enumerate() {
+            let (sp, sw, sh) = decode_rgba(anim.frames[0]).unwrap();
+            let ox = n as i32 * (SPRITE_W as i32 + 8) * k + 4 * k;
+            let oy = 3 * k;
+            let (bx, by) = (ox - 2 * k, oy + 10 * k);
+            cv.pattern(&BED_BACK, bx, by, k, BED_RIM, 255);
+            cv.pattern(&BED_CUSHION, bx, by + k, k, BED_INSIDE, 255);
+            cv.sprite(&sp, sw, sh, ox, oy, k, *left, 255);
+            cv.pattern(&BED_FRONT, bx, by + 2 * k, k, BED_RIM, 255);
+            cv.pattern(&BED_FRONT_LIGHT, bx, by + 2 * k, k, BED_RIM_LIGHT, 255);
+            cv.pattern(&BED_FRONT_SHADE, bx, by + 2 * k, k, BED_SHADE, 255);
+        }
+        let mut rgba = Vec::new();
+        for p in cv.px.iter() {
+            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+        }
+        let f = std::fs::File::create(format!("{dir}/bed.png")).unwrap();
+        let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&rgba).unwrap();
     }
 }

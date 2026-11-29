@@ -429,7 +429,7 @@ impl Agent {
         }
         let mut g = lock(&self.inner);
         if g.busy {
-            return Err("Still working on the last message. Press Stop first if you want to change course.".into());
+            return Err("Still working · press Stop first".into());
         }
         if g.sel.agent.starts_with("custom:") {
             self.push(&mut g, "user", text.clone(), Value::Null);
