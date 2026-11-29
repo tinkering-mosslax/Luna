@@ -85,6 +85,8 @@ pub struct World {
     pub perch_now: Option<Surface>,
     /// Seconds since your last keyboard/mouse input.
     pub user_idle: f64,
+    /// Where the mouse pointer is (screen pixels), for her gaze.
+    pub cursor: Option<(f64, f64)>,
 }
 
 pub const MAX_SCREENS: usize = 8;
@@ -123,6 +125,8 @@ enum Motion {
     Crouch { until: Instant, jump: Jump },
     Jump(Jump),
     Held,
+    /// Thrown: she glides to a stop (friction), bouncing softly off screen edges.
+    Glide { vx: f64, vy: f64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +203,11 @@ pub struct Brain {
     epoch: Instant,
     asleep_for_away: bool,
     last_ride: Option<Instant>,
+    /// Pressed but not yet dragged: a one-pixel squish for instant feedback.
+    pub pressed: bool,
+    /// She only sometimes follows the cursor with her gaze.
+    gaze: bool,
+    last_turn: Instant,
 }
 
 pub fn smoothstep(t: f64) -> f64 {
@@ -238,6 +247,9 @@ impl Brain {
             epoch: now,
             asleep_for_away: false,
             last_ride: None,
+            pressed: false,
+            gaze: true,
+            last_turn: now,
         }
     }
 
@@ -330,6 +342,7 @@ impl Brain {
     /// Animating = something on screen changes every frame.
     pub fn animating(&self, now: Instant) -> bool {
         !matches!(self.motion, Motion::Still)
+            || self.pressed
             || self.hop_since.is_some()
             || !self.hearts.is_empty()
             || !self.dust.is_empty()
@@ -353,6 +366,7 @@ impl Brain {
     }
 
     pub fn start_drag(&mut self, now: Instant) -> Option<Moment> {
+        self.pressed = false;
         self.next_leg = None;
         self.motion = Motion::Held;
         self.on = None;
@@ -380,6 +394,24 @@ impl Brain {
         self.motion = Motion::Still;
         self.rest = Rest::Sit;
         self.next_decision = now + self.secs(2.0, 5.0);
+    }
+
+    /// Let go while moving: a quick flick sends her gliding; a gentle release just drops her.
+    pub fn release(&mut self, now: Instant, w: &World, velocity: (f64, f64)) {
+        let speed = velocity.0.hypot(velocity.1);
+        if speed > 450.0 * w.dpi {
+            let cap = 2600.0 * w.dpi;
+            let k = if speed > cap { cap / speed } else { 1.0 };
+            self.on = None;
+            self.rest = Rest::Sit;
+            if velocity.0.abs() > 30.0 {
+                self.left = velocity.0 < 0.0;
+            }
+            self.motion = Motion::Glide { vx: velocity.0 * k, vy: velocity.1 * k };
+            self.next_decision = now + self.secs(2.0, 4.0);
+        } else {
+            self.drop_at(now, w);
+        }
     }
 
     pub fn set_hover(&mut self, on: bool, now: Instant) {
@@ -503,6 +535,9 @@ impl Brain {
                 self.v = 0.0;
                 self.rest = Rest::Sit;
                 self.motion = Motion::Walk { tx, ty };
+                // anticipation: ears up for a beat as she sets off (she starts slow anyway)
+                self.ear_until = Some(now + Duration::from_millis(140));
+                self.gaze = self.rand() < 0.7;
                 return;
             }
         }
@@ -635,7 +670,46 @@ impl Brain {
             }
         }
 
+        // Gaze: when she's sitting and the pointer comes near, she sometimes turns to look.
+        // (Never toward it when it's right on top of her, and not too often.)
+        if let (Some((cx, cy)), Motion::Still, Rest::Sit, true) = (w.cursor, self.motion, self.rest, self.gaze) {
+            let (mx, my) = (self.pos.0 + w.size.0 / 2.0, self.pos.1 + w.size.1 / 2.0);
+            let d = (cx - mx).hypot(cy - my);
+            if d < 300.0 * w.dpi && (cx - mx).abs() > 40.0 * w.dpi && now - self.last_turn > Duration::from_millis(900) {
+                let look_left = cx < mx;
+                if look_left != self.left {
+                    self.left = look_left;
+                    self.last_turn = now;
+                }
+            }
+        }
+
         match self.motion {
+            Motion::Glide { vx, vy } => {
+                // friction: the speed halves roughly every 0.14 s
+                let f = (-5.0 * dt).exp();
+                let (mut vx, mut vy) = (vx * f, vy * f);
+                let mut p = (self.pos.0 + vx * dt, self.pos.1 + vy * dt);
+                // soft bounce off the edges of her screen
+                let a = Self::screen_of(self.pos, w);
+                let (x0, x1) = (a.x, a.x + a.w - w.size.0);
+                let (y0, y1) = (a.y, a.y + a.h - w.size.1);
+                if p.0 < x0 || p.0 > x1 {
+                    p.0 = p.0.clamp(x0, x1.max(x0));
+                    vx = -vx * 0.35;
+                }
+                if p.1 < y0 || p.1 > y1 {
+                    p.1 = p.1.clamp(y0, y1.max(y0));
+                    vy = -vy * 0.35;
+                }
+                self.pos = p;
+                if vx.hypot(vy) < 25.0 * w.dpi {
+                    self.motion = Motion::Still;
+                    self.next_decision = now + self.secs(2.0, 4.0);
+                } else {
+                    self.motion = Motion::Glide { vx, vy };
+                }
+            }
             Motion::Walk { tx, ty } => {
                 let ty = match self.on {
                     Some(s) => Self::surface_y(&s, w),
@@ -711,7 +785,7 @@ impl Brain {
     pub fn view(&self, now: Instant, i: &Inputs, w: &World) -> View {
         let px = w.px.max(1.0);
         let (anim_id, index, mut dy) = match self.motion {
-            Motion::Held => (AnimId::Held, 0, 0.0),
+            Motion::Held | Motion::Glide { .. } => (AnimId::Held, 0, 0.0),
             Motion::Crouch { .. } => (AnimId::Sit, 0, px),
             Motion::Jump(_) => (AnimId::Walk, 0, 0.0),
             Motion::Walk { .. } => (AnimId::Walk, ((self.walked / (3.0 * px)) as usize) % anim(AnimId::Walk).frames.len().max(1), 0.0),
@@ -728,6 +802,9 @@ impl Brain {
                 }
             },
         };
+        if self.pressed {
+            dy += px; // a one-pixel squish the instant you press on her
+        }
         if let Some(t) = self.hop_since {
             let s = (now - t).as_secs_f64();
             let h = 5.0 * px;
@@ -778,6 +855,10 @@ impl Brain {
         }
         if self.hovering {
             next = next.min(self.next_heart);
+        }
+        // while sitting with a wandering eye, glance at the pointer a few times a second
+        if self.gaze && self.motion == Motion::Still && self.rest == Rest::Sit {
+            next = next.min(now + ms(250));
         }
         next.saturating_duration_since(now).clamp(ms(15), ms(1000))
     }
@@ -908,13 +989,14 @@ mod win {
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetLastInputInfo, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, TME_LEAVE, TRACKMOUSEEVENT,
+        GetLastInputInfo, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
+        MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
     };
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, IsIconic,
         IsWindowVisible, IsZoomed, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetCursor, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND,
+        RegisterClassW, SetCursor, SetWindowPos, ShowWindow, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, WM_HOTKEY, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND,
         MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
         PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
         WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
@@ -939,6 +1021,8 @@ mod win {
         pub h: i32,
         pub work: (i32, i32, i32, i32),
         pub scale: f64,
+        /// Facing left (her head is on the left side of the sprite).
+        pub left: bool,
     }
 
     struct Speech {
@@ -1049,6 +1133,11 @@ mod win {
         fade_from: (f64, Instant),
         /// Foreground window and when it was last seen changing.
         fg_seen: Option<(Surface, Instant)>,
+        cursor: Option<(f64, f64)>,
+        /// Recent pointer positions while carrying her, for the throw velocity.
+        drag_trail: Vec<(Instant, f64, f64)>,
+        /// Windows' "Show animations" is off: she stays put.
+        reduced_motion: bool,
     }
 
     thread_local! {
@@ -1173,6 +1262,7 @@ mod win {
                 fg: self.fg,
                 perch_now: self.perch_now,
                 user_idle: self.user_idle,
+                cursor: self.cursor,
             }
         }
 
@@ -1184,6 +1274,8 @@ mod win {
             }
             self.last_env = now;
             self.user_idle = user_idle_secs();
+            let mut pt = POINT { x: 0, y: 0 };
+            self.cursor = (unsafe { GetCursorPos(&mut pt) } != 0).then_some((pt.x as f64, pt.y as f64));
             // A window only counts as somewhere to sit once it has stopped moving/resizing
             // for a moment (apps often reposition themselves right after opening).
             let fg = window_surface(unsafe { GetForegroundWindow() });
@@ -1225,6 +1317,10 @@ mod win {
                         unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
                     }
                 }
+                // Respect Windows' "Show animations in Windows" setting.
+                let mut anim: i32 = 1;
+                unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut i32 as *mut _, 0) };
+                self.reduced_motion = anim == 0;
                 // Some apps put themselves "always on top"; make sure Luna stays above them.
                 if !self.hidden {
                     unsafe {
@@ -1289,7 +1385,11 @@ mod win {
                 self.last_key = None; // the picture is the same but its opacity isn't
             }
             let w = self.world();
-            let said = self.brain.tick(now, &self.inputs, &w);
+            let mut inputs = self.inputs;
+            if self.reduced_motion {
+                inputs.wander = false;
+            }
+            let said = self.brain.tick(now, &inputs, &w);
             if self.bubble.as_ref().map(|b| now > b.until + Duration::from_millis(250)).unwrap_or(false) {
                 self.bubble = None;
             }
@@ -1439,6 +1539,13 @@ mod win {
                     let a = smoothstep(t_in) * smoothstep(t_out);
                     (Some(b.text.clone()), (a * 255.0) as u8, ((1.0 - smoothstep(t_in)) * 6.0 * self.dpi) as i32)
                 }
+                // Hovering turns the status glyph into a few plain words.
+                None if self.brain.hovering && !self.dragging => match view.status {
+                    Some((Status::Dots, _)) => (Some("Working…".to_string()), 255, 0),
+                    Some((Status::Alert, _)) => (Some("Reply ready · click to read".to_string()), 255, 0),
+                    Some((Status::Ask, _)) => (Some("Needs your OK · click".to_string()), 255, 0),
+                    None => (None, 0, 0),
+                },
                 None => match view.status {
                     Some((Status::Dots, f)) => (Some(["•", "••", "•••"][f].to_string()), 255, 0),
                     Some((Status::Alert, _)) => (Some("!".to_string()), 255, 0),
@@ -1562,7 +1669,7 @@ mod win {
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
-                *r = CatRect { x: cx, y: cy, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
+                *r = CatRect { x: cx, y: cy, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi, left: view.left };
             }
             self.last_key = Some(key);
         }
@@ -1597,6 +1704,8 @@ mod win {
                 with_state(|s| {
                     s.pressed = Some((pt, s.brain.pos));
                     s.dragging = false;
+                    s.brain.pressed = true; // instant feedback on press, before release
+                    s.drag_trail.clear();
                 });
                 SetCapture(hwnd);
                 0
@@ -1608,14 +1717,18 @@ mod win {
                 let track = with_state(|s| {
                     if let Some((p0, w0)) = s.pressed {
                         let (dx, dy) = ((pt.x - p0.x) as f64, (pt.y - p0.y) as f64);
-                        if !s.dragging && dx.abs() + dy.abs() >= 5.0 {
+                        if !s.dragging && dx.hypot(dy) >= 8.0 {
                             s.dragging = true;
                             if let Some(m) = s.brain.start_drag(now) {
                                 said.push(m);
                             }
                         }
                         if s.dragging {
+                            // 1:1 from where you grabbed her
                             s.brain.pos = (w0.0 + dx, w0.1 + dy);
+                            s.drag_trail.push((now, pt.x as f64, pt.y as f64));
+                            let cutoff = now - Duration::from_millis(120);
+                            s.drag_trail.retain(|(t, _, _)| *t >= cutoff);
                         }
                         false
                     } else if !s.brain.hovering {
@@ -1635,11 +1748,22 @@ mod win {
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 let action = with_state(|s| {
                     s.pressed.take()?;
+                    s.brain.pressed = false;
                     if s.dragging {
                         s.dragging = false;
                         s.poll_environment(now, true);
                         let w = s.world();
-                        s.brain.drop_at(now, &w);
+                        // throw velocity from the last ~120 ms of the drag
+                        let v = match (s.drag_trail.first(), s.drag_trail.last()) {
+                            (Some(a), Some(b)) if b.0 > a.0 => {
+                                let dt = (b.0 - a.0).as_secs_f64().max(0.016);
+                                ((b.1 - a.1) / dt, (b.2 - a.2) / dt)
+                            }
+                            _ => (0.0, 0.0),
+                        };
+                        // a pointer that stopped before letting go means no throw
+                        let stale = s.drag_trail.last().map(|t| now - t.0 > Duration::from_millis(60)).unwrap_or(true);
+                        s.brain.release(now, &w, if stale { (0.0, 0.0) } else { v });
                         let p = (s.brain.pos.0 as i32, s.brain.pos.1 as i32);
                         Some((false, p, s.cb.clone()))
                     } else if msg == WM_LBUTTONUP {
@@ -1655,6 +1779,13 @@ mod win {
                 }
                 if let Some((clicked, p, cb)) = action {
                     std::thread::spawn(move || if clicked { (cb.on_click)() } else { (cb.on_dropped)(p.0, p.1) });
+                }
+                0
+            }
+            WM_HOTKEY => {
+                // Ctrl+Alt+L: open or close the chat bubble from anywhere
+                if let Some(cb) = with_state(|s| s.cb.clone()) {
+                    std::thread::spawn(move || (cb.on_click)());
                 }
                 0
             }
@@ -1727,6 +1858,8 @@ mod win {
                     return;
                 }
                 sh.hwnd.store(hwnd as isize, Ordering::SeqCst);
+                // Ctrl+Alt+L toggles the chat bubble (ignored if another app already owns it)
+                RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'L' as u32);
                 let now = Instant::now();
                 let frames: Frames = [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held]
                     .iter()
@@ -1762,6 +1895,9 @@ mod win {
                     quiet_since: None,
                     fade_from: (0.0, now),
                     fg_seen: None,
+                    cursor: None,
+                    drag_trail: vec![],
+                    reduced_motion: false,
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
@@ -1835,7 +1971,7 @@ mod tests {
         let main = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
         let mut screens = [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS];
         screens[0] = main;
-        World { area: main, screens, n_screens: 1, size: (76.0, 60.0), px: 4.0, dpi: 1.0, fg, perch_now, user_idle: 0.0 }
+        World { area: main, screens, n_screens: 1, size: (76.0, 60.0), px: 4.0, dpi: 1.0, fg, perch_now, user_idle: 0.0, cursor: None }
     }
 
     #[test]
@@ -2053,6 +2189,68 @@ mod tests {
             b.tick(now, &i, &w);
         }
         assert_eq!(b.pos, (700.0, 120.0));
+    }
+
+    #[test]
+    fn a_flick_sends_her_gliding_to_a_soft_stop_on_screen() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((800.0, 500.0), t0, 5);
+        let i = Inputs { wander: false, ..inputs() };
+        let w = world(None, None);
+        b.start_drag(t0);
+        b.release(t0, &w, (2000.0, -300.0));
+        assert!(matches!(b.motion, Motion::Glide { .. }));
+        let mut now = t0;
+        let mut last = b.pos;
+        let mut max_step: f64 = 0.0;
+        for _ in 0..240 {
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &w);
+            max_step = max_step.max((b.pos.0 - last.0).hypot(b.pos.1 - last.1));
+            last = b.pos;
+        }
+        assert!(matches!(b.motion, Motion::Still), "she comes to rest");
+        assert!(b.pos.0 > 1000.0, "she travels in the direction of the flick: {:?}", b.pos);
+        assert!(b.pos.0 <= 1920.0 - 76.0 && b.pos.1 >= 0.0, "and stays on screen");
+        assert!(max_step < 40.0, "no jumps between frames");
+    }
+
+    #[test]
+    fn a_gentle_release_just_puts_her_down() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((800.0, 500.0), t0, 5);
+        let w = world(None, None);
+        b.start_drag(t0);
+        b.release(t0, &w, (120.0, 40.0));
+        assert!(!matches!(b.motion, Motion::Glide { .. }));
+    }
+
+    #[test]
+    fn she_turns_to_look_at_a_nearby_pointer_but_not_constantly() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((800.0, 500.0), t0, 5);
+        b.gaze = true;
+        let i = Inputs { wander: false, ..inputs() };
+        let mut w = world(None, None);
+        let facing0 = b.left;
+        // pointer on the side she isn't facing
+        let cx = if facing0 { 800.0 + 38.0 + 150.0 } else { 800.0 + 38.0 - 150.0 };
+        w.cursor = Some((cx, 530.0));
+        let now = t0 + Duration::from_secs(1);
+        b.tick(now, &i, &w);
+        assert_ne!(b.left, facing0, "she looks toward the pointer");
+        // swap sides immediately: she doesn't flip back within 900 ms
+        let cx2 = if facing0 { 800.0 + 38.0 - 150.0 } else { 800.0 + 38.0 + 150.0 };
+        w.cursor = Some((cx2, 530.0));
+        b.tick(now + Duration::from_millis(100), &i, &w);
+        assert_ne!(b.left, facing0, "no twitchy back-and-forth");
+        // far away: no reaction
+        let mut b2 = Brain::new((800.0, 500.0), t0, 5);
+        b2.gaze = true;
+        let f2 = b2.left;
+        w.cursor = Some((if f2 { 1800.0 } else { 10.0 }, 530.0));
+        b2.tick(now, &i, &w);
+        assert_eq!(b2.left, f2);
     }
 
     #[test]
