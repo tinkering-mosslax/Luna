@@ -1166,13 +1166,27 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
                     (gap.min(tail), dots)
                 }
                 Icon::Orca => {
-                    // a window with an arrow leaving its top-right corner: "open in"
-                    let frame = sd_round_rect(p.0, p.1, -1.0, 1.0, 6.2, 6.2, 2.4).abs();
-                    let frame = if p.0 > 0.6 && p.1 < -0.6 { f64::MAX } else { frame };
-                    let arrow = sd_segment(p, (-0.6, 0.6), (6.8, -6.8))
-                        .min(sd_segment(p, (1.8, -6.8), (6.8, -6.8)))
-                        .min(sd_segment(p, (6.8, -6.8), (6.8, -1.8)));
-                    (frame.min(arrow), f64::MAX)
+                    // an orca: body, dorsal fin and tail flukes as one shape, with its
+                    // white eye patch cut out (drawn ~15% larger: it's a solid shape on a
+                    // smaller footprint than the outlined icons)
+                    const K: f64 = 1.15;
+                    let p = (p.0 / K + 0.3, p.1 / K);
+                    let ell = |p: (f64, f64), c: (f64, f64), r: (f64, f64)| {
+                        let q = ((p.0 - c.0) / r.0, (p.1 - c.1) / r.1);
+                        (q.0.hypot(q.1) - 1.0) * r.0.min(r.1)
+                    };
+                    let body = ell(p, (0.6, 1.6), (7.2, 3.5));
+                    let fin = sd_triangle(p, (-1.6, -1.0), (1.9, -1.0), (-1.2, -6.6));
+                    let stem = sd_segment(p, (-6.0, 1.4), (-8.4, 0.4)) - 1.1;
+                    let fluke1 = sd_triangle(p, (-7.6, 0.6), (-10.4, -2.6), (-8.9, 1.2));
+                    let fluke2 = sd_triangle(p, (-7.6, 0.6), (-10.4, 3.4), (-8.6, 0.0));
+                    let flipper = sd_triangle(p, (0.4, 3.6), (3.2, 3.9), (0.2, 7.0));
+                    let mut shape = smin(body, fin, 1.2);
+                    shape = smin(shape, stem, 1.0).min(fluke1).min(fluke2);
+                    shape = smin(shape, flipper, 0.8);
+                    let eye = ell(p, (4.4, 0.4), (1.7, 0.85));
+                    let belly = ell(p, (2.6, 3.4), (3.6, 0.9));
+                    (f64::MAX, shape.max(-eye).max(-belly) * K)
                 }
                 Icon::Settings => {
                     // two sliders
@@ -2197,7 +2211,9 @@ mod win {
                 let row_y = if m.above { cy as f64 - 10.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 10.0 * dpi + d / 2.0 };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
                 for i in 0..3 {
-                    let home = (mid + (i as f64 - 1.0) * (d + gap), row_y);
+                    // a gentle arc around her: the middle bubble sits a little further out
+                    let out = if i == 1 { 9.0 * dpi } else { 0.0 };
+                    let home = (mid + (i as f64 - 1.0) * (d + gap), row_y + if m.above { -out } else { out });
                     // pop out of her one after another, tuck back in reverse
                     let (mut p, mut op) = if self.reduced_motion {
                         (1.0, 1.0)
