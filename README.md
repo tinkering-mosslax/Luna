@@ -10,7 +10,8 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - She greets you by time of day, tells you when your agent is done or needs you, and
   gently nudges you to stretch or drink water now and then (all switchable).
 - One click hands over to Orca: it opens on the same worktree ("Open in Orca").
-- Pi is the default agent. Tap the chip at the top of the bubble to choose
+- Pi is the default agent; Claude Code is built in too, and you can add any other
+  command-line agent (Codex, Gemini CLI, OpenCode, Aider…) in Settings → Agents. Tap the chip at the top of the bubble to choose
   **Project → Worktree → Agent → Conversation**, the same way Orca organises things.
 - Continue an existing conversation (including ones started in Orca) or start a new one.
 - Claude Code's approval requests appear as **Allow / Always allow / Deny** buttons.

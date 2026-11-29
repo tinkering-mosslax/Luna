@@ -162,7 +162,8 @@ fn human_text(content: &Value) -> Option<String> {
 pub fn list_conversations(agent: &str, cwd: &str) -> Vec<Conversation> {
     let mut out = match agent {
         "pi" => list_pi(cwd),
-        _ => list_claude(cwd),
+        "claude" => list_claude(cwd),
+        _ => vec![], // agents you add yourself don't keep conversations Luna can read
     };
     out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
     out.truncate(60);
@@ -366,7 +367,8 @@ fn pi_title(path: &Path) -> Option<String> {
 fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
     match agent {
         "pi" => Some(PathBuf::from(id)),
-        _ => find_session_dir(&claude_projects_dir(), &claude_folder_name(cwd), cwd).map(|d| d.join(format!("{id}.jsonl"))),
+        "claude" => find_session_dir(&claude_projects_dir(), &claude_folder_name(cwd), cwd).map(|d| d.join(format!("{id}.jsonl"))),
+        _ => None,
     }
 }
 

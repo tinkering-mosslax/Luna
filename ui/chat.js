@@ -121,8 +121,10 @@
   }
 
   function updateNote() {
-    els.input.placeholder = sel.agent === "pi" ? "Message Pi…" : "Message Claude…";
-    if (sel.agent === "pi") {
+    els.input.placeholder = `Message ${sel.agent === "claude" ? "Claude" : agentName(sel.agent)}…`;
+    if (isCustom(sel.agent)) {
+      els.note.textContent = `${agentName(sel.agent)} · one message at a time`;
+    } else if (sel.agent === "pi") {
       els.note.textContent = "Pi · runs commands without asking";
     } else {
       const mode = { ask: "asks before commands & edits", acceptEdits: "auto-approves edits", bypass: "allowed to do everything" }[settings.claudePermissionMode] || "";
@@ -140,12 +142,12 @@
 
   // ---------- rendering messages ----------
   function emptyState() {
-    const agentName = sel.agent === "pi" ? "Pi" : "Claude Code";
+    const agentLabel = agentName(sel.agent);
     const where = worktrees.find((w) => w.path === sel.worktree);
     const div = document.createElement("div");
     div.className = "empty";
     div.innerHTML = sel.worktree
-      ? `<img src="luna-face.png" alt="" class="pixel"><p><b>Mrrp!</b> Ask ${esc(agentName)} anything about <b>${esc(where ? where.name : "this project")}</b>.</p>`
+      ? `<img src="luna-face.png" alt="" class="pixel"><p><b>Mrrp!</b> Ask ${esc(agentLabel)} anything about <b>${esc(where ? where.name : "this project")}</b>.</p>`
       : `<img src="luna-face.png" alt="" class="pixel"><p>Pick a project above to start.</p>`;
     return div;
   }
@@ -297,10 +299,10 @@
       els.summaryText.innerHTML = "Choose a project";
       return;
     }
-    const agentName = sel.agent === "pi" ? "Pi" : "Claude";
+    const name = sel.agent === "claude" ? "Claude" : agentName(sel.agent);
     const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
-    els.summaryText.innerHTML = `<b>${esc(p.name)}</b> · ${esc(w ? w.name : "")} · ${esc(agentName)}`;
-    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${agentName} › ${conv}${sel.fork ? " (copy)" : ""}`;
+    els.summaryText.innerHTML = `<b>${esc(p.name)}</b> · ${esc(w ? w.name : "")} · ${esc(name)}`;
+    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}${sel.fork ? " (copy)" : ""}`;
   }
 
   function renderProjects() {
@@ -326,13 +328,23 @@
     els.worktree.value = sel.worktree;
   }
 
+  const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || (id === "pi" ? "Pi" : id === "claude" ? "Claude Code" : "Agent");
+  const isCustom = (id) => String(id || "").startsWith("custom:");
+
   function renderAgents() {
-    for (const b of els.agent.querySelectorAll("button")) {
-      const a = agents.find((x) => x.id === b.dataset.agent);
-      b.disabled = a ? !a.available : false;
-      b.title = a && !a.available ? `${a.name} isn't installed (or set its path in Settings)` : a ? a.path : "";
-      b.setAttribute("aria-checked", String(b.dataset.agent === sel.agent));
+    els.agent.innerHTML = "";
+    const list = agents.length ? agents : [{ id: "pi", name: "Pi", available: true }, { id: "claude", name: "Claude Code", available: true }];
+    for (const a of list) {
+      const b = document.createElement("button");
+      b.dataset.agent = a.id;
+      b.setAttribute("role", "radio");
+      b.textContent = a.name;
+      b.disabled = !a.available;
+      b.title = a.available ? a.path || "" : `${a.name} isn't installed (or set its path in Settings)`;
+      b.setAttribute("aria-checked", String(a.id === sel.agent));
+      els.agent.append(b);
     }
+    $("conversation-row").hidden = isCustom(sel.agent);
   }
 
   function renderConversations() {
@@ -558,6 +570,40 @@
 
   // ---------- settings ----------
   let extraFolders = [];
+  let customAgents = [];
+  function renderCustomAgents() {
+    const ul = $("custom-agent-list");
+    ul.innerHTML = "";
+    for (const a of customAgents) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector("span").textContent = `${a.name} — ${a.command} ${a.args}`;
+      li.title = `${a.command} ${a.args}`;
+      li.querySelector("button").onclick = () => {
+        customAgents = customAgents.filter((x) => x !== a);
+        renderCustomAgents();
+      };
+      ul.append(li);
+    }
+  }
+  $("agent-presets").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    $("new-agent-name").value = b.dataset.name;
+    $("new-agent-cmd").value = b.dataset.cmd;
+    $("new-agent-args").value = b.dataset.args;
+  });
+  $("btn-add-agent").addEventListener("click", () => {
+    const name = $("new-agent-name").value.trim();
+    const command = $("new-agent-cmd").value.trim();
+    const args = $("new-agent-args").value.trim();
+    if (!name || !command) return showNote("Give the agent a name and a command.", 4000);
+    let id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent";
+    while (customAgents.some((a) => a.id === id)) id += "-2";
+    customAgents.push({ id, name, command, args });
+    for (const f of ["new-agent-name", "new-agent-cmd", "new-agent-args"]) $(f).value = "";
+    renderCustomAgents();
+  });
   function renderExtra() {
     const ul = $("extra-list");
     ul.innerHTML = "";
@@ -596,6 +642,8 @@
     $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
     $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
     extraFolders = [...(settings.extraProjects || [])];
+    customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
+    renderCustomAgents();
     renderExtra();
     els.settings.hidden = false;
   }
@@ -645,6 +693,7 @@
       piPath: $("set-pi-path").value.trim(),
       orcaPath: $("set-orca-path").value.trim(),
       extraProjects: extraFolders,
+      customAgents,
     };
     try {
       await invoke("save_settings", { settings: next });

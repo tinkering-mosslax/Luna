@@ -408,3 +408,93 @@ for line in sys.stdin:
     let _ = a.snapshot();
     a.shutdown();
 }
+
+#[cfg(unix)]
+fn custom_agent_script(dir: &std::path::Path, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("agent-cli");
+    std::fs::write(&p, format!("#!/usr/bin/env python3\nimport sys, time, os\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.to_string_lossy().to_string()
+}
+
+/// Agents you add yourself: prompt in the arguments, coloured output, streamed.
+#[cfg(unix)]
+#[test]
+fn custom_agent_with_prompt_argument() {
+    use crate::config::CustomAgent;
+    isolate_config();
+    let work = temp_dir("custom-arg");
+    let cwd = work.to_string_lossy().to_string();
+    let cmd = custom_agent_script(
+        &work,
+        r#"msg = sys.argv[2]
+sys.stdout.write("\x1b[32mthinking\x1b[0m about: ")
+sys.stdout.flush(); time.sleep(0.2)
+sys.stdout.write(msg + "\n")
+sys.stdout.write("cwd=" + os.path.basename(os.getcwd()) + "\n")"#,
+    );
+    let cfg = Config {
+        custom_agents: vec![CustomAgent { id: "x".into(), name: "My CLI".into(), command: cmd, args: "exec {prompt}".into() }],
+        ..Default::default()
+    };
+    let a = new_agent(cfg);
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:x".into(), ..Default::default() });
+    a.send("hello there".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    let reply = s.items.iter().find(|i| i.role == "assistant").map(|i| i.text.clone()).unwrap_or_default();
+    assert_eq!(reply, format!("thinking about: hello there\ncwd={}", work.file_name().unwrap().to_string_lossy()), "{:#?}", s.items);
+    assert!(!s.items.iter().any(|i| i.role == "error"));
+    // a second message works too (a fresh run)
+    a.send("again".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert_eq!(s.items.iter().filter(|i| i.role == "assistant").count(), 2);
+}
+
+/// No {prompt} in the arguments: the message is typed into the agent.
+#[cfg(unix)]
+#[test]
+fn custom_agent_reads_prompt_from_input() {
+    use crate::config::CustomAgent;
+    isolate_config();
+    let work = temp_dir("custom-stdin");
+    let cwd = work.to_string_lossy().to_string();
+    let cmd = custom_agent_script(&work, r#"print("you said: " + sys.stdin.read().strip())"#);
+    let cfg = Config {
+        custom_agents: vec![CustomAgent { id: "y".into(), name: "Stdin CLI".into(), command: cmd, args: "".into() }],
+        ..Default::default()
+    };
+    let a = new_agent(cfg);
+    a.select(Selection { project: cwd.clone(), worktree: cwd, agent: "custom:y".into(), ..Default::default() });
+    a.send("purr".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert_eq!(s.items.iter().find(|i| i.role == "assistant").map(|i| i.text.as_str()), Some("you said: purr"));
+}
+
+/// A failing agent shows its error output.
+#[cfg(unix)]
+#[test]
+fn custom_agent_failure_is_reported() {
+    use crate::config::CustomAgent;
+    isolate_config();
+    let work = temp_dir("custom-fail");
+    let cwd = work.to_string_lossy().to_string();
+    let cmd = custom_agent_script(&work, r#"sys.stderr.write("error: not logged in\n"); sys.exit(2)"#);
+    let cfg = Config {
+        custom_agents: vec![CustomAgent { id: "z".into(), name: "Broken".into(), command: cmd, args: "{prompt}".into() }],
+        ..Default::default()
+    };
+    let a = new_agent(cfg);
+    a.select(Selection { project: cwd.clone(), worktree: cwd, agent: "custom:z".into(), ..Default::default() });
+    a.send("hi".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    let err = s.items.iter().find(|i| i.role == "error").map(|i| i.text.clone()).unwrap_or_default();
+    assert!(err.contains("not logged in"), "{:#?}", s.items);
+}
+
+#[test]
+fn splits_arguments_like_a_shell() {
+    assert_eq!(crate::util::split_args(r#"exec --model "gpt 5" {prompt}"#), vec!["exec", "--model", "gpt 5", "{prompt}"]);
+    assert_eq!(crate::util::split_args("  -p   {prompt} "), vec!["-p", "{prompt}"]);
+    assert_eq!(crate::util::strip_ansi("\x1b[1;32mok\x1b[0m\r\n"), "ok\n");
+}

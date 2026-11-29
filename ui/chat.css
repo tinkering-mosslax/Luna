@@ -60,6 +60,7 @@ html, body {
   font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  overflow: clip; /* never scrolled programmatically (e.g. when an input gets focus) */
 }
 button { font: inherit; color: inherit; }
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
@@ -76,6 +77,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 8px; /* matches Windows 11's rounded window corners */
   box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft);
   overflow: hidden;
+  overflow: clip;
   transform-origin: 50% 100%;
   animation: bubble-in 0.34s var(--spring) both;
 }
@@ -377,6 +379,7 @@ textarea::placeholder { color: var(--muted); }
 .sheet {
   position: absolute;
   inset: 0;
+  overflow: clip;
   display: flex;
   flex-direction: column;
   background: var(--sheen), var(--tint-strong);
@@ -445,6 +448,31 @@ select option { color: #1d1d22; }
 }
 .segmented button[aria-checked="true"] { background: var(--well-strong); color: var(--text); box-shadow: var(--shadow); }
 .segmented button:disabled { opacity: 0.4; cursor: not-allowed; }
+.agent-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-pills button {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--hair);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, transform 0.18s var(--spring);
+}
+.agent-pills button:active { transform: scale(0.95); }
+.agent-pills button[aria-checked="true"] {
+  color: var(--accent-ink);
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.25);
+}
+.agent-pills button:disabled { opacity: 0.4; cursor: not-allowed; }
+.preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.btn.tiny { padding: 3px 9px; font-size: 11.5px; }
+.agent-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.agent-form #new-agent-args { grid-column: 1 / -1; }
+.agent-form .btn { grid-column: 1 / -1; justify-self: start; }
+.hint code { font-size: 11px; background: var(--hair); padding: 0 4px; border-radius: 4px; }
 .check { flex-direction: row !important; align-items: center; gap: 8px !important; font-weight: 500 !important; color: var(--text) !important; }
 .hint { margin: 0; font-size: 11.5px; color: var(--muted); font-weight: 400; }
 .hint:empty { display: none; }

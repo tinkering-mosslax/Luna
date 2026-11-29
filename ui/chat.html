@@ -52,12 +52,9 @@
       </label>
       <div class="field">
         <span class="field-label">Agent</span>
-        <div class="segmented" id="sel-agent" role="radiogroup">
-          <button data-agent="pi" role="radio">Pi</button>
-          <button data-agent="claude" role="radio">Claude Code</button>
-        </div>
+        <div class="agent-pills" id="sel-agent" role="radiogroup"></div>
       </div>
-      <label>Conversation
+      <label id="conversation-row">Conversation
         <select id="sel-conversation"></select>
       </label>
       <label class="check" id="fork-row" hidden>
@@ -119,6 +116,23 @@
       <div class="add-row">
         <input type="text" id="extra-input" placeholder="Add a folder, e.g. F:\Projects\My App" />
         <button class="btn" id="btn-add-folder">Add</button>
+      </div>
+
+      <h3>Agents</h3>
+      <p class="hint">Pi and Claude Code are built in. Add any other command-line agent: each message runs it in your project folder, with <code>{prompt}</code> replaced by your message (leave it out and the message is typed into the agent instead).</p>
+      <ul class="folder-list" id="custom-agent-list"></ul>
+      <div class="preset-row" id="agent-presets">
+        <span class="hint">Quick fill:</span>
+        <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
+        <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
+        <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
+        <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+      </div>
+      <div class="agent-form">
+        <input type="text" id="new-agent-name" placeholder="Name, e.g. Codex" />
+        <input type="text" id="new-agent-cmd" placeholder="Command, e.g. codex" />
+        <input type="text" id="new-agent-args" placeholder="Arguments, e.g. exec {prompt}" />
+        <button class="btn" id="btn-add-agent">Add agent</button>
       </div>
 
       <h3>Programs</h3>

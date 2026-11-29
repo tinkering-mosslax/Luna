@@ -28,6 +28,9 @@ USE
     start with Windows, quit.
   - Closing the bubble keeps Luna running. Quit from the tray.
 
+  Other agents (Codex, Gemini CLI, OpenCode, Aider, ...): add them in
+  Settings > Agents, then pick them in the bubble.
+
   Bubbles above Luna:  ...  working,   !  reply ready,   ?  needs your OK
   She also greets you, tells you when your agent is done, and gently
   reminds you to stretch now and then. Switch any of that off in Settings.

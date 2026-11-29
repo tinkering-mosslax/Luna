@@ -535,7 +535,8 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
         let g = lock(&agent.inner);
         (g.cfg.claude_path.clone(), g.cfg.pi_path.clone())
     };
-    [("claude", "Claude Code", cp), ("pi", "Pi", pp)]
+    let custom = lock(&agent.inner).cfg.custom_agents.clone();
+    let mut list: Vec<AgentInfo> = [("pi", "Pi", pp), ("claude", "Claude Code", cp)]
         .into_iter()
         .map(|(id, name, o)| {
             let found = util::find_executable(id, &o);
@@ -546,7 +547,19 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
                 path: found.map(|p| p.display().to_string()).unwrap_or_default(),
             }
         })
-        .collect()
+        .collect();
+    // agents you've added yourself
+    for c in custom {
+        let found = util::find_executable(&c.command, "")
+            .or_else(|| Some(std::path::PathBuf::from(c.command.trim().trim_matches('"'))).filter(|p| p.is_file()));
+        list.push(AgentInfo {
+            id: format!("custom:{}", c.id),
+            name: c.name.clone(),
+            available: found.is_some(),
+            path: found.map(|p| p.display().to_string()).unwrap_or_default(),
+        });
+    }
+    list
 }
 
 #[tauri::command]

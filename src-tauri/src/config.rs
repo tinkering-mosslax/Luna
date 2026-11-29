@@ -18,6 +18,18 @@ pub struct Selection {
     pub fork: bool,
 }
 
+/// An extra command-line agent you add yourself (Codex, Gemini CLI, OpenCode, Aider…).
+/// Each message runs `command args`, with `{prompt}` in the args replaced by your message
+/// (or, if there's no `{prompt}`, the message is typed into the agent's input).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomAgent {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub args: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -40,6 +52,8 @@ pub struct Config {
     pub pi_path: String,
     /// Optional full path to Orca.exe (found automatically otherwise).
     pub orca_path: String,
+    /// Agents you've added yourself.
+    pub custom_agents: Vec<CustomAgent>,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
     /// Last cat position (physical pixels).
@@ -77,6 +91,7 @@ impl Default for Config {
             claude_path: String::new(),
             pi_path: String::new(),
             orca_path: String::new(),
+            custom_agents: vec![],
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,

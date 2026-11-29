@@ -298,6 +298,9 @@ impl Agent {
         if !std::path::Path::new(&sel.worktree).is_dir() {
             return Err(format!("Folder not found: {}", sel.worktree));
         }
+        if sel.agent.starts_with("custom:") {
+            return Err("This agent runs one message at a time.".into());
+        }
         let (exe_name, override_path) = match sel.agent.as_str() {
             "pi" => ("pi", g.cfg.pi_path.clone()),
             _ => ("claude", g.cfg.claude_path.clone()),
@@ -424,6 +427,19 @@ impl Agent {
         if g.busy {
             return Err("Still working on the last message. Press Stop first if you want to change course.".into());
         }
+        if g.sel.agent.starts_with("custom:") {
+            self.push(&mut g, "user", text.clone(), Value::Null);
+            if let Err(e) = self.run_custom(&mut g, &text) {
+                self.push(&mut g, "error", e.clone(), Value::Null);
+                self.emit_status(&g);
+                return Err(e);
+            }
+            g.busy = true;
+            g.streaming = None;
+            g.last_activity = Instant::now();
+            self.emit_status(&g);
+            return Ok(());
+        }
         if g.proc.is_none() {
             if let Err(e) = self.spawn(&mut g) {
                 self.push(&mut g, "error", e.clone(), Value::Null);
@@ -454,6 +470,13 @@ impl Agent {
     pub fn interrupt(&self) {
         let mut g = lock(&self.inner);
         if g.proc.is_none() {
+            return;
+        }
+        if g.proc.as_ref().map(|p| p.kind.starts_with("custom:")).unwrap_or(false) {
+            // one-shot agents: stopping means ending the process
+            self.stop_proc(&mut g);
+            self.push(&mut g, "info", "Stopped.".into(), Value::Null);
+            self.finish_turn(&mut g);
             return;
         }
         let is_pi = g.proc.as_ref().map(|p| p.kind == "pi").unwrap_or(false);
@@ -500,6 +523,123 @@ impl Agent {
         Ok(())
     }
 
+    /// Run an agent you added yourself for one message, streaming what it prints.
+    fn run_custom(self: &Arc<Self>, g: &mut Inner, text: &str) -> Result<(), String> {
+        let sel = g.sel.clone();
+        if sel.worktree.is_empty() || !std::path::Path::new(&sel.worktree).is_dir() {
+            return Err("Pick a project first.".into());
+        }
+        let id = sel.agent.trim_start_matches("custom:");
+        let def = g
+            .cfg
+            .custom_agents
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .ok_or("That agent was removed. Pick another one.")?;
+        let exe = find_executable(&def.command, "")
+            .or_else(|| Some(std::path::PathBuf::from(def.command.trim().trim_matches('"'))).filter(|p| p.is_file()))
+            .ok_or_else(|| format!("Couldn't find `{}`. Check the command in Settings → Agents.", def.command))?;
+        let mut args = crate::util::split_args(&def.args);
+        let via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
+        for a in args.iter_mut() {
+            *a = a.replace("{prompt}", text);
+        }
+        let mut cmd = Command::new(&exe);
+        for (key, _) in std::env::vars_os() {
+            let k = key.to_string_lossy().to_ascii_uppercase();
+            if k.starts_with("ORCA_") || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
+                cmd.env_remove(&key);
+            }
+        }
+        // plain output, no colours or pagers
+        cmd.env("NO_COLOR", "1").env("TERM", "dumb").env("PAGER", "cat");
+        cmd.args(&args)
+            .current_dir(&sel.worktree)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {}: {e}", def.name))?;
+        g.generation += 1;
+        let gen = g.generation;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = child.stderr.take().ok_or("no stderr")?;
+        let mut stdin = child.stdin.take();
+        if let Some(si) = stdin.as_mut() {
+            if via_stdin {
+                let _ = si.write_all(text.as_bytes());
+                let _ = si.write_all(b"\n");
+            }
+        }
+        drop(stdin); // nothing more to say: close input so the agent knows the message is complete
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        {
+            let tail = stderr_tail.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(stderr);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    t.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if t.len() > 4000 {
+                        let cut = (t.len() - 4000..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
+                        t.drain(..cut);
+                    }
+                }
+            });
+        }
+        {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(stdout);
+                let mut buf = [0u8; 2048];
+                let mut pending: Vec<u8> = vec![];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    pending.extend_from_slice(&buf[..n]);
+                    // pass on complete UTF-8 only; keep a split character for the next read
+                    let valid = match std::str::from_utf8(&pending) {
+                        Ok(_) => pending.len(),
+                        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                        Err(_) => pending.len(),
+                    };
+                    let chunk = String::from_utf8_lossy(&pending[..valid]).to_string();
+                    pending.drain(..valid);
+                    me.on_text(gen, &chunk);
+                }
+                if !pending.is_empty() {
+                    me.on_text(gen, &String::from_utf8_lossy(&pending));
+                }
+                me.on_exit(gen);
+            });
+        }
+        g.proc = Some(Proc { kind: sel.agent.clone(), child, stdin: None, stderr_tail });
+        Ok(())
+    }
+
+    fn on_text(&self, gen: u64, chunk: &str) {
+        let mut g = lock(&self.inner);
+        if g.generation != gen {
+            return;
+        }
+        let clean = crate::util::strip_ansi(chunk);
+        if clean.is_empty() {
+            return;
+        }
+        g.last_activity = Instant::now();
+        // don't start a reply with blank lines
+        if g.streaming.is_none() && clean.trim().is_empty() {
+            return;
+        }
+        self.append_assistant(&mut g, &clean);
+    }
+
     // ---------- reading agent output ----------
 
     fn on_exit(&self, gen: u64) {
@@ -510,6 +650,24 @@ impl Agent {
         let Some(mut p) = g.proc.take() else { return };
         let code = p.child.wait().ok().and_then(|s| s.code());
         let tail = p.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default();
+        if p.kind.starts_with("custom:") {
+            // a one-shot agent finished its message
+            let replied = g.streaming.is_some();
+            if let Some(id) = g.streaming {
+                self.update(&mut g, id, |i| i.text = i.text.trim_end().to_string());
+            }
+            if code != Some(0) || !replied {
+                let detail = one_line(crate::util::strip_ansi(tail.trim()).trim(), 400);
+                let msg = match (replied, detail.is_empty()) {
+                    (true, true) => format!("The agent exited with code {}.", code.map(|c| c.to_string()).unwrap_or("?".into())),
+                    (false, true) => "The agent finished without replying.".to_string(),
+                    (_, false) => detail,
+                };
+                self.push(&mut g, if code == Some(0) { "info" } else { "error" }, msg, Value::Null);
+            }
+            self.finish_turn(&mut g);
+            return;
+        }
         let was_busy = g.busy;
         g.busy = false;
         g.streaming = None;
