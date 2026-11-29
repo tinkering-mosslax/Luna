@@ -38,6 +38,8 @@ pub struct Config {
     /// Optional full paths to the agent programs.
     pub claude_path: String,
     pub pi_path: String,
+    /// Optional full path to Orca.exe (found automatically otherwise).
+    pub orca_path: String,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
     /// Last cat position (physical pixels).
@@ -74,6 +76,7 @@ impl Default for Config {
             extra_projects: vec![],
             claude_path: String::new(),
             pi_path: String::new(),
+            orca_path: String::new(),
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,

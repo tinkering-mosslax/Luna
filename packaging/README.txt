@@ -22,6 +22,8 @@ USE
   - Rest the mouse on her -> she purrs
   - Chip at the top of the bubble -> pick Project > Worktree > Agent >
                                     Conversation (Pi is the default)
+  - The  [->]  button in the bubble -> continue in Orca: opens Orca on the
+                                    same worktree (tray menu: "Open Orca")
   - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.
   - Closing the bubble keeps Luna running. Quit from the tray.

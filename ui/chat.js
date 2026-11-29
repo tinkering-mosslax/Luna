@@ -270,6 +270,7 @@
     else if (busy) { text = "Working"; cls = "working"; }
     else if (running) text = "Ready";
     els.status.textContent = text;
+    els.status.title = text;
     els.status.className = "status " + cls;
     els.send.classList.toggle("stop", busy);
     els.send.title = busy ? "Stop" : "Send (Enter)";
@@ -543,6 +544,18 @@
   });
   $("btn-close").addEventListener("click", closeBubble);
 
+  // Hand over to Orca: the bubble lifts away as Orca opens on the same worktree.
+  $("btn-orca").addEventListener("click", async () => {
+    if (closing) return;
+    try {
+      await invoke("open_in_orca");
+      closing = true;
+      bubbleEl.classList.add("handoff");
+    } catch (e) {
+      showNote(String(e), 6000);
+    }
+  });
+
   // ---------- settings ----------
   let extraFolders = [];
   function renderExtra() {
@@ -577,6 +590,7 @@
     $("set-autostart").disabled = !settings.isWindows;
     $("set-claude-path").value = settings.claudePath;
     $("set-pi-path").value = settings.piPath;
+    $("set-orca-path").value = settings.orcaPath || "";
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
     $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
@@ -629,6 +643,7 @@
       autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
       piPath: $("set-pi-path").value.trim(),
+      orcaPath: $("set-orca-path").value.trim(),
       extraProjects: extraFolders,
     };
     try {

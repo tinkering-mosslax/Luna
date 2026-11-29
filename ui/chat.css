@@ -81,6 +81,11 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 .no-glass .bubble { border-radius: 16px; }
 .bubble.closing { animation: bubble-out 0.16s var(--ease) both; }
+.bubble.handoff { animation: handoff 0.3s var(--ease) both; }
+@keyframes handoff {
+  40% { opacity: 1; transform: translateY(-4px) scale(1.02); }
+  to { opacity: 0; transform: translateY(-18px) scale(1.06); }
+}
 @keyframes bubble-in {
   from { opacity: 0; transform: translateY(10px) scale(0.94); }
   to { opacity: 1; transform: none; }
@@ -132,9 +137,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .chip .chev { width: 14px; height: 14px; flex: none; opacity: 0.6; }
 .bar-actions { display: flex; align-items: center; gap: 2px; }
 .status {
-  font-size: 11px;
+  font-size: 0; /* just the dot; the words are in the tooltip */
   color: var(--muted);
-  margin-right: 4px;
+  margin: 0 5px 0 2px;
   white-space: nowrap;
   display: flex;
   align-items: center;

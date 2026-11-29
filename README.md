@@ -9,6 +9,7 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   onto the window you're using and rides along when you move it.
 - She greets you by time of day, tells you when your agent is done or needs you, and
   gently nudges you to stretch or drink water now and then (all switchable).
+- One click hands over to Orca: it opens on the same worktree ("Open in Orca").
 - Pi is the default agent. Tap the chip at the top of the bubble to choose
   **Project → Worktree → Agent → Conversation**, the same way Orca organises things.
 - Continue an existing conversation (including ones started in Orca) or start a new one.

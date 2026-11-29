@@ -633,6 +633,25 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     Ok(())
 }
 
+/// Hand the current chat over to Orca: open Orca on the same worktree, step Luna's agent
+/// aside so the two never write to the same conversation, and tuck the bubble away.
+#[tauri::command]
+fn open_in_orca(app: AppHandle) -> R<()> {
+    let agent = app.state::<SharedAgent>();
+    let (sel, orca_path) = {
+        let g = lock(&agent.inner);
+        (g.sel.clone(), g.cfg.orca_path.clone())
+    };
+    let (exe, cli) = util::find_orca(&orca_path);
+    util::open_in_orca(exe, cli, sel.worktree.clone())?;
+    // Re-selecting closes Luna's agent process; the conversation is saved and Orca picks it up.
+    agent.select(sel);
+    close_chat_window(&app);
+    let slot = app.state::<NativeSlot>().0.clone();
+    say(&app, &slot, "See you in Orca! 🐾".into(), Duration::from_millis(2600));
+    Ok(())
+}
+
 /// The webview cat reports its little moments (picked up, petted, landed).
 #[tauri::command]
 fn cat_moment(app: AppHandle, name: String) {
@@ -676,12 +695,13 @@ fn quit_app(app: AppHandle) {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     let open = MenuItem::with_id(app, "open", "Open chat", true, None::<&str>)?;
+    let orca = MenuItem::with_id(app, "orca", "Open Orca", true, None::<&str>)?;
     let roam = CheckMenuItem::with_id(app, "roam", "Let Luna roam", true, cfg.wander, None::<&str>)?;
     let home = MenuItem::with_id(app, "home", "Bring Luna back", true, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", cfg!(windows), config::autostart_enabled(), None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Luna", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &roam, &home, &auto, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &orca, &roam, &home, &auto, &sep, &quit])?;
 
     let roam2 = roam.clone();
     let auto2 = auto.clone();
@@ -692,6 +712,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(move |app, e| match e.id.as_ref() {
             "open" => {
                 let _ = open_chat_window(app);
+            }
+            "orca" => {
+                let _ = open_in_orca(app.clone());
             }
             "roam" => {
                 let agent = app.state::<SharedAgent>();
@@ -845,6 +868,7 @@ pub fn run() {
             save_settings,
             bring_cat_back,
             cat_moment,
+            open_in_orca,
             quit_app
         ])
         .build(tauri::generate_context!())

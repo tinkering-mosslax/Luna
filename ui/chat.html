@@ -16,6 +16,9 @@
     </button>
     <div class="bar-actions" data-tauri-drag-region>
       <span class="status" id="status" data-tauri-drag-region></span>
+      <button class="icon-btn" id="btn-orca" title="Open this in Orca" aria-label="Open in Orca">
+        <svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>
+      </button>
       <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
       </button>
@@ -124,6 +127,9 @@
       </label>
       <label class="stack">Pi
         <input type="text" id="set-pi-path" placeholder="Found automatically" />
+      </label>
+      <label class="stack">Orca
+        <input type="text" id="set-orca-path" placeholder="Found automatically" />
       </label>
       <p class="hint">Leave empty unless Luna can't find the program.</p>
 

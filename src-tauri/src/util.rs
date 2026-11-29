@@ -203,3 +203,96 @@ pub fn has_acrylic() -> bool {
         false
     }
 }
+
+/// Where Orca is installed: (app, bundled `orca` CLI). Looks at the setting, Orca's usual
+/// install folders and Windows' list of installed apps.
+pub fn find_orca(override_path: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut apps: Vec<PathBuf> = vec![];
+    let o = override_path.trim().trim_matches('"');
+    if !o.is_empty() {
+        apps.push(PathBuf::from(o));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = dirs::data_local_dir() {
+            for name in ["Orca", "orca"] {
+                apps.push(local.join("Programs").join(name).join("Orca.exe"));
+            }
+        }
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var_os(var) {
+                apps.push(PathBuf::from(pf).join("Orca").join("Orca.exe"));
+            }
+        }
+        // Windows' "Installed apps" list (the installer records where Orca went).
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        use winreg::RegKey;
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            if let Ok(un) = RegKey::predef(hive).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall") {
+                for key in un.enum_keys().flatten() {
+                    if let Ok(k) = un.open_subkey(&key) {
+                        let name: String = k.get_value("DisplayName").unwrap_or_default();
+                        if name == "Orca" || name.starts_with("Orca ") {
+                            let loc: String = k.get_value("InstallLocation").unwrap_or_default();
+                            if !loc.is_empty() {
+                                apps.push(PathBuf::from(loc.trim_matches('"')).join("Orca.exe"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for p in ["/opt/Orca/orca", "/usr/bin/orca-app", "/Applications/Orca.app/Contents/MacOS/Orca"] {
+            apps.push(PathBuf::from(p));
+        }
+    }
+    let app = apps.into_iter().find(|p| p.is_file());
+    let cli = app
+        .as_ref()
+        .and_then(|a| a.parent().map(|d| d.join("resources").join("bin").join(if cfg!(windows) { "orca.exe" } else { "orca" })))
+        .filter(|p| p.is_file())
+        .or_else(|| find_executable("orca", ""));
+    (app, cli)
+}
+
+/// Open Orca and bring the given worktree to the front.
+/// Starts Orca (or focuses it if it's already running), waits for it to be ready,
+/// then asks it to activate the worktree. Runs in the background.
+pub fn open_in_orca(app: Option<PathBuf>, cli: Option<PathBuf>, worktree: String) -> Result<(), String> {
+    match &app {
+        Some(exe) => {
+            // A second launch of Orca just focuses the window that's already open.
+            Command::new(exe).spawn().map_err(|e| format!("Couldn't start Orca: {e}"))?;
+        }
+        None => {
+            // Last resort: Orca registers orca:// links with Windows.
+            #[cfg(windows)]
+            {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "start", "", "orca://"]);
+                hide_console(&mut c);
+                c.spawn().map_err(|_| "Couldn't find Orca. Set its location in Settings.".to_string())?;
+            }
+            #[cfg(not(windows))]
+            return Err("Couldn't find Orca. Set its location in Settings.".into());
+        }
+    }
+    if let (Some(cli), false) = (cli, worktree.is_empty()) {
+        std::thread::spawn(move || {
+            // Orca takes a moment to start; keep asking for up to ~30 seconds.
+            for _ in 0..20 {
+                let mut c = Command::new(&cli);
+                c.args(["worktree", "activate", "--worktree", &format!("path:{worktree}"), "--json"]);
+                hide_console(&mut c);
+                if c.output().map(|o| o.status.success()).unwrap_or(false) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+        });
+    }
+    Ok(())
+}
