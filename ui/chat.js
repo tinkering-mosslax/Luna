@@ -728,6 +728,37 @@
 
   // ---------- settings ----------
   let extraFolders = [];
+  // your own bubbles in Luna's menu
+  const MAX_SHORTCUTS = 3;
+  let shortcuts = [];
+  function renderShortcuts() {
+    const ul = $("shortcut-list");
+    ul.innerHTML = "";
+    for (const sc of shortcuts) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector("span").textContent = sc.name ? `${sc.name} · ${sc.target}` : sc.target;
+      li.title = sc.target;
+      li.querySelector("button").onclick = () => {
+        shortcuts = shortcuts.filter((x) => x !== sc);
+        renderShortcuts();
+      };
+      ul.append(li);
+    }
+    const full = shortcuts.length >= MAX_SHORTCUTS;
+    $("shortcut-form").classList.toggle("full", full);
+    $("shortcut-cap").textContent = full ? "That's the most: six bubbles in all keeps her menu a quick glance." : `${MAX_SHORTCUTS - shortcuts.length} more can be added.`;
+  }
+  $("btn-add-shortcut").addEventListener("click", () => {
+    const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
+    const name = $("new-shortcut-name").value.trim();
+    if (!target) return showNote("Add an app, a folder or a web address.", 4000);
+    if (shortcuts.length >= MAX_SHORTCUTS) return;
+    shortcuts.push({ name, target });
+    $("new-shortcut-target").value = "";
+    $("new-shortcut-name").value = "";
+    renderShortcuts();
+  });
   let customAgents = [];
   function renderCustomAgents() {
     const ul = $("custom-agent-list");
@@ -801,6 +832,8 @@
     $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
     extraFolders = [...(settings.extraProjects || [])];
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
+    shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
+    renderShortcuts();
     renderCustomAgents();
     renderExtra();
     setMore(false);
@@ -812,9 +845,11 @@
     openSettings();
   });
   function closeSettings() {
-    if (settingsFromMenu) return goBackToLuna();
     els.settings.hidden = true;
     retarget();
+    // opened from Luna's menu: the panel closes all the way first, the bubble folds down,
+    // and only then does it tuck into her
+    if (settingsFromMenu) setTimeout(goBackToLuna, reduced.matches ? 0 : 260);
   }
   $("btn-settings-close").addEventListener("click", closeSettings);
   // Esc peels back one layer at a time: settings → picker → the bubble itself.
@@ -864,11 +899,12 @@
       orcaPath: $("set-orca-path").value.trim(),
       extraProjects: extraFolders,
       customAgents,
+      shortcuts,
     };
     try {
       await invoke("save_settings", { settings: next });
       settings = await invoke("get_settings");
-      if (settingsFromMenu) return goBackToLuna();
+      if (settingsFromMenu) return closeSettings();
       els.settings.hidden = true;
       retarget();
       agents = await invoke("get_agents");

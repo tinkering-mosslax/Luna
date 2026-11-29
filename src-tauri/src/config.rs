@@ -18,6 +18,18 @@ pub struct Selection {
     pub fork: bool,
 }
 
+/// One of your own bubbles in Luna's menu: opens an app, a folder or a website.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Shortcut {
+    pub name: String,
+    /// A program (.exe), a folder, a file or a web address.
+    pub target: String,
+}
+
+/// You can add up to this many bubbles of your own (six in all with Chat, Orca, Settings).
+pub const MAX_SHORTCUTS: usize = 3;
+
 /// An extra command-line agent you add yourself (Codex, Gemini CLI, OpenCode, Aider…).
 /// Each message runs `command args`, with `{prompt}` in the args replaced by your message
 /// (or, if there's no `{prompt}`, the message is typed into the agent's input).
@@ -54,6 +66,8 @@ pub struct Config {
     pub orca_path: String,
     /// Agents you've added yourself.
     pub custom_agents: Vec<CustomAgent>,
+    /// Your own bubbles in Luna's menu (up to MAX_SHORTCUTS).
+    pub shortcuts: Vec<Shortcut>,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
     /// Last cat position (physical pixels).
@@ -92,6 +106,7 @@ impl Default for Config {
             pi_path: String::new(),
             orca_path: String::new(),
             custom_agents: vec![],
+            shortcuts: vec![],
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,

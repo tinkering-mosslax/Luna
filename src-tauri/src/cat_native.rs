@@ -1174,6 +1174,10 @@ pub enum Icon {
     Chat,
     Orca,
     Settings,
+    Folder,
+    Globe,
+    /// Something else you added (a file, a script): "open".
+    Open,
 }
 
 fn sd_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -1222,6 +1226,33 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
                     let eye = ell(p, (4.4, 0.4), (1.7, 0.85));
                     let belly = ell(p, (2.6, 3.4), (3.6, 0.9));
                     (f64::MAX, shape.max(-eye).max(-belly) * K)
+                }
+                Icon::Folder => {
+                    let body = sd_round_rect(p.0, p.1, 0.0, 1.4, 7.6, 5.0, 1.8).abs();
+                    let tab = sd_segment(p, (-7.6, -2.0), (-7.6, -5.4))
+                        .min(sd_segment(p, (-7.6, -5.4), (-2.6, -5.4)))
+                        .min(sd_segment(p, (-2.6, -5.4), (-0.9, -3.6)));
+                    (body.min(tab), f64::MAX)
+                }
+                Icon::Globe => {
+                    // ellipse distance with an even stroke all round (gradient-corrected)
+                    let ell = |rx: f64, ry: f64| {
+                        let k0 = (p.0 / rx).hypot(p.1 / ry);
+                        let k1 = (p.0 / (rx * rx)).hypot(p.1 / (ry * ry)).max(1e-6);
+                        k0 * (k0 - 1.0) / k1
+                    };
+                    let rim = ((p.0).hypot(p.1) - 7.6).abs();
+                    let meridian = ell(3.3, 7.0).abs();
+                    let equator = sd_segment(p, (-7.6, 0.0), (7.6, 0.0));
+                    (rim.min(meridian).min(equator), f64::MAX)
+                }
+                Icon::Open => {
+                    let frame = sd_round_rect(p.0, p.1, -1.0, 1.0, 6.2, 6.2, 2.4).abs();
+                    let frame = if p.0 > 0.6 && p.1 < -0.6 { f64::MAX } else { frame };
+                    let arrow = sd_segment(p, (-0.6, 0.6), (6.8, -6.8))
+                        .min(sd_segment(p, (1.8, -6.8), (6.8, -6.8)))
+                        .min(sd_segment(p, (6.8, -6.8), (6.8, -1.8)));
+                    (frame.min(arrow), f64::MAX)
                 }
                 Icon::Settings => {
                     // two sliders
@@ -1376,7 +1407,7 @@ pub const Z_GLYPH_FULL: [&str; 4] = ["####", "..#.", ".#..", "####"];
 pub const HEART: [&str; 4] = [".#.#.", "#####", ".###.", "..#.."];
 
 #[cfg(windows)]
-pub use win::{quiet_mode, start, user_idle_secs, Shared};
+pub use win::{quiet_mode, start, user_idle_secs, Shared, ShortcutBubble};
 
 #[cfg(windows)]
 mod win {
@@ -1389,7 +1420,7 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, EnumDisplayMonitors, GetDC,
         GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
-        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_SINGLELINE, GetTextFaceW,
+        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_SINGLELINE, GetTextFaceW, GetTextMetricsW, TEXTMETRICW,
         DT_NOPREFIX, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, HMONITOR, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, TRANSPARENT,
     };
@@ -1449,6 +1480,8 @@ mod win {
         hover_lines: Mutex<Vec<String>>,
         hop_req: Mutex<bool>,
         farewell_req: Mutex<bool>,
+        /// Extra bubbles you added in Settings (after Chat, Orca and Settings).
+        shortcuts: Mutex<Vec<ShortcutBubble>>,
         /// Her goodbye has finished (she's walked off and faded out).
         gone: std::sync::atomic::AtomicBool,
         /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
@@ -1506,6 +1539,11 @@ mod win {
         pub fn set_hover_lines(&self, lines: Vec<String>) {
             if let Ok(mut l) = self.hover_lines.lock() {
                 *l = lines;
+            }
+        }
+        pub fn set_shortcuts(&self, list: Vec<ShortcutBubble>) {
+            if let Ok(mut s) = self.shortcuts.lock() {
+                *s = list.into_iter().take(MAX_SHORTCUTS).collect();
             }
         }
         /// Luna is quitting: she waves goodbye and walks off. `gone()` turns true when done.
@@ -1572,10 +1610,22 @@ mod win {
         /// Shown above her instead of below (no room under her).
         above: bool,
         /// How "hovered" each bubble is, 0..1, eased toward the pointer's closeness.
-        hov: [f64; 3],
+        hov: Vec<f64>,
+        /// The extra bubbles shown this time (fixed while the menu is out).
+        extra: Vec<ShortcutBubble>,
         hov_at: Instant,
         settled: bool,
     }
+
+    /// A bubble you added: its icon, and the program whose own icon to show (for apps).
+    #[derive(Clone, Debug)]
+    pub struct ShortcutBubble {
+        pub icon: Icon,
+        pub exe: Option<std::path::PathBuf>,
+    }
+
+    /// Up to three of your own bubbles, six in all: any more and it stops being a glance.
+    pub const MAX_SHORTCUTS: usize = 3;
 
     /// The menu bubbles' diameter (at 100% scale): small enough to feel like part of her.
     const MENU_D: f64 = 30.0;
@@ -1649,6 +1699,8 @@ mod win {
         bubble_last: (i32, i32, isize),
         /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
         orca_icon: Option<Option<(Vec<[u8; 4]>, usize, usize)>>,
+        /// Icons of the apps in your own bubbles.
+        app_icons: Vec<(std::path::PathBuf, Option<(Vec<[u8; 4]>, usize, usize)>)>,
         was_chat_open: bool,
         /// Saying goodbye since (and whether she has set off walking yet).
         leaving: Option<(Instant, bool)>,
@@ -1967,7 +2019,17 @@ mod win {
             }
             let cb = self.cb.clone();
             std::thread::spawn(move || (cb.on_menu)(99));
-            self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above, hov: [0.0; 3], hov_at: now, settled: false });
+            let extra = self.shared.shortcuts.lock().map(|s| s.clone()).unwrap_or_default();
+            // your apps show their own icons, like Orca does
+            for e in &extra {
+                if let Some(exe) = &e.exe {
+                    if !self.app_icons.iter().any(|(p, _)| p == exe) {
+                        self.app_icons.push((exe.clone(), app_icon(exe)));
+                    }
+                }
+            }
+            let n = 3 + extra.len();
+            self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above, hov: vec![0.0; n], extra, hov_at: now, settled: false });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
         }
@@ -2235,7 +2297,20 @@ mod win {
                     let mut r2 = RECT { left: 0, top: 0, right: tw, bottom: th };
                     DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r2, flags);
                     let px = std::slice::from_raw_parts(bits as *const u32, (tw * th) as usize);
-                    let big: Vec<u8> = px.iter().map(|p| ((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff) as u8).collect();
+                    let full: Vec<u8> = px.iter().map(|p| ((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff) as u8).collect();
+                    // Windows' line box has empty room above the letters (for accents), which
+                    // made words sit high in their bubbles. Keep just cap-top to descender, from
+                    // the font's own metrics: every line the same height, optically centred.
+                    let mut tm: TEXTMETRICW = std::mem::zeroed();
+                    GetTextMetricsW(dc, &mut tm);
+                    let line_h = tm.tmHeight.max(1);
+                    let em = (tm.tmHeight - tm.tmInternalLeading).max(1) as f64;
+                    let top = ((tm.tmAscent as f64 - 0.80 * em).floor() as i32).clamp(0, line_h - 1);
+                    let bot = ((tm.tmAscent as f64 + 0.27 * em).ceil() as i32).clamp(top + 1, line_h);
+                    let lines = ((th as f64 / line_h as f64).round() as i32).max(1);
+                    let y1 = ((lines - 1) * line_h + bot).min(th);
+                    let th = (y1 - top).max(1);
+                    let big: Vec<u8> = full[(top * tw) as usize..(y1 * tw) as usize].to_vec();
                     // box-filter down to the real size
                     let (ow, oh) = ((tw + SS - 1) / SS, (th + SS - 1) / SS);
                     let mut cov = vec![0u8; (ow * oh) as usize];
@@ -2397,7 +2472,7 @@ mod win {
                     m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                     m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
                     m.unhover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
-                    (m.pressed, m.hov.map(|h| (h * 200.0) as i32)),
+                    (m.pressed, m.hov.iter().map(|h| (h * 200.0) as i32).collect::<Vec<_>>()),
                     self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
                 )
             });
@@ -2419,18 +2494,20 @@ mod win {
                     let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
                     (w_ as f64, h_ as f64, 12.0 * dpi, 7.0 * dpi)
                 }
+                // one voice: hover lines look exactly like everything else she says
                 Some(Over::Label { text, .. }) => {
-                    text_mask = self.glyphs(text, 12.0, 600);
+                    text_mask = self.glyphs(text, 13.0, 400);
                     let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
-                    (w_ as f64, h_ as f64, 10.0 * dpi, 5.0 * dpi)
+                    (w_ as f64, h_ as f64, 12.0 * dpi, 7.0 * dpi)
                 }
                 Some(Over::Pill { text, .. }) => {
-                    text_mask = self.glyphs(text, 11.5, 600);
+                    text_mask = self.glyphs(text, 13.0, 400);
                     let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
                     // room for the coloured dot in front of the word
-                    (w_ as f64 + 12.0 * dpi, h_ as f64, 9.0 * dpi, 4.0 * dpi)
+                    (w_ as f64 + 12.0 * dpi, h_ as f64, 11.0 * dpi, 7.0 * dpi)
                 }
-                Some(Over::Dots) => (24.0 * dpi, 8.0 * dpi, 9.0 * dpi, 6.0 * dpi),
+                // the same height as a line of her words
+                Some(Over::Dots) => (24.0 * dpi, (13.0 * 1.07 * dpi).round(), 11.0 * dpi, 7.0 * dpi),
                 None => (0.0, 0.0, 0.0, 0.0),
             };
             let shape = over.as_ref().map(|o| {
@@ -2447,7 +2524,7 @@ mod win {
                     let t = (base_y + ch) as f64 + 2.0 * dpi;
                     (t, t + tail_h)
                 };
-                let one_line = !matches!(o, Over::Speech { .. }) || ch_ < 22.0 * dpi;
+                let one_line = ch_ < 22.0 * dpi;
                 let (scale, opacity) = match o {
                     Over::Speech { scale, opacity, .. } | Over::Label { scale, opacity, .. } => (*scale, *opacity),
                     _ => (1.0, 1.0),
@@ -2488,7 +2565,7 @@ mod win {
                 m.hov_at = now;
                 let k = 1.0 - (-dt * 22.0).exp();
                 let mut settled = true;
-                for i in 0..3 {
+                for i in 0..m.hov.len() {
                     let target = match (hits.get(i), m.closing) {
                         (Some(&(cx_, cy_, r)), None) => {
                             let d = ((pt.x as f64 - cx_).hypot(pt.y as f64 - cy_) - r * 0.55).max(0.0);
@@ -2508,13 +2585,17 @@ mod win {
                 let d = MENU_D * dpi;
                 let gap = 10.0 * dpi;
                 let a = self.area;
-                let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + 1.5 * d + gap + 8.0 * dpi, (a.x + a.w - 1.5 * d - gap - 8.0 * dpi).max(a.x));
+                let n = m.hov.len();
+                let half = (n as f64 - 1.0) / 2.0 * (d + gap) + d / 2.0;
+                let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + half + 8.0 * dpi, (a.x + a.w - half - 8.0 * dpi).max(a.x));
                 let row_y = if m.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
-                for i in 0..3 {
-                    // a gentle arc around her: the middle bubble sits a little further out
-                    let out = if i == 1 { 7.0 * dpi } else { 0.0 };
-                    let home = (mid + (i as f64 - 1.0) * (d + gap), row_y + if m.above { -out } else { out });
+                let c = (n as f64 - 1.0) / 2.0;
+                for i in 0..n {
+                    // a gentle arc around her: the middle bubbles sit a little further out
+                    let u_ = if c > 0.0 { (i as f64 - c) / c } else { 0.0 };
+                    let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
+                    let home = (mid + (i as f64 - c) * (d + gap), row_y + if m.above { -out } else { out });
                     // pop out of her one after another, tuck back in reverse
                     let (mut p, mut op) = if self.reduced_motion {
                         (1.0, 1.0)
@@ -2523,7 +2604,7 @@ mod win {
                         (spring(t), smoothstep(t / 0.1))
                     };
                     if let Some(c) = m.closing {
-                        let t = ((now - c).as_secs_f64() - (2 - i) as f64 * 0.025) / 0.13;
+                        let t = ((now - c).as_secs_f64() - (n - 1 - i) as f64 * 0.025) / 0.13;
                         let e = smoothstep(t);
                         p *= 1.0 - 0.35 * e;
                         op *= 1.0 - e;
@@ -2674,14 +2755,23 @@ mod win {
                     };
                     sh.lift = b.hov;
                     sh.paint(&mut cv, &theme);
-                    let icon = [Icon::Chat, Icon::Orca, Icon::Settings][i];
-                    let color = theme.ink;
-                    match (icon, self.orca_icon.as_ref().and_then(|o| o.as_ref())) {
+                    let extra = self.menu.as_ref().and_then(|m| m.extra.get(i.wrapping_sub(3))).cloned();
+                    let icon = match i {
+                        0 => Icon::Chat,
+                        1 => Icon::Orca,
+                        2 => Icon::Settings,
+                        _ => extra.as_ref().map(|e| e.icon).unwrap_or(Icon::Open),
+                    };
+                    let image = match (&icon, &extra) {
                         // Orca's own app icon, straight from your Orca install
-                        (Icon::Orca, Some((img, iw, ih))) => {
-                            paint_image(&mut cv, img, *iw, *ih, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity);
-                        }
-                        _ => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
+                        (Icon::Orca, _) => self.orca_icon.as_ref().and_then(|o| o.as_ref()),
+                        (_, Some(ShortcutBubble { exe: Some(exe), .. })) => self.app_icons.iter().find(|(p, _)| p == exe).and_then(|(_, i)| i.as_ref()),
+                        _ => None,
+                    };
+                    let color = theme.ink;
+                    match image {
+                        Some((img, iw, ih)) => paint_image(&mut cv, img, *iw, *ih, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
+                        None => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
                     }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
                         let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
@@ -2693,7 +2783,7 @@ mod win {
                 // (no labels: the icons say it, and the bubbles just swell under the pointer)
                 if let Some((i, op)) = menu_label.filter(|_| false) {
                     let above = self.menu.as_ref().map(|m| m.above).unwrap_or(false);
-                    let label = if i == 0 { format!("Chat with {agent}") } else { MENU_LABELS[i].to_string() };
+                    let label = if i == 0 { format!("Chat with {agent}") } else { MENU_LABELS.get(i).unwrap_or(&"").to_string() };
                     if let Some((cov, tw, th)) = self.glyphs(&label, 11.5, 600) {
                         let b = &btns[i];
                         let (pw, ph) = (tw as f64 + 18.0 * dpi, th as f64 + 8.0 * dpi);
@@ -2962,6 +3052,7 @@ mod win {
             hover_lines: Mutex::new(Vec::new()),
             hop_req: Mutex::new(false),
             farewell_req: Mutex::new(false),
+            shortcuts: Mutex::new(Vec::new()),
             gone: std::sync::atomic::AtomicBool::new(false),
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
@@ -3056,6 +3147,7 @@ mod win {
                     tracking: false,
                     bubble_last: (0, 0, 0),
                     orca_icon: None,
+                    app_icons: Vec::new(),
                     was_chat_open: false,
                     leaving: None,
                     hover_line: None,
@@ -3606,6 +3698,14 @@ mod bubble_preview {
                     l.paint(&mut cv, &theme);
                     paint_text(&mut cv, &l, &cov_l, lw, lh, lx + 9.0 * dpi, ly + 4.0 * dpi, theme.ink, !dark);
                 }
+            }
+            // the icons for your own bubbles
+            for (j, ic) in [Icon::Folder, Icon::Globe, Icon::Open].iter().enumerate() {
+                let r = 15.0 * dpi;
+                let (cx, cy) = (1450.0 + j as f64 * (2.0 * r + 10.0 * dpi), 200.0);
+                let sh = BubbleShape { lift: 0.0, ring: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
+                sh.paint(&mut cv, &theme);
+                paint_icon(&mut cv, *ic, cx, cy, 0.74 * dpi, theme.ink, 1.0);
             }
             // un-premultiply onto the opaque backdrop and save
             let mut rgba = Vec::with_capacity((w * h * 4) as usize);

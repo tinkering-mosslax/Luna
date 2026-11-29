@@ -713,9 +713,10 @@ fn menu_action(app: &AppHandle, i: usize) {
                 say(app, &slot, format!("I couldn't open Orca: {e}"), Duration::from_secs(5));
             }
         }
-        _ => {
+        2 => {
             let _ = open_bubble(app, "settings");
         }
+        k => open_shortcut(app, k - 3),
     }
 }
 
@@ -876,7 +877,9 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
                 }
             }
         }
-        let new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+        let mut new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+        new_cfg.shortcuts.retain(|s| !s.target.trim().is_empty());
+        new_cfg.shortcuts.truncate(config::MAX_SHORTCUTS);
         restart_agent = new_cfg.claude_permission_mode != g.cfg.claude_permission_mode
             || new_cfg.claude_path != g.cfg.claude_path
             || new_cfg.pi_path != g.cfg.pi_path;
@@ -897,9 +900,80 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         let (w, h) = cat_size(&lock(&agent.inner).cfg);
         let _ = cat.set_size(Size::Logical(tauri::LogicalSize::new(w, h)));
     }
-    let _ = app.emit("settings-changed", get_settings(agent));
+    let _ = app.emit("settings-changed", get_settings(agent.clone()));
     sync_cat_settings(&app);
+    sync_shortcuts(&app, &lock(&agent.inner).cfg.shortcuts);
     Ok(())
+}
+
+/// What a bubble you added points at: a program, a folder, a web address, or something else.
+#[derive(PartialEq, Debug)]
+enum TargetKind {
+    App(std::path::PathBuf),
+    Folder,
+    Web(String),
+    Other,
+}
+
+fn target_kind(target: &str) -> TargetKind {
+    let t = target.trim().trim_matches('"');
+    let lower = t.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return TargetKind::Web(t.to_string());
+    }
+    if lower.starts_with("www.") || (!t.contains('\\') && !t.contains('/') && !t.contains(' ') && t.contains('.') && !lower.ends_with(".exe")) {
+        return TargetKind::Web(format!("https://{t}"));
+    }
+    let p = std::path::PathBuf::from(t);
+    if p.is_dir() {
+        return TargetKind::Folder;
+    }
+    if lower.ends_with(".exe") {
+        return TargetKind::App(p);
+    }
+    TargetKind::Other
+}
+
+/// Hand Luna the bubbles you added (and the apps whose icons to show on them).
+#[allow(unused_variables)]
+fn sync_shortcuts(app: &AppHandle, list: &[config::Shortcut]) {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(app) {
+        use cat_native::{Icon, ShortcutBubble};
+        n.set_shortcuts(
+            list.iter()
+                .map(|s| match target_kind(&s.target) {
+                    TargetKind::App(exe) => ShortcutBubble { icon: Icon::Open, exe: Some(exe) },
+                    TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, exe: None },
+                    TargetKind::Web(_) => ShortcutBubble { icon: Icon::Globe, exe: None },
+                    TargetKind::Other => ShortcutBubble { icon: Icon::Open, exe: None },
+                })
+                .collect(),
+        );
+    }
+}
+
+/// Open one of the bubbles you added.
+fn open_shortcut(app: &AppHandle, k: usize) {
+    let Some(sc) = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned()) else { return };
+    let t = sc.target.trim().trim_matches('"').to_string();
+    let result = match target_kind(&t) {
+        TargetKind::App(exe) => {
+            let mut c = std::process::Command::new(&exe);
+            if let Some(dir) = exe.parent() {
+                c.current_dir(dir);
+            }
+            c.spawn().map(|_| ())
+        }
+        // Explorer opens folders, files and web addresses with whatever you use for them
+        TargetKind::Web(url) => std::process::Command::new("explorer").arg(url).spawn().map(|_| ()),
+        _ => std::process::Command::new("explorer").arg(&t).spawn().map(|_| ()),
+    };
+    if result.is_err() {
+        let slot = app.state::<NativeSlot>().0.clone();
+        let name = if sc.name.is_empty() { t.clone() } else { sc.name.clone() };
+        say(app, &slot, format!("I couldn't open {name}."), Duration::from_secs(4));
+    }
 }
 
 /// Hand the current chat over to Orca: open Orca on the same worktree, step Luna's agent
@@ -1170,6 +1244,7 @@ pub fn run() {
                             }
                         });
                         let _ = slot.set(n);
+                        sync_shortcuts(&handle, &cfg.shortcuts);
                         native_started = true;
                     }
                     Err(e) => eprintln!("Luna: native cat unavailable ({e}); using the classic cat"),
@@ -1269,4 +1344,20 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{target_kind, TargetKind};
+
+    #[test]
+    fn recognises_apps_folders_and_websites() {
+        assert_eq!(target_kind("https://github.com"), TargetKind::Web("https://github.com".into()));
+        assert_eq!(target_kind("github.com"), TargetKind::Web("https://github.com".into()));
+        assert_eq!(target_kind("www.example.org/x"), TargetKind::Web("https://www.example.org/x".into()));
+        assert_eq!(target_kind("\"C:\\Apps\\Tool.exe\""), TargetKind::App("C:\\Apps\\Tool.exe".into()));
+        let dir = std::env::temp_dir();
+        assert_eq!(target_kind(&dir.to_string_lossy()), TargetKind::Folder);
+        assert_eq!(target_kind("C:\\Notes\\todo.txt"), TargetKind::Other);
+    }
 }
