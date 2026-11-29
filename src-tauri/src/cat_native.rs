@@ -1577,7 +1577,9 @@ mod win {
         settled: bool,
     }
 
-    const MENU_LABELS: [&str; 3] = ["Chat", "Open Orca", "Settings"];
+    /// The menu bubbles' diameter (at 100% scale): small enough to feel like part of her.
+    const MENU_D: f64 = 30.0;
+        const MENU_LABELS: [&str; 3] = ["Chat", "Open Orca", "Settings"];
 
 
     struct Bubble {
@@ -1956,7 +1958,7 @@ mod win {
                 return;
             }
             let (_, cy, _, ch) = self.cat_box;
-            let d = 40.0 * self.ui();
+            let d = MENU_D * self.ui();
             let below_bottom = (cy + ch) as f64 + 10.0 * self.ui() + d + 20.0 * self.ui();
             let above = below_bottom > self.area.y + self.area.h;
             if self.orca_icon.is_none() {
@@ -2503,15 +2505,15 @@ mod win {
                 m.settled = settled;
             }
             if let Some(m) = &self.menu {
-                let d = 40.0 * dpi;
-                let gap = 14.0 * dpi;
+                let d = MENU_D * dpi;
+                let gap = 10.0 * dpi;
                 let a = self.area;
                 let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + 1.5 * d + gap + 8.0 * dpi, (a.x + a.w - 1.5 * d - gap - 8.0 * dpi).max(a.x));
-                let row_y = if m.above { cy as f64 - 10.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 10.0 * dpi + d / 2.0 };
+                let row_y = if m.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
                 for i in 0..3 {
                     // a gentle arc around her: the middle bubble sits a little further out
-                    let out = if i == 1 { 9.0 * dpi } else { 0.0 };
+                    let out = if i == 1 { 7.0 * dpi } else { 0.0 };
                     let home = (mid + (i as f64 - 1.0) * (d + gap), row_y + if m.above { -out } else { out });
                     // pop out of her one after another, tuck back in reverse
                     let (mut p, mut op) = if self.reduced_motion {
@@ -2677,15 +2679,15 @@ mod win {
                     match (icon, self.orca_icon.as_ref().and_then(|o| o.as_ref())) {
                         // Orca's own app icon, straight from your Orca install
                         (Icon::Orca, Some((img, iw, ih))) => {
-                            paint_image(&mut cv, img, *iw, *ih, b.cx - dx, b.cy - dy, 24.0 * dpi * b.scale, b.opacity);
+                            paint_image(&mut cv, img, *iw, *ih, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity);
                         }
-                        _ => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.95 * dpi * b.scale, color, b.opacity),
+                        _ => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
                     }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
                         let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
                         let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
-                        paint_dot(&mut cv, bx, by, 4.5 * dpi * b.scale, theme.surface, b.opacity);
-                        paint_dot(&mut cv, bx, by, 3.4 * dpi * b.scale, col, b.opacity);
+                        paint_dot(&mut cv, bx, by, 3.7 * dpi * b.scale, theme.surface, b.opacity);
+                        paint_dot(&mut cv, bx, by, 2.8 * dpi * b.scale, col, b.opacity);
                     }
                 }
                 // (no labels: the icons say it, and the bubbles just swell under the pointer)
@@ -3582,19 +3584,19 @@ mod bubble_preview {
             // the three menu bubbles, the middle one hovered, with an unread badge on Chat
             let (cov_l, lw, lh) = load("label");
             for i in 0..3 {
-                let r = 20.0 * dpi;
-                let (cx, cy) = (1450.0 + i as f64 * (2.0 * r + 14.0 * dpi), 60.0);
+                let r = 15.0 * dpi;
+                let (cx, cy) = (1450.0 + i as f64 * (2.0 * r + 10.0 * dpi), 60.0 + if i == 1 { 7.0 * dpi } else { 0.0 });
                 let hov = [0.08, 1.0, 0.1][i];
                 let sc = 1.0 + 0.12 * hov;
                 let mut sh = BubbleShape { lift: 0.0, ring: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: sc, opacity: 1.0, dpi };
                 sh.lift = hov;
                 sh.ring = hov;
                 sh.paint(&mut cv, &theme);
-                paint_icon(&mut cv, [Icon::Chat, Icon::Orca, Icon::Settings][i], cx, cy, 0.95 * dpi * sc, mix(theme.ink, theme.accent, hov), 1.0);
+                paint_icon(&mut cv, [Icon::Chat, Icon::Orca, Icon::Settings][i], cx, cy, 0.74 * dpi * sc, mix(theme.ink, theme.accent, hov), 1.0);
                 if i == 0 {
                     let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
-                    paint_dot(&mut cv, bx, by, 4.5 * dpi, theme.surface, 1.0);
-                    paint_dot(&mut cv, bx, by, 3.4 * dpi, [10, 132, 255], 1.0);
+                    paint_dot(&mut cv, bx, by, 3.7 * dpi, theme.surface, 1.0);
+                    paint_dot(&mut cv, bx, by, 2.8 * dpi, [10, 132, 255], 1.0);
                 }
                 if i == 1 {
                     let (pw, ph) = (lw as f64 + 18.0 * dpi, lh as f64 + 8.0 * dpi);
