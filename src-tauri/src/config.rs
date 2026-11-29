@@ -43,6 +43,9 @@ pub struct Config {
     /// Last cat position (physical pixels).
     pub cat_x: Option<i32>,
     pub cat_y: Option<i32>,
+    /// Set once Purrca has turned on "Start with Windows" for the first time. After that
+    /// the user's own choice is respected.
+    pub autostart_initialized: bool,
 }
 
 impl Default for Config {
@@ -60,6 +63,7 @@ impl Default for Config {
             last: Selection { agent: "claude".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,
+            autostart_initialized: false,
         }
     }
 }
@@ -92,21 +96,52 @@ pub fn save(cfg: &Config) {
 }
 
 // ---------- Start with Windows ----------
+//
+// HKCU\...\Run\Purrca holds the command. Task Manager's "Startup apps" can switch it off
+// separately, in HKCU\...\Explorer\StartupApproved\Run\Purrca (first byte odd = disabled).
 
 #[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+#[cfg(windows)]
 const RUN_VALUE: &str = "Purrca";
 
+#[cfg(windows)]
+fn run_value_exists() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|k| k.get_value::<String, _>(RUN_VALUE))
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn disabled_in_task_manager() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(APPROVED_KEY)
+        .and_then(|k| k.get_raw_value(RUN_VALUE))
+        .map(|v| v.bytes.first().map(|b| b % 2 == 1).unwrap_or(false))
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn write_run_value() -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    key.set_value(RUN_VALUE, &format!("\"{}\"", exe.display())).map_err(|e| e.to_string())
+}
+
+/// True when Purrca will really start at sign-in.
 pub fn autostart_enabled() -> bool {
     #[cfg(windows)]
     {
-        use winreg::enums::HKEY_CURRENT_USER;
-        use winreg::RegKey;
-        RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(RUN_KEY)
-            .and_then(|k| k.get_value::<String, _>(RUN_VALUE))
-            .is_ok()
+        run_value_exists() && !disabled_in_task_manager()
     }
     #[cfg(not(windows))]
     {
@@ -114,22 +149,50 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
+/// Start with Windows is on by default: switch it on at first launch. On later launches,
+/// keep the entry pointing at the current .exe (in case Purrca was moved), without
+/// overriding a choice made in Purrca or in Task Manager.
+pub fn ensure_autostart(cfg: &mut Config) {
+    #[cfg(windows)]
+    {
+        if !cfg.autostart_initialized {
+            if set_autostart(true).is_ok() {
+                cfg.autostart_initialized = true;
+                save(cfg);
+            }
+        } else if run_value_exists() {
+            let _ = write_run_value();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cfg;
+    }
+}
+
+/// Explicit on/off (from Settings or the tray menu).
 pub fn set_autostart(enable: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+        use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
-        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-            .create_subkey(RUN_KEY)
-            .map_err(|e| e.to_string())?;
-        let _ = KEY_SET_VALUE;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let ignore_missing = |r: std::io::Result<()>| match r {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
         if enable {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            key.set_value(RUN_VALUE, &format!("\"{}\"", exe.display()))
-                .map_err(|e| e.to_string())
+            write_run_value()?;
+            // Clear a "Disabled" set in Task Manager, so turning it on here really turns it on.
+            if let Ok(k) = hkcu.open_subkey_with_flags(APPROVED_KEY, winreg::enums::KEY_SET_VALUE) {
+                ignore_missing(k.delete_value(RUN_VALUE))?;
+            }
+            Ok(())
         } else {
-            match key.delete_value(RUN_VALUE) {
-                Ok(_) => Ok(()),
+            let key = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE);
+            match key {
+                Ok(k) => ignore_missing(k.delete_value(RUN_VALUE)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             }

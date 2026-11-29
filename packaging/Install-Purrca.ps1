@@ -22,8 +22,13 @@ $s.WorkingDirectory = $dest
 $s.Description = 'Purrca - desktop cat for Claude Code and Pi'
 $s.Save()
 
-Start-Process (Join-Path $dest 'Purrca.exe')
+# Start automatically when you sign in to Windows (turn off any time in the tray menu or Settings)
+$exe = Join-Path $dest 'Purrca.exe'
+New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Purrca' -Value "`"$exe`"" -PropertyType String -Force | Out-Null
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -Name 'Purrca' -ErrorAction SilentlyContinue
+
+Start-Process $exe
 Write-Host ""
 Write-Host "Done! Look for the fluffy cat near the bottom-right of your screen."
 Write-Host "Click it to chat. Right-click the tray icon (near the clock) for options."
-Write-Host "Tip: turn on 'Start with Windows' in the tray menu or in Settings."
+Write-Host "Purrca will start automatically every time you sign in to Windows."

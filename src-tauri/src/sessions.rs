@@ -10,7 +10,7 @@ use crate::util::{home_dir, mtime_ms, now_ms, one_line, path_key};
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Clone, Debug)]
@@ -169,26 +169,102 @@ pub fn list_conversations(agent: &str, cwd: &str) -> Vec<Conversation> {
     out
 }
 
+/// How many conversations the picker shows (newest first).
+const MAX_LISTED: usize = 60;
+/// Titles only need the start and the end of a file; long conversations can be many MB.
+const HEAD_BYTES: u64 = 256 * 1024;
+const TAIL_BYTES: u64 = 256 * 1024;
+/// Resuming shows recent history only, so very large files are read from this far before the end.
+const HISTORY_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Lines from the start and end of a file. The bool is true when the whole file was read.
+fn head_tail_lines(path: &Path) -> Option<(Vec<String>, bool)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut read_chunk = |start: u64, n: u64| -> Option<String> {
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = vec![0u8; n as usize];
+        f.read_exact(&mut buf).ok()?;
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    };
+    if len <= HEAD_BYTES + TAIL_BYTES {
+        let s = read_chunk(0, len)?;
+        return Some((s.lines().map(String::from).collect(), true));
+    }
+    let mut lines = vec![];
+    let head = read_chunk(0, HEAD_BYTES)?;
+    let mut head_lines: Vec<&str> = head.lines().collect();
+    if !head.ends_with('\n') {
+        head_lines.pop(); // cut mid-line
+    }
+    lines.extend(head_lines.into_iter().map(String::from));
+    let tail = read_chunk(len - TAIL_BYTES, TAIL_BYTES)?;
+    lines.extend(tail.lines().skip(1).map(String::from)); // first line is cut
+    Some((lines, false))
+}
+
+/// Titles are cached by file size + modified time, so reopening the picker is instant.
+fn cached_title(path: &Path, compute: fn(&Path) -> Option<String>) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Cache = HashMap<PathBuf, (u64, u64, Option<String>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    let len = std::fs::metadata(path).ok()?.len();
+    let key = (len, mtime_ms(path));
+    if let Ok(mut c) = CACHE.lock() {
+        if let Some((l, m, t)) = c.get_or_insert_with(HashMap::new).get(path) {
+            if (*l, *m) == key {
+                return t.clone();
+            }
+        }
+    }
+    let title = compute(path);
+    if let Ok(mut c) = CACHE.lock() {
+        let map = c.get_or_insert_with(HashMap::new);
+        if map.len() > 3000 {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), (key.0, key.1, title.clone()));
+    }
+    title
+}
+
+/// Newest files first, with their modified time.
+fn newest_first(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut files: Vec<(PathBuf, u64)> = jsonl_files(dir)
+        .into_iter()
+        .map(|f| {
+            let m = mtime_ms(&f);
+            (f, m)
+        })
+        .collect();
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files
+}
+
 fn list_claude(cwd: &str) -> Vec<Conversation> {
     let root = claude_projects_dir();
     let Some(dir) = find_session_dir(&root, &claude_folder_name(cwd), cwd) else { return vec![] };
     let now = now_ms();
     let mut out = vec![];
-    for f in jsonl_files(&dir) {
+    for (f, updated_ms) in newest_first(&dir) {
+        if out.len() >= MAX_LISTED {
+            break;
+        }
         let Some(id) = f.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
-        let Some(title) = claude_title(&f) else { continue };
-        let updated_ms = mtime_ms(&f);
+        let Some(title) = cached_title(&f, claude_title) else { continue };
         out.push(Conversation { id, title, updated_ms, recent: now.saturating_sub(updated_ms) < 120_000 });
     }
     out
 }
 
 fn claude_title(path: &Path) -> Option<String> {
-    let f = File::open(path).ok()?;
+    let (lines, whole) = head_tail_lines(path)?;
     let mut first_user: Option<String> = None;
     let mut named: Option<String> = None;
     let mut summary: Option<String> = None;
-    for line in BufReader::new(f).lines().flatten() {
+    for line in lines {
         let is_title = line.contains("\"custom-title\"") || line.contains("\"ai-title\"");
         let is_summary = line.contains("\"type\":\"summary\"");
         let is_user = first_user.is_none() && line.contains("\"type\":\"user\"");
@@ -225,7 +301,12 @@ fn claude_title(path: &Path) -> Option<String> {
             _ => {}
         }
     }
-    named.or(summary).or(first_user).map(|t| one_line(&t, 80))
+    named
+        .or(summary)
+        .or(first_user)
+        .map(|t| one_line(&t, 80))
+        // A big file whose first message we couldn't see still deserves a row.
+        .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
 
 fn list_pi(cwd: &str) -> Vec<Conversation> {
@@ -233,12 +314,11 @@ fn list_pi(cwd: &str) -> Vec<Conversation> {
     let Some(dir) = find_session_dir(&root, &pi_folder_name(cwd), cwd) else { return vec![] };
     let now = now_ms();
     let mut out = vec![];
-    for f in jsonl_files(&dir) {
-        let title = pi_title(&f).unwrap_or_else(|| "(empty conversation)".into());
-        if title == "(empty conversation)" {
-            continue;
+    for (f, updated_ms) in newest_first(&dir) {
+        if out.len() >= MAX_LISTED {
+            break;
         }
-        let updated_ms = mtime_ms(&f);
+        let Some(title) = cached_title(&f, pi_title) else { continue }; // empty conversation
         out.push(Conversation {
             id: f.to_string_lossy().to_string(),
             title,
@@ -250,10 +330,10 @@ fn list_pi(cwd: &str) -> Vec<Conversation> {
 }
 
 fn pi_title(path: &Path) -> Option<String> {
-    let f = File::open(path).ok()?;
+    let (lines, whole) = head_tail_lines(path)?;
     let mut first_user: Option<String> = None;
     let mut name: Option<String> = None;
-    for line in BufReader::new(f).lines().flatten() {
+    for line in lines {
         let is_info = line.contains("\"session_info\"");
         let is_user = first_user.is_none() && line.contains("\"role\":\"user\"");
         if !(is_info || is_user) {
@@ -277,7 +357,23 @@ fn pi_title(path: &Path) -> Option<String> {
             _ => {}
         }
     }
-    name.or(first_user).map(|t| one_line(&t, 80))
+    name.or(first_user)
+        .map(|t| one_line(&t, 80))
+        .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
+}
+
+/// Where a conversation's file lives (Claude: by session id; Pi: the id is the path).
+fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
+    match agent {
+        "pi" => Some(PathBuf::from(id)),
+        _ => find_session_dir(&claude_projects_dir(), &claude_folder_name(cwd), cwd).map(|d| d.join(format!("{id}.jsonl"))),
+    }
+}
+
+/// When the conversation was last written to (by anyone: Purrca, Orca, a terminal).
+pub fn conversation_mtime(agent: &str, cwd: &str, id: &str) -> Option<u64> {
+    let p = conversation_path(agent, cwd, id)?;
+    p.is_file().then(|| mtime_ms(&p))
 }
 
 /// Folders that already have conversations (used when Orca's list can't be read).
@@ -303,17 +399,20 @@ pub fn folders_with_conversations() -> Vec<String> {
 // ---------- history (shown when you resume a conversation) ----------
 
 pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<HistoryItem> {
-    let path = match agent {
-        "pi" => PathBuf::from(id),
-        _ => {
-            let root = claude_projects_dir();
-            match find_session_dir(&root, &claude_folder_name(cwd), cwd) {
-                Some(d) => d.join(format!("{id}.jsonl")),
-                None => return vec![],
-            }
-        }
+    let Some(path) = conversation_path(agent, cwd, id) else { return vec![] };
+    let Ok(mut f) = File::open(&path) else { return vec![] };
+    // Only the recent part matters; skip the start of very large files.
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = if len > HISTORY_TAIL_BYTES {
+        use std::io::{Seek, SeekFrom};
+        let _ = f.seek(SeekFrom::Start(len - HISTORY_TAIL_BYTES));
+        let mut r = BufReader::new(f);
+        let mut partial = Vec::new();
+        let _ = r.read_until(b'\n', &mut partial); // drop the cut line
+        r
+    } else {
+        BufReader::new(f)
     };
-    let Ok(f) = File::open(&path) else { return vec![] };
     let mut items: Vec<HistoryItem> = vec![];
     let push = |items: &mut Vec<HistoryItem>, role: &str, text: String| {
         // Merge consecutive assistant text chunks into one bubble.
@@ -329,7 +428,7 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
         items.push(HistoryItem { role: role.into(), text });
     };
 
-    for line in BufReader::new(f).lines().flatten() {
+    for line in (&mut reader).lines().flatten() {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if agent == "pi" {

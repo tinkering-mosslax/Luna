@@ -263,3 +263,83 @@ fn pi_session_files_are_listed_and_read() {
     );
     std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
 }
+
+/// Even if Purrca itself was started from an Orca terminal, the agents it starts must
+/// not carry that terminal's ORCA_* identity (Orca's hooks would report them as that tab).
+#[cfg(unix)]
+#[test]
+fn agents_do_not_inherit_orca_identity() {
+    use std::os::unix::fs::PermissionsExt;
+    isolate_config();
+    let work = temp_dir("env-work");
+    let cwd = work.to_string_lossy().to_string();
+    let script = work.join("fake-pi");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+def out(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] == "prompt":
+        seen = ",".join(sorted(k for k in os.environ if k.startswith("ORCA_"))) or "none"
+        out({"id": c.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "env:" + seen}})
+        out({"type": "agent_settled", "aborted": False})
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("ORCA_PANE_KEY", "tab-123");
+    std::env::set_var("ORCA_AGENT_HOOK_PORT", "4567");
+    let a = new_agent(Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    a.send("hi".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    std::env::remove_var("ORCA_PANE_KEY");
+    std::env::remove_var("ORCA_AGENT_HOOK_PORT");
+    let reply = s.items.iter().find(|i| i.role == "assistant").map(|i| i.text.clone()).unwrap_or_default();
+    assert_eq!(reply, "env:none", "{:#?}", s.items);
+    a.shutdown();
+}
+
+/// Big conversation files: the title comes from the head/tail only, and history from the tail.
+#[test]
+fn large_claude_conversation_title_and_history() {
+    let root = temp_dir("bigclaude");
+    std::env::set_var("CLAUDE_CONFIG_DIR", &root);
+    let cwd = "/home/me/Big Project";
+    let dir = root.join("projects").join(sessions::claude_folder_name(cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut body = String::new();
+    body.push_str(r#"{"type":"user","message":{"role":"user","content":"Plan the big refactor"},"cwd":"/home/me/Big Project","sessionId":"big"}"#);
+    body.push('\n');
+    let filler = format!(
+        r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{}"}}]}}}}"#,
+        "x".repeat(2000)
+    );
+    while body.len() < 6 * 1024 * 1024 {
+        body.push_str(&filler);
+        body.push('\n');
+    }
+    body.push_str(r#"{"type":"user","message":{"role":"user","content":"Last question?"}}"#);
+    body.push('\n');
+    body.push_str(r#"{"type":"custom-title","customTitle":"Refactor plan","sessionId":"big"}"#);
+    body.push('\n');
+    std::fs::write(dir.join("big.jsonl"), &body).unwrap();
+
+    let t = Instant::now();
+    let convs = sessions::list_conversations("claude", cwd);
+    let first = t.elapsed();
+    assert_eq!(convs.len(), 1);
+    assert_eq!(convs[0].title, "Refactor plan");
+    let t = Instant::now();
+    let _ = sessions::list_conversations("claude", cwd);
+    assert!(t.elapsed() <= first + Duration::from_millis(5), "second listing should hit the cache");
+
+    let hist = sessions::load_history("claude", cwd, "big", 5);
+    assert_eq!(hist.last().map(|h| h.text.as_str()), Some("Last question?"));
+    assert!(sessions::conversation_mtime("claude", cwd, "big").is_some());
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
+}

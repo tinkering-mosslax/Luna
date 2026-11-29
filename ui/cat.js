@@ -320,6 +320,15 @@
   });
   stage.addEventListener("mouseleave", () => clearInterval(petTimer));
 
+  // occasional tail swish while sitting
+  (function flick() {
+    if (pose === "sitting" || pose === "thinking") {
+      stage.classList.add("flick");
+      setTimeout(() => stage.classList.remove("flick"), 1900);
+    }
+    setTimeout(flick, rand(5000, 11000));
+  })();
+
   // blinking
   (function blink() {
     if (pose !== "sleeping") {

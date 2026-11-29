@@ -5,7 +5,9 @@ INSTALL
   1. Unzip this folder anywhere (e.g. Downloads\Purrca).
   2. Right-click Install-Purrca.ps1 > "Run with PowerShell".
      (If Windows asks about running scripts, choose "Run once" / "Yes".)
-  3. The cat appears near the bottom-right of your screen.
+  3. The cat appears near the bottom-right of your screen, and it will
+     start automatically every time you sign in to Windows. (Turn that off
+     in the tray menu > "Start with Windows", or in Settings.)
 
   No admin rights needed. It installs to %LOCALAPPDATA%\Programs\Purrca
   and adds a Start menu shortcut.

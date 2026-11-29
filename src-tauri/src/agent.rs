@@ -174,7 +174,14 @@ impl Agent {
 
     fn append_assistant(&self, g: &mut Inner, delta: &str) {
         match g.streaming {
-            Some(id) => self.update(g, id, |i| i.text.push_str(delta)),
+            Some(id) => {
+                // Send only the new text; the UI appends it. Re-sending the whole
+                // message on every token made long replies cost O(n²).
+                if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
+                    item.text.push_str(delta);
+                    (self.emit)("chat", json!({ "kind": "delta", "id": id, "text": delta }));
+                }
+            }
             None => {
                 let id = self.push(g, "assistant", delta.to_string(), Value::Null);
                 g.streaming = Some(id);
@@ -219,13 +226,16 @@ impl Agent {
         config::save(&g.cfg);
         self.load_selection_history(&mut g);
         if !g.sel.conversation.is_empty() {
-            let recent = sessions::list_conversations(&g.sel.agent, &g.sel.worktree)
-                .into_iter()
-                .any(|c| c.id == g.sel.conversation && c.recent);
+            let age_ms = sessions::conversation_mtime(&g.sel.agent, &g.sel.worktree, &g.sel.conversation)
+                .map(|m| now_ms().saturating_sub(m))
+                .unwrap_or(u64::MAX);
             if g.sel.fork {
                 self.push(&mut g, "info", "You're in a copy of this conversation. The original stays untouched.".into(), Value::Null);
-            } else if recent {
+            } else if age_ms < 120_000 {
                 self.push(&mut g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, or pick \"Open a copy\" so the two don't overwrite each other.".into(), json!({ "warn": true }));
+            } else if age_ms < 12 * 3_600_000 && crate::util::orca_running() {
+                // Orca keeps agent sessions open in the background, so a quiet file can still be in use.
+                self.push(&mut g, "info", "Orca is open. If this conversation is also open in an Orca tab, both apps will write to it — tick \"Open a copy\" to be safe.".into(), json!({ "warn": true }));
             }
         }
         self.emit_reset(&g);
@@ -262,7 +272,7 @@ impl Agent {
         }
         g.busy = false;
         g.streaming = None;
-        for (_, _) in g.pending_perms.drain() {}
+        g.pending_perms.clear();
     }
 
     pub fn shutdown(&self) {
@@ -325,6 +335,15 @@ impl Agent {
         }
 
         let mut cmd = Command::new(&exe);
+        // If Purrca was started from an Orca terminal it inherited that pane's ORCA_* identity.
+        // Orca's Claude hooks and Pi extension would then report our agent as that Orca tab
+        // (and Claude's hook could even weigh in on approvals). Start agents as plain processes.
+        for (key, _) in std::env::vars_os() {
+            let k = key.to_string_lossy().to_ascii_uppercase();
+            if k.starts_with("ORCA_") || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
+                cmd.env_remove(&key);
+            }
+        }
         cmd.args(&args)
             .current_dir(&sel.worktree)
             .stdin(Stdio::piped())

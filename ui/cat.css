@@ -149,9 +149,11 @@ body {
 .thinking #head {
   transform: translateY(9px);
 }
-.sitting #tail,
-.thinking #tail {
-  animation: lazyTail 3.2s ease-in-out infinite;
+/* An occasional tail swish (cat.js adds .flick every few seconds) instead of a
+   never-ending loop: idle animations inside the SVG force a repaint every frame. */
+.sitting.flick #tail,
+.thinking.flick #tail {
+  animation: lazyTail 1.8s ease-in-out 1;
 }
 @keyframes lazyTail {
   0%, 100% { transform: rotate(0deg); }
@@ -168,12 +170,14 @@ body {
 .sleeping #tail {
   transform: rotate(48deg);
 }
-.sleeping #body {
-  animation: breathe 3s ease-in-out infinite;
+/* Breathing scales the whole picture, which the GPU can do without repainting it. */
+.sleeping #cat {
+  transform-origin: 50% 96%;
+  animation: breathe 3.6s ease-in-out infinite;
 }
 @keyframes breathe {
-  0%, 100% { transform: translateY(9px) scaleY(1); }
-  50% { transform: translateY(8px) scaleY(1.03); }
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(1.025); }
 }
 
 #zzz {

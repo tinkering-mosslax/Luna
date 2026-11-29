@@ -468,9 +468,35 @@
 
   // ---------- events from the backend ----------
   let convRefresh = null;
+  // Streamed text arrives as small deltas; redraw each bubble at most once per frame.
+  const pendingRender = new Set();
+  let frameRequested = false;
+  function scheduleRender(id) {
+    pendingRender.add(id);
+    if (frameRequested) return;
+    frameRequested = true;
+    requestAnimationFrame(() => {
+      frameRequested = false;
+      for (const pid of pendingRender) {
+        const it = items.get(pid);
+        if (it) upsertItem(it);
+      }
+      pendingRender.clear();
+    });
+  }
   listen("chat", (e) => {
     const p = e.payload || {};
-    if (p.kind === "item") upsertItem(p.item);
+    if (p.kind === "item") {
+      pendingRender.delete(p.item.id);
+      upsertItem(p.item);
+    }
+    if (p.kind === "delta") {
+      const it = items.get(p.id);
+      if (it) {
+        it.text += p.text;
+        scheduleRender(p.id);
+      }
+    }
     if (p.kind === "reset") {
       sel = p.snapshot.selection;
       busy = p.snapshot.busy;

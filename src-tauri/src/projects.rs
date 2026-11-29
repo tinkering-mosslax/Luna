@@ -84,11 +84,11 @@ fn read_repos_from_db(db: &Path) -> Result<Value, String> {
     let _ = std::fs::create_dir_all(&tmp);
     let copy = tmp.join("profile-state.db");
     std::fs::copy(db, &copy).map_err(|e| e.to_string())?;
-    for suffix in ["-wal", "-shm"] {
-        let src = PathBuf::from(format!("{}{}", db.display(), suffix));
-        if src.exists() {
-            let _ = std::fs::copy(&src, tmp.join(format!("profile-state.db{suffix}")));
-        }
+    // Copy the WAL (recent changes) but not the -shm index: a copy of the index taken while
+    // Orca writes can be out of step, and SQLite rebuilds it from the WAL anyway.
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    if wal.exists() {
+        let _ = std::fs::copy(&wal, tmp.join("profile-state.db-wal"));
     }
     let result = Connection::open(&copy).map_err(|e| e.to_string()).and_then(|c| query(&c));
     let _ = std::fs::remove_dir_all(&tmp);

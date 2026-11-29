@@ -11,7 +11,7 @@ use agent::{lock, Agent, SharedAgent, Snapshot};
 use config::{Config, Selection};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -35,49 +35,75 @@ struct WalkState {
     exact: Option<(f64, f64)>,
 }
 
-struct Walker(Arc<Mutex<WalkState>>);
+/// Shared between the UI commands and the walking thread. The thread sleeps on `wake`
+/// while there is nowhere to go, so an idle cat costs no CPU.
+#[derive(Default)]
+struct WalkShared {
+    state: Mutex<WalkState>,
+    wake: Condvar,
+}
 
-fn start_walker(app: AppHandle, state: Arc<Mutex<WalkState>>) {
-    std::thread::spawn(move || loop {
-        let target = state.lock().map(|s| s.target).unwrap_or(None);
-        let Some((tx, ty)) = target else {
-            std::thread::sleep(Duration::from_millis(120));
-            continue;
-        };
+impl WalkShared {
+    fn set_target(&self, target: Option<(f64, f64)>, speed: Option<f64>) {
+        if let Ok(mut s) = self.state.lock() {
+            s.target = target;
+            s.exact = None;
+            if let Some(v) = speed {
+                s.speed = v;
+            }
+        }
+        self.wake.notify_all();
+    }
+}
+
+struct Walker(Arc<WalkShared>);
+
+fn start_walker(app: AppHandle, shared: Arc<WalkShared>) {
+    std::thread::spawn(move || {
         let frame = Duration::from_millis(30);
-        std::thread::sleep(frame);
-        let Some(win) = app.get_webview_window("cat") else { continue };
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let mut st = match state.lock() {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        if st.target.is_none() {
-            continue;
-        }
-        let (cx, cy) = match st.exact {
-            Some(p) => p,
-            None => match win.outer_position() {
-                Ok(p) => (p.x as f64, p.y as f64),
-                Err(_) => continue,
-            },
-        };
-        let step = st.speed * scale * frame.as_secs_f64();
-        let (dx, dy) = (tx - cx, ty - cy);
-        let dist = (dx * dx + dy * dy).sqrt();
-        let (nx, ny, arrived) = if dist <= step.max(1.0) {
-            (tx, ty, true)
-        } else {
-            (cx + dx / dist * step, cy + dy / dist * step, false)
-        };
-        st.exact = if arrived { None } else { Some((nx, ny)) };
-        if arrived {
-            st.target = None;
-        }
-        drop(st);
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(nx.round() as i32, ny.round() as i32)));
-        if arrived {
-            let _ = app.emit_to("cat", "walk-done", ());
+        loop {
+            // Sleep until there's a target.
+            let (tx, ty) = {
+                let Ok(mut st) = shared.state.lock() else { return };
+                while st.target.is_none() {
+                    st = match shared.wake.wait(st) {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                }
+                st.target.unwrap()
+            };
+            std::thread::sleep(frame);
+            let Some(win) = app.get_webview_window("cat") else { continue };
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let Ok(mut st) = shared.state.lock() else { return };
+            if st.target != Some((tx, ty)) {
+                continue; // stopped or re-targeted meanwhile
+            }
+            let (cx, cy) = match st.exact {
+                Some(p) => p,
+                None => match win.outer_position() {
+                    Ok(p) => (p.x as f64, p.y as f64),
+                    Err(_) => continue,
+                },
+            };
+            let step = st.speed * scale * frame.as_secs_f64();
+            let (dx, dy) = (tx - cx, ty - cy);
+            let dist = (dx * dx + dy * dy).sqrt();
+            let (nx, ny, arrived) = if dist <= step.max(1.0) {
+                (tx, ty, true)
+            } else {
+                (cx + dx / dist * step, cy + dy / dist * step, false)
+            };
+            st.exact = if arrived { None } else { Some((nx, ny)) };
+            if arrived {
+                st.target = None;
+            }
+            drop(st);
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(nx.round() as i32, ny.round() as i32)));
+            if arrived {
+                let _ = app.emit_to("cat", "walk-done", ());
+            }
         }
     });
 }
@@ -172,10 +198,7 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     if let Some(walk) = app.try_state::<Walker>() {
-        if let Ok(mut s) = walk.0.lock() {
-            s.target = None;
-            s.exact = None;
-        }
+        walk.0.set_target(None, None);
     }
 
     // Put the chat next to the cat, on whichever side has room.
@@ -261,19 +284,12 @@ fn walk_to(walker: State<Walker>, app: AppHandle, x: f64, y: f64, speed: f64) {
         let g = lock(&agent.inner);
         g.cfg.speed.clamp(0.3, 3.0)
     };
-    if let Ok(mut s) = walker.0.lock() {
-        s.target = Some((x, y));
-        s.speed = speed * factor;
-        s.exact = None;
-    }
+    walker.0.set_target(Some((x, y)), Some(speed * factor));
 }
 
 #[tauri::command]
 fn walk_stop(walker: State<Walker>) {
-    if let Ok(mut s) = walker.0.lock() {
-        s.target = None;
-        s.exact = None;
-    }
+    walker.0.set_target(None, None);
 }
 
 #[tauri::command]
@@ -484,7 +500,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let walk_state = Arc::new(Mutex::new(WalkState { speed: 60.0, ..Default::default() }));
+    let walk_state = Arc::new(WalkShared::default());
+    walk_state.set_target(None, Some(60.0));
     let walk_for_setup = walk_state.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -493,7 +510,8 @@ pub fn run() {
         .manage(Walker(walk_state))
         .setup(move |app| {
             let handle = app.handle().clone();
-            let cfg = config::load();
+            let mut cfg = config::load();
+            config::ensure_autostart(&mut cfg);
             let emitter = handle.clone();
             let agent = Agent::new(
                 Box::new(move |event, payload| {
