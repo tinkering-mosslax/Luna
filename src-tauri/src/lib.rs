@@ -979,6 +979,13 @@ pub fn run() {
                 ) {
                     Ok(n) => {
                         n.set_agent(&agent_display_name(&cfg.last.agent));
+                        // Orca's own icon for the middle bubble (looked up off the main thread)
+                        let (n2, orca_path) = (n.clone(), cfg.orca_path.clone());
+                        std::thread::spawn(move || {
+                            if let (Some(exe), _) = util::find_orca(&orca_path) {
+                                n2.set_orca_exe(exe);
+                            }
+                        });
                         let _ = slot.set(n);
                         native_started = true;
                     }

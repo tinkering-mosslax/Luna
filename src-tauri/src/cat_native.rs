@@ -1206,6 +1206,53 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
     }
 }
 
+/// Draw a straight-alpha RGBA image (e.g. an app's icon) centred at (cx, cy), `size` px
+/// across, smoothly resampled.
+pub fn paint_image(cv: &mut Canvas, img: &[[u8; 4]], iw: usize, ih: usize, cx: f64, cy: f64, size: f64, opacity: f64) {
+    if iw == 0 || ih == 0 || size <= 0.0 {
+        return;
+    }
+    let k = iw.max(ih) as f64 / size;
+    let (w, h) = (iw as f64 / k, ih as f64 / k);
+    let (x0, y0) = (cx - w / 2.0, cy - h / 2.0);
+    let at = |x: i64, y: i64| -> [f64; 4] {
+        if x < 0 || y < 0 || x >= iw as i64 || y >= ih as i64 {
+            return [0.0; 4];
+        }
+        let p = img[y as usize * iw + x as usize];
+        let a = p[3] as f64 / 255.0;
+        [p[0] as f64 * a, p[1] as f64 * a, p[2] as f64 * a, a] // premultiplied
+    };
+    for py in (y0.floor() as i32).max(0)..((y0 + h).ceil() as i32).min(cv.h) {
+        for px in (x0.floor() as i32).max(0)..((x0 + w).ceil() as i32).min(cv.w) {
+            // area-average when shrinking a lot, bilinear otherwise
+            let (u0, v0) = ((px as f64 - x0) * k, (py as f64 - y0) * k);
+            let n = k.ceil().max(1.0) as i64;
+            let mut acc = [0.0; 4];
+            let mut cnt = 0.0;
+            for sy in 0..n {
+                for sx in 0..n {
+                    let (u, v) = (u0 + (sx as f64 + 0.5) * k / n as f64 - 0.5, v0 + (sy as f64 + 0.5) * k / n as f64 - 0.5);
+                    let (iu, iv) = (u.floor() as i64, v.floor() as i64);
+                    let (fu, fv) = (u - iu as f64, v - iv as f64);
+                    let (a, b, c, d) = (at(iu, iv), at(iu + 1, iv), at(iu, iv + 1), at(iu + 1, iv + 1));
+                    for ch in 0..4 {
+                        acc[ch] += (a[ch] * (1.0 - fu) + b[ch] * fu) * (1.0 - fv) + (c[ch] * (1.0 - fu) + d[ch] * fu) * fv;
+                    }
+                    cnt += 1.0;
+                }
+            }
+            let a = (acc[3] / cnt * opacity).clamp(0.0, 1.0);
+            if a <= 0.002 {
+                continue;
+            }
+            let ch = |i: usize| (acc[i] / cnt * opacity).clamp(0.0, 255.0).round() as u32;
+            let src = (((a * 255.0).round() as u32) << 24) | (ch(0) << 16) | (ch(1) << 8) | ch(2);
+            over(&mut cv.px[(py * cv.w + px) as usize], src);
+        }
+    }
+}
+
 /// Mix two colours (t = 0 gives `a`).
 pub fn mix(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
@@ -1366,6 +1413,8 @@ mod win {
         /// same frame, so it never lags behind while she's carried.
         bubble_hwnd: AtomicIsize,
         bubble_size: Mutex<(i32, i32)>,
+        /// Orca's program, whose own icon goes on the middle bubble.
+        orca_exe: Mutex<Option<std::path::PathBuf>>,
     }
 
     impl Shared {
@@ -1404,6 +1453,11 @@ mod win {
             }
             self.bubble_hwnd.store(hwnd, Ordering::SeqCst);
             self.wake();
+        }
+        pub fn set_orca_exe(&self, exe: std::path::PathBuf) {
+            if let Ok(mut o) = self.orca_exe.lock() {
+                *o = Some(exe);
+            }
         }
         pub fn set_agent(&self, name: &str) {
             if let Ok(mut a) = self.agent.lock() {
@@ -1525,6 +1579,8 @@ mod win {
         /// The mouse is being tracked for WM_MOUSELEAVE.
         tracking: bool,
         bubble_last: (i32, i32, isize),
+        /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
+        orca_icon: Option<Option<(Vec<[u8; 4]>, usize, usize)>>,
     }
 
     thread_local! {
@@ -1537,6 +1593,62 @@ mod win {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// The icon Windows shows for a program, as straight RGBA (64 px).
+    fn app_icon(exe: &std::path::Path) -> Option<(Vec<[u8; 4]>, usize, usize)> {
+        use windows_sys::Win32::Graphics::Gdi::{GetDIBits, GetObjectW, BITMAP};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO};
+        let path = wide(&exe.to_string_lossy());
+        let mut buf = [0u16; 260];
+        let n = path.len().min(259);
+        buf[..n].copy_from_slice(&path[..n]);
+        unsafe {
+            let mut icon: HICON = std::ptr::null_mut();
+            let got = PrivateExtractIconsW(buf.as_ptr(), 0, 64, 64, &mut icon, std::ptr::null_mut(), 1, 0);
+            if got == 0 || got == u32::MAX || icon.is_null() {
+                return None;
+            }
+            let mut info: ICONINFO = std::mem::zeroed();
+            let mut out = None;
+            if GetIconInfo(icon, &mut info) != 0 && !info.hbmColor.is_null() {
+                let mut bm: BITMAP = std::mem::zeroed();
+                GetObjectW(info.hbmColor as HGDIOBJ, std::mem::size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as *mut _);
+                let (w, h) = (bm.bmWidth.max(0) as usize, bm.bmHeight.max(0) as usize);
+                if w > 0 && h > 0 {
+                    let mut bi: BITMAPINFO = std::mem::zeroed();
+                    bi.bmiHeader = BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w as i32,
+                        biHeight: -(h as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        ..std::mem::zeroed()
+                    };
+                    let mut px = vec![0u32; w * h];
+                    let dc = GetDC(std::ptr::null_mut());
+                    let lines = GetDIBits(dc, info.hbmColor, 0, h as u32, px.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
+                    ReleaseDC(std::ptr::null_mut(), dc);
+                    if lines > 0 {
+                        let has_alpha = px.iter().any(|p| p >> 24 != 0);
+                        let rgba: Vec<[u8; 4]> = px
+                            .iter()
+                            .map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, if has_alpha { (p >> 24) as u8 } else { 255 }])
+                            .collect();
+                        out = Some((rgba, w, h));
+                    }
+                }
+            }
+            if !info.hbmColor.is_null() {
+                DeleteObject(info.hbmColor as HGDIOBJ);
+            }
+            if !info.hbmMask.is_null() {
+                DeleteObject(info.hbmMask as HGDIOBJ);
+            }
+            DestroyIcon(icon);
+            out
+        }
     }
 
     /// Windows' app theme (Settings > Personalisation > Colours).
@@ -1747,6 +1859,10 @@ mod win {
             let d = 40.0 * self.dpi;
             let below_bottom = (cy + ch) as f64 + 10.0 * self.dpi + d + 34.0 * self.dpi;
             let above = below_bottom > self.area.y + self.area.h;
+            if self.orca_icon.is_none() {
+                let exe = self.shared.orca_exe.lock().ok().and_then(|o| o.clone());
+                self.orca_icon = Some(exe.and_then(|e| app_icon(&e)));
+            }
             self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above, hov: [0.0; 3], hov_at: now, settled: false });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
@@ -2369,7 +2485,13 @@ mod win {
                     sh.paint(&mut cv, &theme);
                     let icon = [Icon::Chat, Icon::Orca, Icon::Settings][i];
                     let color = mix(theme.ink, theme.accent, b.hov);
-                    paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.95 * dpi * b.scale, color, b.opacity);
+                    match (icon, self.orca_icon.as_ref().and_then(|o| o.as_ref())) {
+                        // Orca's own app icon, straight from your Orca install
+                        (Icon::Orca, Some((img, iw, ih))) => {
+                            paint_image(&mut cv, img, *iw, *ih, b.cx - dx, b.cy - dy, 24.0 * dpi * b.scale, b.opacity);
+                        }
+                        _ => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.95 * dpi * b.scale, color, b.opacity),
+                    }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
                         let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
                         let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
@@ -2649,6 +2771,7 @@ mod win {
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
             bubble_size: Mutex::new((0, 0)),
+            orca_exe: Mutex::new(None),
         });
         let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment), on_menu: Box::new(on_menu) });
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
@@ -2734,6 +2857,7 @@ mod win {
                     cat_box: (0, 0, 0, 0),
                     tracking: false,
                     bubble_last: (0, 0, 0),
+                    orca_icon: None,
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
@@ -3098,6 +3222,28 @@ mod tests {
         let i = Inputs { wander: false, ..inputs() };
         assert!(!b.animating(t0));
         assert!(b.next_event(t0, &i) >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn app_icons_are_scaled_smoothly_and_keep_their_transparency() {
+        // a 64 px icon: opaque red disc on a transparent background
+        let mut img = vec![[0u8; 4]; 64 * 64];
+        for y in 0..64 {
+            for x in 0..64 {
+                if ((x as f64 - 31.5).hypot(y as f64 - 31.5)) < 28.0 {
+                    img[y * 64 + x] = [220, 30, 30, 255];
+                }
+            }
+        }
+        let mut px = vec![0u32; 40 * 40];
+        let mut cv = Canvas { px: &mut px, w: 40, h: 40 };
+        paint_image(&mut cv, &img, 64, 64, 20.0, 20.0, 24.0, 1.0);
+        let c = cv.px[20 * 40 + 20];
+        assert_eq!(c >> 24, 255, "solid in the middle");
+        assert!(((c >> 16) & 0xff) > 200 && (c & 0xff) < 50, "and red: {c:08x}");
+        assert_eq!(cv.px[2 * 40 + 2], 0, "transparent corners stay transparent");
+        let edge = cv.px[20 * 40 + 8 + 1] >> 24;
+        assert!(edge > 0 && edge < 255 || cv.px[20 * 40 + 8] >> 24 < 255, "soft edge");
     }
 
     #[test]
