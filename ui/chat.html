@@ -7,32 +7,39 @@
   <link rel="stylesheet" href="chat.css" />
 </head>
 <body>
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="brand" data-tauri-drag-region>
-      <img src="luna-face.png" alt="" class="avatar pixel" data-tauri-drag-region />
-      <div data-tauri-drag-region>
-        <div class="name" data-tauri-drag-region>Luna</div>
-        <div class="status" id="status" data-tauri-drag-region>Napping</div>
-      </div>
-    </div>
-    <div class="win-buttons">
-      <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
-        <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
-      </button>
-      <button class="icon-btn" id="btn-min" title="Minimise" aria-label="Minimise">
-        <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
-      </button>
-      <button class="icon-btn close" id="btn-close" title="Close (the cat keeps running)" aria-label="Close">
-        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
-    </div>
-  </header>
-
-  <section class="context" id="context">
-    <button class="context-summary" id="context-summary" aria-expanded="false">
+<div class="bubble" id="bubble">
+  <header class="bar" data-tauri-drag-region>
+    <button class="chip" id="context-summary" aria-expanded="false" title="Project, agent and conversation">
+      <img src="luna-face.png" alt="" class="face pixel" />
       <span id="summary-text">Choose a project</span>
       <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
     </button>
+    <div class="bar-actions" data-tauri-drag-region>
+      <span class="status" id="status" data-tauri-drag-region></span>
+      <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-close" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+  </header>
+
+  <main class="messages" id="messages" aria-live="polite"></main>
+
+  <footer class="composer">
+    <div class="composer-box">
+      <textarea id="input" rows="1" placeholder="Message Pi…"></textarea>
+      <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
+        <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
+    </div>
+    <div class="composer-note" id="composer-note"></div>
+  </footer>
+
+  <section class="sheet context" id="context" aria-label="Chat with">
+    <div class="sheet-head">
+      <h2>Chat with</h2>
+      <button class="icon-btn" id="btn-picker-close" aria-label="Done"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
     <div class="picker" id="picker">
       <label>Project
         <select id="sel-project"></select>
@@ -43,8 +50,8 @@
       <div class="field">
         <span class="field-label">Agent</span>
         <div class="segmented" id="sel-agent" role="radiogroup">
-          <button data-agent="claude" role="radio">Claude Code</button>
           <button data-agent="pi" role="radio">Pi</button>
+          <button data-agent="claude" role="radio">Claude Code</button>
         </div>
       </div>
       <label>Conversation
@@ -57,18 +64,6 @@
       <p class="hint" id="picker-hint"></p>
     </div>
   </section>
-
-  <main class="messages" id="messages" aria-live="polite"></main>
-
-  <footer class="composer">
-    <div class="composer-box">
-      <textarea id="input" rows="1" placeholder="Message your agent…"></textarea>
-      <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
-        <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
-      </button>
-    </div>
-    <div class="composer-note" id="composer-note"></div>
-  </footer>
 
   <div class="sheet" id="settings" hidden>
     <div class="sheet-head">
@@ -139,6 +134,7 @@
     </div>
   </div>
 
+</div>
   <script src="chat.js"></script>
 </body>
 </html>

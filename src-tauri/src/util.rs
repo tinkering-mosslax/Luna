@@ -183,3 +183,23 @@ pub fn quiet_mode() -> bool {
         false
     }
 }
+
+/// Windows 11 (build 22000+) draws real acrylic glass behind the chat bubble.
+pub fn has_acrylic() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+            .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
+            .ok()
+            .and_then(|b| b.trim().parse::<u32>().ok())
+            .map(|b| b >= 22000)
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}

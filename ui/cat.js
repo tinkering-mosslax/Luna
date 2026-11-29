@@ -129,13 +129,13 @@
       return;
     }
     const r = Math.random();
-    if (r < 0.55) await walkSomewhere();
-    else if (r < 0.88) {
+    if (r < 0.78) await walkSomewhere();
+    else if (r < 0.93) {
       pose = "sit";
-      schedule(rand(4000, 11000));
+      schedule(rand(1500, 5000));
     } else {
       pose = "sleep";
-      schedule(rand(15000, 40000));
+      schedule(rand(12000, 30000));
     }
   }
 
@@ -144,19 +144,27 @@
     try { s = await invoke("screen_info"); } catch (_) { schedule(5000); return; }
     const minX = s.workX;
     const maxX = s.workX + s.workW - s.w;
-    const floorY = s.workY + s.workH - s.h;
-    const dist = rand(120, 480) * s.scale * (Math.random() < 0.5 ? -1 : 1);
-    let tx = clamp(s.x + dist, minX, maxX);
-    if (Math.abs(tx - s.x) < 30 * s.scale) tx = clamp(s.x - dist, minX, maxX);
-    if (Math.abs(tx - s.x) < 8) { pose = "sit"; schedule(4000); return; }
+    const maxY = s.workY + s.workH - s.h;
+    // anywhere on the screen: sometimes far, sometimes nearby
+    let tx, ty;
+    if (Math.random() < 0.5) {
+      tx = rand(minX, maxX);
+      ty = rand(s.workY, maxY);
+    } else {
+      const a = Math.random() * Math.PI * 2;
+      const d = rand(150, 480) * s.scale;
+      tx = clamp(s.x + Math.cos(a) * d, minX, maxX);
+      ty = clamp(s.y + Math.sin(a) * d * 0.7, s.workY, maxY);
+    }
+    if (Math.hypot(tx - s.x, ty - s.y) < 12) { pose = "sit"; schedule(2000); return; }
     left = tx < s.x;
     const speed = rand(42, 60);
     walking = true;
     walkStart = performance.now();
     pose = "walk";
-    try { await invoke("walk_to", { x: tx, y: floorY, speed }); } catch (_) { walking = false; schedule(5000); return; }
+    try { await invoke("walk_to", { x: tx, y: ty, speed }); } catch (_) { walking = false; schedule(5000); return; }
     clearTimeout(walkSafety);
-    walkSafety = setTimeout(() => { if (walking) { walking = false; next(); } }, (Math.abs(tx - s.x) / (speed * s.scale * 0.3)) * 1000 + 4000);
+    walkSafety = setTimeout(() => { if (walking) { walking = false; next(); } }, (Math.hypot(tx - s.x, ty - s.y) / (speed * s.scale * 0.3)) * 1000 + 4000);
   }
 
   listen("walk-done", () => {
@@ -164,7 +172,7 @@
     walking = false;
     clearTimeout(walkSafety);
     pose = "sit";
-    schedule(rand(1500, 5000));
+    schedule(rand(800, 3000));
   });
 
   // little life signs

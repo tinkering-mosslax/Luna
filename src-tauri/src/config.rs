@@ -56,6 +56,10 @@ pub struct Config {
     pub talk_agent: bool,
     /// Stretch / water / late-night nudges (at most one per 45 minutes).
     pub talk_wellbeing: bool,
+    /// Pi became the default agent; switch older settings over once.
+    /// (Missing in older settings files → false, so they get switched.)
+    #[serde(default)]
+    pub pi_default_applied: bool,
 }
 
 impl Default for Config {
@@ -70,7 +74,7 @@ impl Default for Config {
             extra_projects: vec![],
             claude_path: String::new(),
             pi_path: String::new(),
-            last: Selection { agent: "claude".into(), ..Default::default() },
+            last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,
             autostart_initialized: false,
@@ -79,6 +83,7 @@ impl Default for Config {
             talk_greetings: true,
             talk_agent: true,
             talk_wellbeing: true,
+            pi_default_applied: true,
         }
     }
 }
@@ -92,8 +97,21 @@ fn config_path() -> PathBuf {
 
 pub fn load() -> Config {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
+    let pi_default = |mut c: Config| {
+        if !c.pi_default_applied {
+            // Pi is the default agent now. Switch once; after that the last choice sticks.
+            c.pi_default_applied = true;
+            if c.last.agent != "pi" {
+                c.last.agent = "pi".into();
+                c.last.conversation.clear();
+                c.last.fork = false;
+            }
+            save(&c);
+        }
+        c
+    };
     if let Some(c) = read(config_path()) {
-        return c;
+        return pi_default(c);
     }
     // Coming from the earlier "Purrca" build: carry the settings over once.
     let old = config_path().parent().and_then(|d| d.parent()).map(|d| d.join("purrca").join("config.json"));
@@ -101,7 +119,7 @@ pub fn load() -> Config {
         c.cat_x = None; // the new cat is a different size; start in the corner
         c.cat_y = None;
         save(&c);
-        return c;
+        return pi_default(c);
     }
     Config::default()
 }

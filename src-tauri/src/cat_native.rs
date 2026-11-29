@@ -69,7 +69,11 @@ pub struct Surface {
 /// What Luna can see this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct World {
+    /// The monitor Luna is on (work area, i.e. without the taskbar).
     pub area: Area,
+    /// Every monitor's work area (first `n_screens` entries are valid).
+    pub screens: [Area; MAX_SCREENS],
+    pub n_screens: usize,
     /// Cat size in screen pixels.
     pub size: (f64, f64),
     /// Screen pixels per sprite pixel.
@@ -81,6 +85,25 @@ pub struct World {
     pub perch_now: Option<Surface>,
     /// Seconds since your last keyboard/mouse input.
     pub user_idle: f64,
+}
+
+pub const MAX_SCREENS: usize = 8;
+
+impl Area {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    fn distance_to(&self, x: f64, y: f64) -> f64 {
+        let dx = (self.x - x).max(0.0).max(x - (self.x + self.w));
+        let dy = (self.y - y).max(0.0).max(y - (self.y + self.h));
+        dx.hypot(dy)
+    }
+}
+
+impl World {
+    pub fn screens(&self) -> &[Area] {
+        &self.screens[..self.n_screens.min(MAX_SCREENS)]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,10 +119,9 @@ struct Jump {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Motion {
     Still,
-    Walk { tx: f64 },
+    Walk { tx: f64, ty: f64 },
     Crouch { until: Instant, jump: Jump },
     Jump(Jump),
-    Fall { vy: f64 },
     Held,
 }
 
@@ -152,6 +174,11 @@ pub struct Brain {
     walked: f64,
     next_decision: Instant,
     sit_streak: u32,
+    /// Second half of a trip to another monitor (walk to the shared edge first).
+    next_leg: Option<(f64, f64)>,
+    /// Things done since the last nap; after a burst of activity she naps.
+    busy_streak: u32,
+    nap_after: u32,
     rng: u64,
     next_blink: Instant,
     blink_until: Option<Instant>,
@@ -188,6 +215,9 @@ impl Brain {
             walked: 0.0,
             next_decision: now + Duration::from_millis(2500),
             sit_streak: 0,
+            next_leg: None,
+            busy_streak: 0,
+            nap_after: 9,
             rng: seed | 1,
             next_blink: now + Duration::from_secs(3),
             blink_until: None,
@@ -228,8 +258,52 @@ impl Brain {
         self.on
     }
 
-    fn floor_y(w: &World) -> f64 {
-        w.area.y + w.area.h - w.size.1
+    /// The monitor a position belongs to (by Luna's centre), or the nearest one.
+    fn screen_of(p: (f64, f64), w: &World) -> Area {
+        let (cx, cy) = (p.0 + w.size.0 / 2.0, p.1 + w.size.1 / 2.0);
+        let screens = w.screens();
+        if let Some(a) = screens.iter().find(|a| a.contains(cx, cy)) {
+            return *a;
+        }
+        screens
+            .iter()
+            .min_by(|a, b| a.distance_to(cx, cy).total_cmp(&b.distance_to(cx, cy)))
+            .copied()
+            .unwrap_or(w.area)
+    }
+
+    fn clamp_to(a: &Area, p: (f64, f64), w: &World) -> (f64, f64) {
+        (p.0.clamp(a.x, (a.x + a.w - w.size.0).max(a.x)), p.1.clamp(a.y, (a.y + a.h - w.size.1).max(a.y)))
+    }
+
+    /// Keep Luna fully on whichever monitor she's on.
+    fn clamp_to_screen(p: (f64, f64), w: &World) -> (f64, f64) {
+        Self::clamp_to(&Self::screen_of(p, w), p, w)
+    }
+
+    /// Where to cross from monitor `a` to monitor `b` without walking through a gap:
+    /// a point on their shared edge at a height (or x) that exists on both.
+    fn crossing(a: &Area, b: &Area, from: (f64, f64), w: &World) -> Option<(f64, f64)> {
+        let near = |u: f64, v: f64| (u - v).abs() < 3.0;
+        // side by side
+        if near(a.x + a.w, b.x) || near(b.x + b.w, a.x) {
+            let lo = a.y.max(b.y);
+            let hi = (a.y + a.h).min(b.y + b.h) - w.size.1;
+            if hi >= lo {
+                let edge = if near(a.x + a.w, b.x) { b.x } else { a.x };
+                return Some((edge - w.size.0 / 2.0, from.1.clamp(lo, hi)));
+            }
+        }
+        // stacked
+        if near(a.y + a.h, b.y) || near(b.y + b.h, a.y) {
+            let lo = a.x.max(b.x);
+            let hi = (a.x + a.w).min(b.x + b.w) - w.size.0;
+            if hi >= lo {
+                let edge = if near(a.y + a.h, b.y) { b.y } else { a.y };
+                return Some((from.0.clamp(lo, hi), edge - w.size.1 / 2.0));
+            }
+        }
+        None
     }
 
     fn surface_y(s: &Surface, w: &World) -> f64 {
@@ -245,9 +319,8 @@ impl Brain {
     }
 
     pub fn sitting_target(fg: &Surface, w: &World) -> bool {
-        let floor = Self::floor_y(w);
         let y = Self::surface_y(fg, w);
-        y >= w.area.y + 4.0 && y < floor - 30.0 * w.dpi && fg.right - fg.left >= w.size.0 * 1.6
+        y >= w.area.y + 4.0 && fg.right - fg.left >= w.size.0 * 1.6
     }
 
     /// Animating = something on screen changes every frame.
@@ -276,6 +349,7 @@ impl Brain {
     }
 
     pub fn start_drag(&mut self, now: Instant) -> Option<Moment> {
+        self.next_leg = None;
         self.motion = Motion::Held;
         self.on = None;
         self.rest = Rest::Sit;
@@ -285,7 +359,8 @@ impl Brain {
     }
 
     pub fn drop_at(&mut self, now: Instant, w: &World) {
-        // Let go right above a window's top edge → she sits on it. Otherwise she falls.
+        // Let go right above a window's top edge → she sits on it.
+        // Anywhere else she simply stays where you put her.
         if let Some(fg) = w.fg {
             let feet = self.pos.1 + w.size.1 - w.px;
             let cx = self.pos.0 + w.size.0 / 2.0;
@@ -296,13 +371,11 @@ impl Brain {
                 return;
             }
         }
-        if self.pos.1 < Self::floor_y(w) - 2.0 {
-            self.motion = Motion::Fall { vy: 0.0 };
-        } else {
-            self.pos.1 = Self::floor_y(w);
-            self.motion = Motion::Still;
-            self.next_decision = now + self.secs(2.0, 5.0);
-        }
+        self.pos = Self::clamp_to_screen(self.pos, w);
+        self.on = None;
+        self.motion = Motion::Still;
+        self.rest = Rest::Sit;
+        self.next_decision = now + self.secs(2.0, 5.0);
     }
 
     pub fn set_hover(&mut self, on: bool, now: Instant) {
@@ -354,51 +427,84 @@ impl Brain {
             self.next_decision = now + self.secs(8.0, 20.0);
             return;
         }
+        // A nap after a burst of activity.
+        self.busy_streak += 1;
+        if self.busy_streak >= self.nap_after {
+            self.busy_streak = 0;
+            self.nap_after = self.range(7.0, 13.0) as u32;
+            self.rest = Rest::Sleep;
+            self.next_decision = now + self.secs(18.0, 45.0);
+            return;
+        }
         let r = self.rand();
-        let x = self.pos.0;
+        let (x, y) = self.pos;
         // Hop onto the window you're using.
-        if i.perch && self.on.is_none() && r < 0.28 {
+        if i.perch && self.on.is_none() && r < 0.16 {
             if let Some(fg) = w.fg.filter(|f| Self::sitting_target(f, w)) {
                 let lo = fg.left + 4.0 * w.dpi;
                 let hi = (fg.right - w.size.0 - 4.0 * w.dpi).max(lo);
                 let near = x.clamp(lo, hi);
-                let tx = (near + self.range(-60.0, 60.0) * w.dpi).clamp(lo, hi);
+                let tx = (near + self.range(-80.0, 80.0) * w.dpi).clamp(lo, hi);
                 let ty = Self::surface_y(&fg, w);
                 self.start_jump(now, (tx, ty), Some(fg), w);
                 return;
             }
         }
-        // Hop back down.
-        if self.on.is_some() && r < 0.22 {
-            let tx = (x + self.range(-160.0, 160.0) * w.dpi).clamp(w.area.x, w.area.x + w.area.w - w.size.0);
-            self.start_jump(now, (tx, Self::floor_y(w)), None, w);
-            return;
-        }
-        if r < 0.62 || self.sit_streak > 3 {
+        if r < 0.82 {
             self.sit_streak = 0;
-            let (lo, hi) = self.bounds(w);
-            let sign = if self.rand() < 0.5 { -1.0 } else { 1.0 };
-            let dist = self.range(90.0, 420.0) * w.dpi * sign;
-            let mut tx = (x + dist).clamp(lo, hi);
-            if (tx - x).abs() < 30.0 * w.dpi {
-                tx = (x - dist).clamp(lo, hi);
-            }
-            if (tx - x).abs() >= 8.0 {
-                self.left = tx < x;
-                self.vmax = self.range(42.0, 60.0) * i.speed.clamp(0.3, 3.0) * w.dpi;
+            let target = if self.on.is_some() && self.rand() < 0.45 {
+                // stroll along the window she's sitting on
+                let (lo, hi) = self.bounds(w);
+                (x + self.range(-260.0, 260.0) * w.dpi, y).0.clamp(lo, hi)
+            } else {
+                f64::NAN
+            };
+            let (tx, ty) = if target.is_nan() {
+                self.on = None;
+                let here = Self::screen_of((x, y), w);
+                let others: Vec<Area> = w.screens().iter().copied().filter(|a| *a != here).collect();
+                if !others.is_empty() && self.rand() < 0.3 {
+                    // a trip to another monitor
+                    let b = others[((self.rand() * others.len() as f64) as usize).min(others.len() - 1)];
+                    let goal = Self::clamp_to(&b, (b.x + self.rand() * (b.w - w.size.0), b.y + self.rand() * (b.h - w.size.1)), w);
+                    match Self::crossing(&here, &b, (x, y), w) {
+                        Some(edge) => {
+                            self.next_leg = Some(goal);
+                            edge
+                        }
+                        None => goal,
+                    }
+                } else if self.rand() < 0.5 {
+                    // somewhere anywhere on this screen
+                    let p = (here.x + self.rand() * (here.w - w.size.0), here.y + self.rand() * (here.h - w.size.1));
+                    Self::clamp_to(&here, p, w)
+                } else {
+                    // somewhere nearby
+                    let a = self.rand() * std::f64::consts::TAU;
+                    let d = self.range(150.0, 480.0) * w.dpi;
+                    Self::clamp_to(&here, (x + a.cos() * d, y + a.sin() * d * 0.7), w)
+                }
+            } else {
+                (target, y)
+            };
+            if (tx - x).hypot(ty - y) >= 12.0 * w.dpi {
+                if (tx - x).abs() > 2.0 {
+                    self.left = tx < x;
+                }
+                self.vmax = self.range(55.0, 85.0) * i.speed.clamp(0.3, 3.0) * w.dpi;
                 self.v = 0.0;
                 self.rest = Rest::Sit;
-                self.motion = Motion::Walk { tx };
+                self.motion = Motion::Walk { tx, ty };
                 return;
             }
         }
         self.sit_streak += 1;
-        if r < 0.9 {
+        if r < 0.94 {
             self.rest = Rest::Sit;
-            self.next_decision = now + self.secs(4.0, 11.0);
+            self.next_decision = now + self.secs(1.5, 5.0);
         } else {
             self.rest = Rest::Sleep;
-            self.next_decision = now + self.secs(15.0, 40.0);
+            self.next_decision = now + self.secs(12.0, 30.0);
         }
     }
 
@@ -431,8 +537,8 @@ impl Brain {
                         let (dx, dy) = (s.left - on.left, s.top - on.top);
                         self.pos.0 += dx;
                         self.pos.1 = Self::surface_y(&s, w);
-                        if let Motion::Walk { tx } = self.motion {
-                            self.motion = Motion::Walk { tx: tx + dx };
+                        if let Motion::Walk { tx, ty } = self.motion {
+                            self.motion = Motion::Walk { tx: tx + dx, ty: ty + dy };
                         }
                         if dx.hypot(dy) > 30.0 * w.dpi {
                             said.push(Moment::Startled);
@@ -440,8 +546,7 @@ impl Brain {
                         self.on = Some(s);
                         self.last_ride = Some(now);
                         if s.right - s.left < w.size.0 * 0.8 {
-                            self.on = None;
-                            self.motion = Motion::Fall { vy: 0.0 };
+                            self.on = None; // too narrow now: she just stays where she is
                         } else {
                             let (lo, hi) = self.bounds(w);
                             self.pos.0 = self.pos.0.clamp(lo, hi);
@@ -449,9 +554,12 @@ impl Brain {
                     }
                 }
                 None => {
-                    // The window closed, minimised or maximised: down she goes.
+                    // The window closed, minimised or maximised: she stays put, a bit surprised.
                     self.on = None;
-                    self.motion = Motion::Fall { vy: 0.0 };
+                    if let Motion::Walk { .. } = self.motion {
+                        self.motion = Motion::Still;
+                        self.v = 0.0;
+                    }
                     said.push(Moment::Startled);
                 }
             }
@@ -504,6 +612,7 @@ impl Brain {
             if let Motion::Walk { .. } = self.motion {
                 self.motion = Motion::Still;
                 self.v = 0.0;
+                self.next_leg = None;
             }
             if self.rest == Rest::Sleep && !self.asleep_for_away {
                 self.rest = Rest::Sit;
@@ -511,26 +620,36 @@ impl Brain {
         }
 
         match self.motion {
-            Motion::Walk { tx } => {
-                let x = self.pos.0;
-                let dist = tx - x;
-                let dir = dist.signum();
-                // ease in, and brake smoothly before the target
-                let decel = 160.0 * w.dpi;
-                let target_v = self.vmax.min((2.0 * decel * dist.abs()).sqrt());
-                self.v += (target_v - self.v) * (dt * 7.0).min(1.0);
-                let step = (self.v * dt).min(dist.abs());
-                self.pos.0 += dir * step;
-                self.walked += step;
-                self.pos.1 = match self.on {
+            Motion::Walk { tx, ty } => {
+                let ty = match self.on {
                     Some(s) => Self::surface_y(&s, w),
-                    None => Self::floor_y(w),
+                    None => ty,
                 };
-                if (tx - self.pos.0).abs() < 0.6 {
-                    self.pos.0 = tx;
-                    self.motion = Motion::Still;
-                    self.v = 0.0;
-                    self.next_decision = now + self.secs(1.5, 5.0);
+                let (dx, dy) = (tx - self.pos.0, ty - self.pos.1);
+                let dist = dx.hypot(dy);
+                // ease in, and brake smoothly before the target
+                let decel = 170.0 * w.dpi;
+                let target_v = self.vmax.min((2.0 * decel * dist).sqrt());
+                self.v += (target_v - self.v) * (dt * 7.0).min(1.0);
+                let step = (self.v * dt).min(dist);
+                if dist > 0.0 {
+                    self.pos.0 += dx / dist * step;
+                    self.pos.1 += dy / dist * step;
+                }
+                self.walked += step;
+                if dist - step < 0.6 {
+                    self.pos = (tx, ty);
+                    if let Some((nx, ny)) = self.next_leg.take() {
+                        // keep going onto the next monitor without stopping
+                        if (nx - tx).abs() > 2.0 {
+                            self.left = nx < tx;
+                        }
+                        self.motion = Motion::Walk { tx: nx, ty: ny };
+                    } else {
+                        self.motion = Motion::Still;
+                        self.v = 0.0;
+                        self.next_decision = now + self.secs(0.8, 3.0);
+                    }
                 }
             }
             Motion::Crouch { until, jump } => {
@@ -548,18 +667,6 @@ impl Brain {
                     self.on = j.onto;
                     self.land(now);
                     said.push(Moment::Landed);
-                }
-            }
-            Motion::Fall { vy } => {
-                let g = 2600.0 * w.dpi;
-                let vy = vy + g * dt;
-                self.pos.1 += vy * dt;
-                let floor = Self::floor_y(w);
-                if self.pos.1 >= floor {
-                    self.pos.1 = floor;
-                    self.land(now);
-                } else {
-                    self.motion = Motion::Fall { vy };
                 }
             }
             Motion::Held | Motion::Still => {}
@@ -588,7 +695,7 @@ impl Brain {
     pub fn view(&self, now: Instant, i: &Inputs, w: &World) -> View {
         let px = w.px.max(1.0);
         let (anim_id, index, mut dy) = match self.motion {
-            Motion::Held | Motion::Fall { .. } => (AnimId::Held, 0, 0.0),
+            Motion::Held => (AnimId::Held, 0, 0.0),
             Motion::Crouch { .. } => (AnimId::Sit, 0, px),
             Motion::Jump(_) => (AnimId::Walk, 0, 0.0),
             Motion::Walk { .. } => (AnimId::Walk, ((self.walked / (3.0 * px)) as usize) % anim(AnimId::Walk).frames.len().max(1), 0.0),
@@ -775,7 +882,7 @@ mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, GetDC,
+        CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, EnumDisplayMonitors, GetDC,
         GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
         AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
         DT_NOPREFIX, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, HMONITOR, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -902,6 +1009,8 @@ mod win {
         dpi: f64,
         k: i32,
         area: Area,
+        screens: [Area; MAX_SCREENS],
+        n_screens: usize,
         frames: Frames,
         surface: Option<Surface32>,
         bubble: Option<Bubble>,
@@ -991,6 +1100,24 @@ mod win {
         }
     }
 
+    /// Work areas of all monitors.
+    fn all_screens() -> ([Area; MAX_SCREENS], usize) {
+        unsafe extern "system" fn each(mon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows_sys::core::BOOL {
+            let list = &mut *(data as *mut Vec<Area>);
+            if list.len() < MAX_SCREENS {
+                list.push(monitor_area(mon));
+            }
+            1
+        }
+        let mut list: Vec<Area> = Vec::new();
+        unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut list as *mut Vec<Area> as LPARAM) };
+        let mut out = [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS];
+        for (i, a) in list.iter().enumerate() {
+            out[i] = *a;
+        }
+        (out, list.len())
+    }
+
     fn monitor_at(x: f64, y: f64) -> HMONITOR {
         unsafe { MonitorFromPoint(POINT { x: x as i32 + 10, y: y as i32 + 10 }, MONITOR_DEFAULTTONEAREST) }
     }
@@ -1011,7 +1138,17 @@ mod win {
         }
 
         fn world(&self) -> World {
-            World { area: self.area, size: self.cat_size(), px: self.k as f64, dpi: self.dpi, fg: self.fg, perch_now: self.perch_now, user_idle: self.user_idle }
+            World {
+                area: self.area,
+                screens: self.screens,
+                n_screens: self.n_screens,
+                size: self.cat_size(),
+                px: self.k as f64,
+                dpi: self.dpi,
+                fg: self.fg,
+                perch_now: self.perch_now,
+                user_idle: self.user_idle,
+            }
         }
 
         fn poll_environment(&mut self, now: Instant, force: bool) {
@@ -1026,6 +1163,12 @@ mod win {
             self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
             if now - self.last_quiet > Duration::from_secs(2) {
                 self.last_quiet = now;
+                // monitors can be plugged in or out at any time
+                let (screens, n) = all_screens();
+                if n > 0 {
+                    self.screens = screens;
+                    self.n_screens = n;
+                }
                 let quiet = quiet_mode();
                 if quiet != self.hidden {
                     self.hidden = quiet;
@@ -1518,6 +1661,8 @@ mod win {
                     dpi: 1.0,
                     k: 4,
                     area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 },
+                    screens: [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS],
+                    n_screens: 0,
                     frames,
                     surface: None,
                     bubble: None,
@@ -1534,6 +1679,9 @@ mod win {
                     hidden: false,
                 };
                 state.refresh_metrics();
+                let (screens, n) = all_screens();
+                state.screens = screens;
+                state.n_screens = n;
                 let on_screen = start_pos
                     .map(|(x, y)| !MonitorFromPoint(POINT { x: x + 20, y: y + 20 }, MONITOR_DEFAULTTONULL).is_null())
                     .unwrap_or(false);
@@ -1599,7 +1747,38 @@ mod tests {
     }
 
     fn world(fg: Option<Surface>, perch_now: Option<Surface>) -> World {
-        World { area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 }, size: (76.0, 60.0), px: 4.0, dpi: 1.0, fg, perch_now, user_idle: 0.0 }
+        let main = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+        let mut screens = [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS];
+        screens[0] = main;
+        World { area: main, screens, n_screens: 1, size: (76.0, 60.0), px: 4.0, dpi: 1.0, fg, perch_now, user_idle: 0.0 }
+    }
+
+    #[test]
+    fn walks_across_monitors_through_their_shared_edge() {
+        // a 1920x1040 main screen and a smaller 1280x984 screen to its right, top-aligned
+        let main = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+        let second = Area { x: 1920.0, y: 0.0, w: 1280.0, h: 984.0 };
+        let mut w = world(None, None);
+        w.screens[1] = second;
+        w.n_screens = 2;
+        let t0 = Instant::now();
+        let mut b = Brain::new((400.0, 900.0), t0, 77);
+        let i = Inputs { perch: false, ..inputs() };
+        let mut visited_second = false;
+        let mut now = t0;
+        for _ in 0..120_000 {
+            now += Duration::from_millis(16);
+            w.area = Brain::screen_of(b.pos, &w);
+            b.tick(now, &i, &w);
+            let (cx, cy) = (b.pos.0 + 38.0, b.pos.1 + 30.0);
+            // her centre is always on some monitor: she never walks through the gap
+            // below the smaller screen
+            assert!(main.contains(cx, cy) || second.contains(cx, cy), "in the gap at {:?}", b.pos);
+            if second.contains(cx, cy) {
+                visited_second = true;
+            }
+        }
+        assert!(visited_second, "never went to the second monitor");
     }
 
     #[test]
@@ -1619,39 +1798,49 @@ mod tests {
     }
 
     #[test]
-    fn walks_on_the_floor_smoothly_and_stays_on_screen() {
+    fn roams_the_whole_screen_smoothly() {
         let t0 = Instant::now();
         let mut b = Brain::new((1700.0, 980.0), t0, 42);
         let i = Inputs { perch: false, ..inputs() };
         let w = world(None, None);
-        let mut walked = false;
-        let mut last_x = b.pos.0;
-        for k in 0..30_000u64 {
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        let mut last = b.pos;
+        let mut walking_frames = 0;
+        let mut napped = false;
+        for k in 0..60_000u64 {
             let now = t0 + Duration::from_millis(k * 16);
             b.tick(now, &i, &w);
             if matches!(b.motion, Motion::Walk { .. }) {
-                walked = true;
-                // never teleports: at most a few pixels per frame
-                assert!((b.pos.0 - last_x).abs() < 3.0, "jumped {} px", (b.pos.0 - last_x).abs());
+                walking_frames += 1;
+                // smooth: never more than a couple of pixels per frame
+                let step = (b.pos.0 - last.0).hypot(b.pos.1 - last.1);
+                assert!(step < 3.0, "jumped {step} px");
             }
-            last_x = b.pos.0;
-            assert!(b.pos.0 >= 0.0 && b.pos.0 <= 1920.0 - 76.0);
-            if matches!(b.motion, Motion::Walk { .. } | Motion::Still) {
-                assert!((b.pos.1 - 980.0).abs() < 0.5, "should stay on the floor: {:?}", b.pos);
+            if b.rest == Rest::Sleep {
+                napped = true;
             }
+            last = b.pos;
+            assert!(b.pos.0 >= 0.0 && b.pos.0 <= 1920.0 - 76.0, "{:?}", b.pos);
+            assert!(b.pos.1 >= 0.0 && b.pos.1 <= 1040.0 - 60.0, "{:?}", b.pos);
+            min_y = min_y.min(b.pos.1);
+            max_y = max_y.max(b.pos.1);
         }
-        assert!(walked);
+        // she goes up and down the screen, not just along the bottom
+        assert!(max_y - min_y > 400.0, "only moved between y={min_y} and y={max_y}");
+        // and she's busy: walking a good part of the time (16 minutes simulated)
+        assert!(walking_frames > 60_000 / 4, "walked only {walking_frames} frames");
+        assert!(napped, "never took a nap");
     }
 
     #[test]
-    fn jumps_onto_a_window_rides_it_and_falls_when_it_closes() {
+    fn jumps_onto_a_window_rides_it_and_stays_put_when_it_closes() {
         let t0 = Instant::now();
         let mut b = Brain::new((800.0, 980.0), t0, 1);
         let i = inputs();
         let fg = Surface { id: 7, left: 500.0, top: 400.0, right: 1300.0 };
         let mut now = t0;
         let mut landed = false;
-        for _ in 0..100_000 {
+        for _ in 0..200_000 {
             now += Duration::from_millis(16);
             let perch = b.perched().map(|_| fg);
             b.tick(now, &i, &world(Some(fg), perch));
@@ -1671,14 +1860,13 @@ mod tests {
         assert!((b.pos.0 - (x_before + 100.0)).abs() < 0.5);
         assert!((b.pos.1 - (450.0 - 60.0 + 4.0)).abs() < 0.5);
 
-        // window closes → she falls to the floor
-        let mut said = vec![];
-        for _ in 0..200 {
-            now += Duration::from_millis(16);
-            said.extend(b.tick(now, &i, &world(None, None)));
-        }
+        // window closes → she stays right there, a little startled
+        let here = b.pos;
+        now += Duration::from_millis(16);
+        let said = b.tick(now, &i, &world(None, None));
         assert!(said.contains(&Moment::Startled));
-        assert!((b.pos.1 - 980.0).abs() < 0.5, "landed on the floor: {:?}", b.pos);
+        assert_eq!(b.pos, here);
+        assert!(b.perched().is_none());
     }
 
     #[test]
@@ -1722,19 +1910,20 @@ mod tests {
     }
 
     #[test]
-    fn dropped_in_mid_air_she_falls_and_lands() {
+    fn stays_wherever_you_drop_her() {
         let t0 = Instant::now();
         let mut b = Brain::new((500.0, 300.0), t0, 5);
         let i = inputs();
         let w = world(None, None);
         b.start_drag(t0);
+        b.pos = (700.0, 120.0);
         b.drop_at(t0, &w);
         let mut now = t0;
-        for _ in 0..120 {
+        for _ in 0..60 {
             now += Duration::from_millis(16);
             b.tick(now, &i, &w);
         }
-        assert!((b.pos.1 - 980.0).abs() < 0.5);
+        assert_eq!(b.pos, (700.0, 120.0));
     }
 
     #[test]

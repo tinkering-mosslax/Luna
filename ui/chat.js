@@ -25,7 +25,7 @@
     settings: $("settings"),
   };
 
-  let sel = { project: "", worktree: "", agent: "claude", conversation: "", fork: false };
+  let sel = { project: "", worktree: "", agent: "pi", conversation: "", fork: false };
   let projects = [];
   let worktrees = [];
   let conversations = [];
@@ -121,6 +121,7 @@
   }
 
   function updateNote() {
+    els.input.placeholder = sel.agent === "pi" ? "Message Pi…" : "Message Claude…";
     if (sel.agent === "pi") {
       els.note.textContent = "Pi · runs commands without asking";
     } else {
@@ -263,19 +264,19 @@
   }
 
   function renderStatus() {
-    let text = "Napping · wakes when you send a message";
+    let text = "Napping";
     let cls = "";
-    if (waiting) { text = "Needs your OK"; cls = "working"; }
-    else if (busy) { text = "Working…"; cls = "working"; }
-    else if (running) text = "Awake";
+    if (waiting) { text = "Needs you"; cls = "working"; }
+    else if (busy) { text = "Working"; cls = "working"; }
+    else if (running) text = "Ready";
     els.status.textContent = text;
     els.status.className = "status " + cls;
     els.send.classList.toggle("stop", busy);
     els.send.title = busy ? "Stop" : "Send (Enter)";
     els.send.setAttribute("aria-label", busy ? "Stop" : "Send");
     els.send.innerHTML = busy
-      ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>'
-      : '<svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>';
+      ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
     renderTyping();
   }
 
@@ -295,9 +296,10 @@
       els.summaryText.innerHTML = "Choose a project";
       return;
     }
-    const agentName = sel.agent === "pi" ? "Pi" : "Claude Code";
+    const agentName = sel.agent === "pi" ? "Pi" : "Claude";
     const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
-    els.summaryText.innerHTML = `<b>${esc(p.name)}</b> › ${esc(w ? w.name : "")} › ${esc(agentName)} › ${esc(conv)}${sel.fork ? " (copy)" : ""}`;
+    els.summaryText.innerHTML = `<b>${esc(p.name)}</b> · ${esc(w ? w.name : "")} · ${esc(agentName)}`;
+    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${agentName} › ${conv}${sel.fork ? " (copy)" : ""}`;
   }
 
   function renderProjects() {
@@ -526,12 +528,20 @@
   window.addEventListener("focus", () => invoke("mark_read").catch(() => {}));
 
   // ---------- window buttons ----------
-  $("btn-min").addEventListener("click", () => win.minimize());
-  // Close with a short fade so it feels soft rather than abrupt.
-  $("btn-close").addEventListener("click", () => {
-    document.body.classList.add("closing");
+  const bubbleEl = document.getElementById("bubble");
+  let closing = false;
+  function closeBubble() {
+    if (closing) return;
+    closing = true;
+    bubbleEl.classList.add("closing");
     setTimeout(() => win.close(), 150);
+  }
+  listen("bubble-close", closeBubble);
+  $("btn-picker-close").addEventListener("click", () => {
+    els.context.classList.remove("open");
+    els.summary.setAttribute("aria-expanded", "false");
   });
+  $("btn-close").addEventListener("click", closeBubble);
 
   // ---------- settings ----------
   let extraFolders = [];
@@ -577,8 +587,14 @@
   }
   $("btn-settings").addEventListener("click", openSettings);
   $("btn-settings-close").addEventListener("click", () => (els.settings.hidden = true));
+  // Esc peels back one layer at a time: settings → picker → the bubble itself.
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !els.settings.hidden) els.settings.hidden = true;
+    if (e.key !== "Escape") return;
+    if (!els.settings.hidden) els.settings.hidden = true;
+    else if (els.context.classList.contains("open")) {
+      els.context.classList.remove("open");
+      els.summary.setAttribute("aria-expanded", "false");
+    } else closeBubble();
   });
   $("btn-add-folder").addEventListener("click", () => {
     const v = $("extra-input").value.trim().replace(/^"|"$/g, "");
@@ -632,6 +648,7 @@
   // ---------- start ----------
   (async () => {
     try { settings = await invoke("get_settings"); } catch (_) {}
+    if (!settings.glass) document.documentElement.classList.add("no-glass");
     try { agents = await invoke("get_agents"); } catch (_) {}
     await loadProjects();
     const snap = await invoke("get_snapshot");

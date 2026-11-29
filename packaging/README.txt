@@ -16,14 +16,15 @@ INSTALL
   Luna starts: click "More info" > "Run anyway". (The app isn't code-signed.)
 
 USE
-  - Click Luna           -> open / close the chat
-  - Drag Luna            -> carry her somewhere (let go over a window's
-                            top edge and she'll sit on it)
+  - Click Luna           -> open / close her chat bubble (Esc also closes)
+  - Drag Luna            -> put her anywhere, on any monitor (let go over a
+                            window's top edge and she'll sit on it)
   - Rest the mouse on her -> she purrs
-  - Chat window top bar  -> pick Project > Worktree > Agent > Conversation
+  - Chip at the top of the bubble -> pick Project > Worktree > Agent >
+                                    Conversation (Pi is the default)
   - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.
-  - Closing the chat (x) keeps Luna running. Quit from the tray.
+  - Closing the bubble keeps Luna running. Quit from the tray.
 
   Bubbles above Luna:  ...  working,   !  reply ready,   ?  needs your OK
   She also greets you, tells you when your agent is done, and gently
