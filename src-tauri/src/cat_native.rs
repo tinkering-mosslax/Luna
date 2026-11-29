@@ -1577,10 +1577,10 @@ pub const BED_FRONT: [&str; 4] = [".#####################.", "##################
 pub const BED_FRONT_LIGHT: [&str; 1] = ["..###################.."];
 /// The basket's darker base, for a little depth.
 pub const BED_FRONT_SHADE: [&str; 4] = ["", "", "", "..###################.."];
-const BED_RIM: [u8; 4] = [92, 76, 118, 255];
-const BED_RIM_LIGHT: [u8; 4] = [128, 108, 156, 255];
-const BED_INSIDE: [u8; 4] = [168, 148, 190, 255];
-const BED_SHADE: [u8; 4] = [70, 58, 92, 255];
+const BED_RIM: [u8; 4] = [38, 56, 98, 255];
+const BED_RIM_LIGHT: [u8; 4] = [62, 88, 140, 255];
+const BED_INSIDE: [u8; 4] = [112, 140, 192, 255];
+const BED_SHADE: [u8; 4] = [26, 38, 70, 255];
 
 pub const Z_GLYPH: [&str; 3] = ["###", ".#.", "###"];
 pub const Z_GLYPH_FULL: [&str; 4] = ["####", "..#.", ".#..", "####"];
