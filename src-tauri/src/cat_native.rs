@@ -1133,6 +1133,34 @@ impl BubbleShape {
     }
 }
 
+/// Where a speech bubble goes and its shape, for content of `content` size with `pad`
+/// around it, above Luna's head (`head_x`, standing at `base_y`, `cat_h` tall) or under her
+/// paws near the top of the screen. Used by the app and by the tests, so both see the same.
+#[allow(clippy::too_many_arguments)]
+pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: f64, cat_h: f64, a: Area, dpi: f64, scale: f64, opacity: f64) -> BubbleShape {
+    let (bw, bh) = (content.0 + 2.0 * pad.0, content.1 + 2.0 * pad.1);
+    let tail_h = 6.0 * dpi;
+    let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x));
+    let above_tip = base_y - 2.0 * dpi;
+    let fits_above = above_tip - tail_h - bh >= a.y + 2.0 * dpi;
+    let (tip_y, by) = if fits_above { (above_tip, above_tip - tail_h - bh) } else { (base_y + cat_h + 2.0 * dpi, base_y + cat_h + 2.0 * dpi + tail_h) };
+    let one_line = content.1 < 22.0 * dpi;
+    BubbleShape {
+        lift: 0.0,
+        ring: 0.0,
+        x: bx,
+        y: by,
+        w: bw,
+        h: bh,
+        r: if one_line { bh / 2.0 } else { 13.0 * dpi },
+        tip: (head_x.clamp(bx + 14.0 * dpi, bx + bw - 14.0 * dpi), tip_y),
+        tail_w: 12.0 * dpi,
+        scale,
+        opacity,
+        dpi,
+    }
+}
+
 /// Draw a text coverage mask (from GDI) at (x, y) in bubble space, scaled with the bubble.
 pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool) {
     let sc = shape.scale.max(0.05);
@@ -2215,6 +2243,21 @@ mod win {
         /// Render text with GDI once, as a coverage mask (a few recent ones are cached).
         /// Short text is centred on one line; longer text wraps, left-aligned.
         fn glyphs(&mut self, text: &str, size: f64, weight: i32) -> Option<(Vec<u8>, i32, i32)> {
+            // Luna draws her own words (same result on every PC, and tested); Windows only
+            // steps in for characters her typeface doesn't have
+            if crate::text::covers(text) {
+                let key_px = (size * self.ui() * 100.0).round() as i32 * 1000 + 1;
+                let ckey = format!("luna|{text}");
+                if let Some((_, _, m, w, h)) = self.glyph_cache.iter().find(|(t, k, ..)| *t == ckey && *k == key_px) {
+                    return Some((m.clone(), *w, *h));
+                }
+                let m = crate::text::render(text, size * self.ui(), 230.0 * self.ui())?;
+                if self.glyph_cache.len() >= 10 {
+                    self.glyph_cache.remove(0);
+                }
+                self.glyph_cache.push((ckey, key_px, m.cov.clone(), m.w, m.h));
+                return Some((m.cov, m.w, m.h));
+            }
             let luna = if weight >= 600 { "Luna Nunito Bold" } else { "Luna Nunito SemiBold" };
             self.glyphs_in(text, size, weight, &[luna, "Segoe UI Variable Text", "Segoe UI"])
         }
@@ -2511,38 +2554,11 @@ mod win {
                 None => (0.0, 0.0, 0.0, 0.0),
             };
             let shape = over.as_ref().map(|o| {
-                let (bw, bh) = (cw_ + 2.0 * pad_x, ch_ + 2.0 * pad_y);
-                let tail_h = 6.0 * dpi;
-                let a = self.area;
-                let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x));
-                // above her head, or under her paws when she's at the top of the screen
-                let above_tip = base_y as f64 - 2.0 * dpi;
-                let fits_above = above_tip - tail_h - bh >= a.y + 2.0 * dpi;
-                let (tip_y, by) = if fits_above {
-                    (above_tip, above_tip - tail_h - bh)
-                } else {
-                    let t = (base_y + ch) as f64 + 2.0 * dpi;
-                    (t, t + tail_h)
-                };
-                let one_line = ch_ < 22.0 * dpi;
                 let (scale, opacity) = match o {
                     Over::Speech { scale, opacity, .. } | Over::Label { scale, opacity, .. } => (*scale, *opacity),
                     _ => (1.0, 1.0),
                 };
-                BubbleShape {
-                    lift: 0.0,
-                    ring: 0.0,
-                    x: bx,
-                    y: by,
-                    w: bw,
-                    h: bh,
-                    r: if one_line { bh / 2.0 } else { 13.0 * dpi },
-                    tip: (head_x.clamp(bx + 14.0 * dpi, bx + bw - 14.0 * dpi), tip_y),
-                    tail_w: 12.0 * dpi,
-                    scale,
-                    opacity,
-                    dpi,
-                }
+                speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, scale, opacity)
             });
 
             // the menu: three round bubbles in a row under her (or over her near the bottom)
@@ -3717,6 +3733,89 @@ mod bubble_preview {
             e.set_color(png::ColorType::Rgba);
             e.set_depth(png::BitDepth::Eight);
             e.write_header().unwrap().write_image_data(&rgba).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod speech_render_tests {
+    use super::*;
+
+    /// Lay out a line exactly as the app does (Luna's padding, her layout, her renderer)
+    /// and measure where the ink lands inside the bubble.
+    fn measure(text: &str, ui: f64) -> (f64, f64, f64, f64, BubbleShape) {
+        let m = crate::text::render(text, 13.0 * ui, 230.0 * ui).unwrap();
+        let (pad_x, pad_y) = (12.0 * ui, 7.0 * ui);
+        let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+        let sh = speech_bubble((m.w as f64, m.h as f64), (pad_x, pad_y), 600.0, 500.0, 60.0, area, ui, 1.0, 1.0);
+        let (tx, ty) = (sh.x + pad_x, sh.y + pad_y);
+        let ink: Vec<(i32, i32)> = (0..m.h).flat_map(|y| (0..m.w).map(move |x| (x, y))).filter(|&(x, y)| m.cov[(y * m.w + x) as usize] > 60).collect();
+        let (x0, x1) = (ink.iter().map(|p| p.0).min().unwrap() as f64, ink.iter().map(|p| p.0).max().unwrap() as f64 + 1.0);
+        let (y0, y1) = (ink.iter().map(|p| p.1).min().unwrap() as f64, ink.iter().map(|p| p.1).max().unwrap() as f64 + 1.0);
+        let left = tx + x0 - sh.x;
+        let right = sh.x + sh.w - (tx + x1);
+        let top = ty + y0 - sh.y;
+        let bottom = sh.y + sh.h - (ty + y1);
+        (left, right, top, bottom, sh)
+    }
+
+    #[test]
+    fn her_words_sit_centred_in_every_bubble_at_every_scale() {
+        for ui in [1.0, 4.0 / 3.0, 5.0 / 3.0, 2.0] {
+            let mut heights = vec![];
+            for text in ["Good evening.", "Mrrp?", "I'm right here.", "Pi is working on it…", "Need anything?"] {
+                let (l, r, t, b, sh) = measure(text, ui);
+                assert!((l - r).abs() <= 2.0, "{text} @{ui}: left {l} vs right {r}");
+                // with a descender (g, p, y) the ink box is cap-top..descender: equal gaps
+                if text.chars().any(|c| "gpqy,".contains(c)) {
+                    assert!((t - b).abs() <= 1.5, "{text} @{ui}: top {t} vs bottom {b}");
+                }
+                assert!(t >= 4.0 * ui && b >= 2.0 * ui, "{text} @{ui}: text must not touch the edge ({t}, {b})");
+                heights.push(sh.h);
+            }
+            assert!(heights.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "one-line bubbles all the same height @{ui}: {heights:?}");
+        }
+    }
+
+    /// Writes real-size bubbles (light/dark, 100%/125%/150%) for eyeballing:
+    /// `LUNA_PREVIEW_DIR=... cargo test real_speech -- --ignored`
+    #[test]
+    #[ignore]
+    fn real_speech_preview() {
+        let dir = std::env::var("LUNA_PREVIEW_DIR").expect("LUNA_PREVIEW_DIR");
+        let texts = ["Good evening.", "Mrrp?", "I'm right here.", "Pi: The build passes now, and I fixed the two failing tests."];
+        for dark in [false, true] {
+            for (si, ui) in [1.0, 4.0 / 3.0, 5.0 / 3.0].iter().enumerate() {
+                let (w, h) = (1300, (110.0 * ui) as i32);
+                let mut px = vec![0u32; (w * h) as usize];
+                for p in px.iter_mut() {
+                    *p = if dark { 0xff1b1b1f } else { 0xffb8c4d4 };
+                }
+                let theme = BubbleTheme::new(dark);
+                let mut cv = Canvas { px: &mut px, w, h };
+                let mut x = 20.0;
+                for t in texts {
+                    let m = crate::text::render(t, 13.0 * ui, 230.0 * ui).unwrap();
+                    let (pad_x, pad_y) = (12.0 * ui, 7.0 * ui);
+                    let (bw, bh) = (m.w as f64 + 2.0 * pad_x, m.h as f64 + 2.0 * pad_y);
+                    let area = Area { x: 0.0, y: 0.0, w: w as f64, h: h as f64 + 400.0 };
+                    let base = h as f64 - 6.0 * ui;
+                    let sh = speech_bubble((m.w as f64, m.h as f64), (pad_x, pad_y), x + bw / 2.0, base, 60.0, area, *ui, 1.0, 1.0);
+                    sh.paint(&mut cv, &theme);
+                    paint_text(&mut cv, &sh, &m.cov, m.w, m.h, sh.x + pad_x, sh.y + pad_y, theme.ink, !dark);
+                    x += bw + 24.0 * ui;
+                    let _ = bh;
+                }
+                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                for p in cv.px.iter() {
+                    rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+                }
+                let f = std::fs::File::create(format!("{dir}/speech-{}-{}.png", if dark { "dark" } else { "light" }, [100, 133, 167][si])).unwrap();
+                let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+                e.set_color(png::ColorType::Rgba);
+                e.set_depth(png::BitDepth::Eight);
+                e.write_header().unwrap().write_image_data(&rgba).unwrap();
+            }
         }
     }
 }

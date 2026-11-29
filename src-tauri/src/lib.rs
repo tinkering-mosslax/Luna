@@ -6,6 +6,8 @@ mod config;
 mod projects;
 mod sessions;
 mod talk;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod text;
 #[cfg(any(windows, test))]
 mod sprites;
 mod util;

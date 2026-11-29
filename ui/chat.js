@@ -845,11 +845,11 @@
     openSettings();
   });
   function closeSettings() {
+    // opened from Luna's bubbles: Settings has nothing to do with the chat, so the whole
+    // Settings bubble tucks straight back into her (the chat never shows)
+    if (settingsFromMenu) return goBackToLuna();
     els.settings.hidden = true;
     retarget();
-    // opened from Luna's menu: the panel closes all the way first, the bubble folds down,
-    // and only then does it tuck into her
-    if (settingsFromMenu) setTimeout(goBackToLuna, reduced.matches ? 0 : 260);
   }
   $("btn-settings-close").addEventListener("click", closeSettings);
   // Esc peels back one layer at a time: settings → picker → the bubble itself.
@@ -1072,8 +1072,12 @@
     if (p.anchor) setAnchor(p.anchor);
     if (p.mode === "settings") {
       settingsFromMenu = true;
+      bubbleEl.classList.add("solo-settings");
       await openSettings();
-    } else if (!els.settings.hidden) {
+    } else {
+      // the chat on its own: no Settings left over from last time
+      settingsFromMenu = false;
+      bubbleEl.classList.remove("solo-settings");
       els.settings.hidden = true;
     }
     retarget();
@@ -1087,6 +1091,7 @@
   $("btn-back").addEventListener("click", goBackToLuna);
   listen("open-settings", () => {
     settingsFromMenu = true;
+    bubbleEl.classList.add("solo-settings");
     openSettings();
   });
 
@@ -1133,7 +1138,10 @@
       updateNote();
     }
     if (!sel.project) els.context.classList.add("open");
-    if (window.__LUNA_MODE === "settings") await openSettings();
+    if (window.__LUNA_MODE === "settings") {
+      bubbleEl.classList.add("solo-settings");
+      await openSettings();
+    }
     retarget();
     invoke("mark_read").catch(() => {});
     els.input.focus({ preventScroll: true });
