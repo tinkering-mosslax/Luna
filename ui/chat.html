@@ -9,7 +9,7 @@
 <body>
   <header class="titlebar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <img src="cat-face.svg" alt="" class="avatar" data-tauri-drag-region />
+      <img src="luna-face.png" alt="" class="avatar pixel" data-tauri-drag-region />
       <div data-tauri-drag-region>
         <div class="name" data-tauri-drag-region>Luna</div>
         <div class="status" id="status" data-tauri-drag-region>Napping</div>
@@ -92,15 +92,28 @@
       </label>
       <p class="hint">The next message picks the conversation back up. 0 keeps it running.</p>
 
-      <h3>The cat</h3>
+      <h3>Luna</h3>
       <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam around the screen</span></label>
-      <label class="switch"><input type="checkbox" id="set-floor" /> <span>Stay on the bottom edge</span></label>
+      <label class="switch"><input type="checkbox" id="set-perch" /> <span>Hop onto the window I'm using</span></label>
       <label class="row">Speed <input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
-      <label class="row">Size <input type="range" id="set-scale" min="0.7" max="1.6" step="0.05" /></label>
-      <button class="link-btn" id="btn-home">Bring the cat back to the corner</button>
+      <div class="row">Size
+        <div class="segmented small" id="set-size" role="radiogroup">
+          <button data-size="0.75" role="radio">Small</button>
+          <button data-size="1" role="radio">Medium</button>
+          <button data-size="1.25" role="radio">Large</button>
+        </div>
+      </div>
+      <button class="link-btn" id="btn-home">Bring Luna back to the corner</button>
+
+      <h3>Luna talks</h3>
+      <label class="switch"><input type="checkbox" id="set-talk-greet" /> <span>Greetings &amp; little reactions</span></label>
+      <label class="switch"><input type="checkbox" id="set-talk-agent" /> <span>Agent updates ("Claude finished!")</span></label>
+      <label class="switch"><input type="checkbox" id="set-talk-well" /> <span>Gentle stretch / water / bedtime nudges</span></label>
+      <p class="hint">She stays quiet during full-screen apps, games and presentations.</p>
 
       <h3>Windows</h3>
       <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start Luna when I sign in</span></label>
+      <label class="switch" id="classic-row"><input type="checkbox" id="set-classic" /> <span>Use the classic cat (uses more memory; restart Luna)</span></label>
 
       <h3>Projects</h3>
       <p class="hint" id="orca-status"></p>

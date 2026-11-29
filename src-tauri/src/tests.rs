@@ -343,3 +343,68 @@ fn large_claude_conversation_title_and_history() {
     assert!(sessions::conversation_mtime("claude", cwd, "big").is_some());
     std::env::remove_var("CLAUDE_CONFIG_DIR");
 }
+
+/// Regression: Luna's voice reacts to agent events while the agent holds its lock.
+/// Reading settings from inside that callback used to deadlock the whole app.
+#[cfg(unix)]
+#[test]
+fn voice_never_deadlocks_the_agent() {
+    use crate::companion::{Companion, Prefs};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex, OnceLock};
+    isolate_config();
+    let work = temp_dir("voice-work");
+    let cwd = work.to_string_lossy().to_string();
+    let script = work.join("fake-pi");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+def out(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] == "prompt":
+        out({"id": c.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "hi"}})
+        out({"type": "agent_settled", "aborted": False})
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let agent_slot: Arc<OnceLock<SharedAgent>> = Arc::new(OnceLock::new());
+    let said: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
+    let (slot2, said2) = (agent_slot.clone(), said.clone());
+    let voice = Companion::new(
+        Box::new(move |t, _| said2.lock().unwrap().push(t)),
+        // like the real app: settings are read from the agent
+        Box::new(move || {
+            let c = slot2.get().map(|a| lock(&a.inner).cfg.clone()).unwrap_or_default();
+            Prefs { greetings: c.talk_greetings, agent: c.talk_agent, wellbeing: c.talk_wellbeing }
+        }),
+        Box::new(|| 0.0),
+        Box::new(|| false),
+    );
+    let v2 = voice.clone();
+    let a = Agent::new(
+        Box::new(move |event, payload| {
+            if event == "chat" {
+                v2.on_chat_event(&payload);
+            }
+        }),
+        Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() },
+    );
+    let _ = agent_slot.set(a.clone());
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    a.send("hi".into()).unwrap();
+    wait_until(&a, 10, |s| !s.busy);
+    // the agent is still responsive and Luna announced the reply
+    let t = Instant::now();
+    while said.lock().unwrap().is_empty() && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(said.lock().unwrap().iter().any(|l| l.contains("Pi") || l.contains("done") || l.contains("Done") || l.contains("ready")), "{:?}", said.lock().unwrap());
+    let _ = a.snapshot();
+    a.shutdown();
+}

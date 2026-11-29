@@ -1,11 +1,11 @@
-LUNA - a fluffy desktop cat for chatting with Claude Code or Pi
-=================================================================
+LUNA - a little pixel cat for chatting with Claude Code or Pi
+=============================================================
 
 INSTALL
   1. Unzip this folder anywhere (e.g. Downloads\Luna).
   2. Right-click Install-Luna.ps1 > "Run with PowerShell".
      (If Windows asks about running scripts, choose "Run once" / "Yes".)
-  3. The cat appears near the bottom-right of your screen, and it will
+  3. Luna appears near the bottom-right of your screen, and she will
      start automatically every time you sign in to Windows. (Turn that off
      in the tray menu > "Start with Windows", or in Settings.)
 
@@ -16,14 +16,19 @@ INSTALL
   Luna starts: click "More info" > "Run anyway". (The app isn't code-signed.)
 
 USE
-  - Click the cat        -> open / close the chat
-  - Drag the cat         -> carry it somewhere else
+  - Click Luna           -> open / close the chat
+  - Drag Luna            -> carry her somewhere (let go over a window's
+                            top edge and she'll sit on it)
+  - Rest the mouse on her -> she purrs
   - Chat window top bar  -> pick Project > Worktree > Agent > Conversation
-  - Tray icon (near the clock): roam on/off, bring the cat back,
+  - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.
-  - Closing the chat (x) keeps the cat running. Quit from the tray.
+  - Closing the chat (x) keeps Luna running. Quit from the tray.
 
-  Bubbles above the cat:  ...  working,   !  reply ready,   ?  needs your OK
+  Bubbles above Luna:  ...  working,   !  reply ready,   ?  needs your OK
+  She also greets you, tells you when your agent is done, and gently
+  reminds you to stretch now and then. Switch any of that off in Settings.
+  She hides during full-screen games, videos and presentations.
 
 UNINSTALL
   Run %LOCALAPPDATA%\Programs\Luna\Uninstall-Luna.ps1

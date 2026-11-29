@@ -26,8 +26,8 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
-const CAT_W: f64 = 150.0;
-const CAT_H: f64 = 130.0;
+const CAT_W: f64 = 220.0;
+const CAT_H: f64 = 140.0;
 
 /// WebView2 switches shared by every Luna window (they must match, since all windows
 /// share one WebView2 instance). Beyond Tauri's defaults they turn off background
@@ -294,6 +294,14 @@ fn place_cat_initially(app: &AppHandle, cfg: &Config) {
                 x >= p.x - 20 && y >= p.y - 20 && x < p.x + s.width as i32 - 40 && y < p.y + s.height as i32 - 40
             });
         if on_screen {
+            // keep the whole window on screen (the saved spot may be from a different size)
+            let (x, y) = match work_area_for(&win) {
+                Some((wx, wy, ww, wh, scale)) => {
+                    let (pw, ph) = ((w * scale) as i32, (h * scale) as i32);
+                    (x.clamp(wx, (wx + ww - pw).max(wx)), y.clamp(wy, (wy + wh - ph).max(wy)))
+                }
+                None => (x, y),
+            };
             let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
             return;
         }
@@ -624,8 +632,8 @@ fn quit_app(app: AppHandle) {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     let open = MenuItem::with_id(app, "open", "Open chat", true, None::<&str>)?;
-    let roam = CheckMenuItem::with_id(app, "roam", "Let the cat roam", true, cfg.wander, None::<&str>)?;
-    let home = MenuItem::with_id(app, "home", "Bring the cat back", true, None::<&str>)?;
+    let roam = CheckMenuItem::with_id(app, "roam", "Let Luna roam", true, cfg.wander, None::<&str>)?;
+    let home = MenuItem::with_id(app, "home", "Bring Luna back", true, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", cfg!(windows), config::autostart_enabled(), None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Luna", true, None::<&str>)?;
@@ -753,6 +761,19 @@ pub fn run() {
                 place_cat_initially(&handle, &cfg);
                 if let Some(cat) = handle.get_webview_window("cat") {
                     let _ = cat.show();
+                    // Some window systems resize a window when it first appears; once it
+                    // has its real size, make sure all of it is on screen.
+                    let cat2 = cat.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(400));
+                        if let (Ok(p), Ok(sz), Some((wx, wy, ww, wh, _))) = (cat2.outer_position(), cat2.outer_size(), work_area_for(&cat2)) {
+                            let x = p.x.clamp(wx, (wx + ww - sz.width as i32).max(wx));
+                            let y = p.y.clamp(wy, (wy + wh - sz.height as i32).max(wy));
+                            if (x, y) != (p.x, p.y) {
+                                let _ = cat2.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+                            }
+                        }
+                    });
                 }
                 start_walker(handle.clone(), walk_for_setup.clone());
             }

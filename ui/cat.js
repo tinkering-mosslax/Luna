@@ -1,110 +1,115 @@
-// Luna — the cat window: drawing, poses and a small "brain" that decides where to wander.
+// Luna — the webview cat (used where the native Windows cat isn't available).
+// Same pixel sprite and speech as the native one; walking is done by the Rust walker.
 (() => {
   const T = window.__TAURI__;
   const invoke = T.core.invoke;
   const listen = T.event.listen;
   const win = T.window.getCurrentWindow();
 
-  const stage = document.getElementById("stage");
+  const canvas = document.getElementById("cat");
+  const ctx = canvas.getContext("2d");
   const bubble = document.getElementById("bubble");
-  const bubbleText = document.getElementById("bubble-text");
-  const hearts = document.getElementById("hearts");
-  const SVGNS = "http://www.w3.org/2000/svg";
+  const zzz = document.getElementById("zzz");
 
-  // ---------- draw the fluff ----------
-  function ring(group, cx, cy, rx, ry, n, r, inset) {
-    const edge = [];
-    const fur = [];
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const x = cx + Math.cos(a) * (rx - inset);
-      const y = cy + Math.sin(a) * (ry - inset);
-      // slight randomness so the fur looks natural
-      const jitter = 0.85 + ((i * 37) % 10) / 40;
-      edge.push([x, y, r * jitter + 1.6]);
-      fur.push([x, y, r * jitter]);
-    }
-    for (const [x, y, rr] of edge) circle(group, x, y, rr, "fluff-edge");
-    for (const [x, y, rr] of fur) circle(group, x, y, rr, "fluff");
-  }
-  function circle(group, x, y, r, cls) {
-    const c = document.createElementNS(SVGNS, "circle");
-    c.setAttribute("cx", x.toFixed(1));
-    c.setAttribute("cy", y.toFixed(1));
-    c.setAttribute("r", r.toFixed(1));
-    c.setAttribute("class", cls);
-    group.appendChild(c);
-  }
-  ring(document.getElementById("body-fluff"), 72, 89, 38, 19, 24, 8.5, 3);
-  ring(document.getElementById("head-fluff"), 113, 70, 24, 21, 18, 8, 2);
-  // tail: a fluffy curve going up and back from the body
-  (() => {
-    const g = document.getElementById("tail-fluff");
-    const pts = [];
-    for (let t = 0; t <= 1.0001; t += 0.1) {
-      // quadratic bezier from base (40,92) via (6,86) to tip (22,44)
-      const x = (1 - t) * (1 - t) * 40 + 2 * (1 - t) * t * 6 + t * t * 22;
-      const y = (1 - t) * (1 - t) * 88 + 2 * (1 - t) * t * 82 + t * t * 42;
-      pts.push([x, y, 9.5 - t * 2.5]);
-    }
-    for (const [x, y, r] of pts) circle(g, x, y, r + 1.6, "fluff-edge");
-    for (const [x, y, r] of pts) circle(g, x, y, r, "fluff");
-  })();
+  // ---------- sprite sheet ----------
+  let sheet = null;
+  let meta = { w: 19, h: 15, frames: [] };
+  const img = new Image();
+  img.src = "luna-sheet.png";
+  img.onload = () => {
+    sheet = img;
+    paint();
+  };
+  fetch("luna-sheet.json")
+    .then((r) => r.json())
+    .then((m) => {
+      meta = m;
+      paint();
+    })
+    .catch(() => {});
 
   // ---------- state ----------
-  const st = { chatOpen: false, busy: false, unread: false, waiting: false, wander: true, floor: true };
-  let pose = "sitting";
-  let facingLeft = true;
-  let held = false;
+  const st = { chatOpen: false, busy: false, unread: false, waiting: false, wander: true };
+  let pose = "sit"; // sit | walk | sleep | held
+  let left = true;
+  let blinkUntil = 0;
+  let earUntil = 0;
   let walking = false;
+  let held = false;
   let actionTimer = null;
   let walkSafety = null;
-  let sitStreak = 0;
+  let walkStart = 0;
+  let speechUntil = 0;
+  let hoverTimer = null;
 
-  function render() {
-    const classes = [pose];
-    if (facingLeft) classes.push("left");
-    if (held) classes.push("held");
-    stage.className = classes.join(" ");
-    updateBubble();
-  }
-  function setPose(p) {
-    pose = p;
-    render();
-  }
-
-  function updateBubble() {
-    bubble.className = "";
-    if (held) {
-      bubble.hidden = true;
-      return;
-    }
-    if (st.waiting) {
-      bubble.classList.add("alert");
-      bubbleText.textContent = "?";
-      bubble.title = "Your agent needs your OK";
-    } else if (st.unread) {
-      bubble.classList.add("alert");
-      bubbleText.textContent = "!";
-    } else if (st.busy) {
-      bubble.classList.add("thinking");
-      bubbleText.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
-    } else {
-      bubble.hidden = true;
-      return;
-    }
-    bubble.hidden = false;
-  }
-
-  // ---------- brain ----------
   const rand = (a, b) => a + Math.random() * (b - a);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+  function frameName(now) {
+    if (pose === "held") return "HELD_0";
+    if (pose === "sleep") return "SLEEP_0";
+    if (pose === "walk") return "WALK_" + (Math.floor((now - walkStart) / 150) % 2);
+    if (now < earUntil) return "EAR_0";
+    if (now < blinkUntil) return "BLINK_0";
+    return "SIT_0";
+  }
+
+  function paint() {
+    const now = performance.now();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const k = meta.frames.indexOf(frameName(now));
+    if (!sheet || k < 0) return;
+    ctx.save();
+    if (left) {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(sheet, k * meta.w, 0, meta.w, meta.h, 0, 0, meta.w, meta.h);
+    ctx.restore();
+    zzz.classList.toggle("on", pose === "sleep");
+    canvas.classList.toggle("held", held);
+  }
+
+  (function loop() {
+    paint();
+    // only animate quickly while walking; otherwise a few times a second is plenty
+    setTimeout(() => requestAnimationFrame(loop), pose === "walk" ? 0 : 120);
+  })();
+
+  // ---------- bubbles ----------
+  let statusText = "";
+  function showBubble(text) {
+    bubble.textContent = text;
+    bubble.hidden = false;
+    bubble.classList.remove("hiding");
+  }
+  function hideBubble() {
+    bubble.classList.add("hiding");
+    setTimeout(() => {
+      if (bubble.classList.contains("hiding")) bubble.hidden = true;
+    }, 200);
+  }
+  function refreshStatus() {
+    if (performance.now() < speechUntil) return;
+    if (held) return hideBubble();
+    statusText = st.waiting ? "?" : st.unread ? "!" : st.busy ? "•••" : "";
+    if (statusText) showBubble(statusText);
+    else hideBubble();
+  }
+  listen("say", (e) => {
+    const { text, ms } = e.payload || {};
+    if (!text) return;
+    speechUntil = performance.now() + (ms || 4000);
+    showBubble(text);
+    setTimeout(refreshStatus, (ms || 4000) + 20);
+  });
+
+  // ---------- brain ----------
   function schedule(ms) {
     clearTimeout(actionTimer);
     actionTimer = setTimeout(next, ms);
   }
-
   async function stopWalking() {
     clearTimeout(walkSafety);
     if (walking) {
@@ -112,116 +117,75 @@
       try { await invoke("walk_stop"); } catch (_) {}
     }
   }
-
-  function needsToStay() {
-    return st.chatOpen || st.busy || st.unread || st.waiting;
-  }
+  const needsToStay = () => st.chatOpen || st.busy || st.unread || st.waiting;
 
   async function next() {
     clearTimeout(actionTimer);
     if (held) return;
-    if (needsToStay()) {
+    if (needsToStay() || !st.wander) {
       await stopWalking();
-      setPose(st.busy && !st.waiting && !st.unread ? "thinking" : "sitting");
-      schedule(5000);
-      return;
-    }
-    if (!st.wander) {
-      await stopWalking();
-      sitStreak++;
-      setPose(sitStreak > 6 && Math.random() < 0.5 ? "sleeping" : "sitting");
-      schedule(rand(8000, 20000));
+      pose = !st.wander && Math.random() < 0.3 ? "sleep" : "sit";
+      schedule(needsToStay() ? 5000 : rand(8000, 20000));
       return;
     }
     const r = Math.random();
-    if (r < 0.55 || sitStreak > 3) {
-      sitStreak = 0;
-      await walkSomewhere();
-    } else if (r < 0.87) {
-      sitStreak++;
-      setPose("sitting");
+    if (r < 0.55) await walkSomewhere();
+    else if (r < 0.88) {
+      pose = "sit";
       schedule(rand(4000, 11000));
     } else {
-      sitStreak++;
-      setPose("sleeping");
+      pose = "sleep";
       schedule(rand(15000, 40000));
     }
   }
 
   async function walkSomewhere() {
     let s;
-    try {
-      s = await invoke("screen_info");
-    } catch (_) {
-      schedule(5000);
-      return;
-    }
+    try { s = await invoke("screen_info"); } catch (_) { schedule(5000); return; }
     const minX = s.workX;
     const maxX = s.workX + s.workW - s.w;
     const floorY = s.workY + s.workH - s.h;
-    const onFloor = Math.abs(s.y - floorY) < 8 * s.scale;
-    let tx;
-    let ty;
-    if (st.floor) {
-      ty = floorY;
-    } else {
-      // Roam anywhere, but come back down to the floor fairly often.
-      ty = Math.random() < (onFloor ? 0.35 : 0.5) ? floorY : rand(s.workY, floorY);
-    }
-    const dist = rand(140, 620) * s.scale * (Math.random() < 0.5 ? -1 : 1);
-    tx = clamp(s.x + dist, minX, maxX);
-    if (Math.abs(tx - s.x) < 40 * s.scale) tx = clamp(s.x - dist, minX, maxX);
-    if (Math.abs(tx - s.x) < 10 && Math.abs(ty - s.y) < 10) {
-      setPose("sitting");
-      schedule(4000);
-      return;
-    }
-    facingLeft = tx < s.x;
-    const speed = rand(48, 72); // logical px per second
+    const dist = rand(120, 480) * s.scale * (Math.random() < 0.5 ? -1 : 1);
+    let tx = clamp(s.x + dist, minX, maxX);
+    if (Math.abs(tx - s.x) < 30 * s.scale) tx = clamp(s.x - dist, minX, maxX);
+    if (Math.abs(tx - s.x) < 8) { pose = "sit"; schedule(4000); return; }
+    left = tx < s.x;
+    const speed = rand(42, 60);
     walking = true;
-    setPose("walking");
-    try {
-      await invoke("walk_to", { x: tx, y: ty, speed });
-    } catch (_) {
-      walking = false;
-      schedule(5000);
-      return;
-    }
-    // Safety net in case the "arrived" event is missed.
-    const ms = (Math.hypot(tx - s.x, ty - s.y) / (speed * s.scale * 0.3)) * 1000 + 4000;
+    walkStart = performance.now();
+    pose = "walk";
+    try { await invoke("walk_to", { x: tx, y: floorY, speed }); } catch (_) { walking = false; schedule(5000); return; }
     clearTimeout(walkSafety);
-    walkSafety = setTimeout(() => {
-      if (walking) {
-        walking = false;
-        next();
-      }
-    }, ms);
+    walkSafety = setTimeout(() => { if (walking) { walking = false; next(); } }, (Math.abs(tx - s.x) / (speed * s.scale * 0.3)) * 1000 + 4000);
   }
 
   listen("walk-done", () => {
     if (!walking) return;
     walking = false;
     clearTimeout(walkSafety);
-    setPose("sitting");
+    pose = "sit";
     schedule(rand(1500, 5000));
   });
 
-  // ---------- status from the agent ----------
+  // little life signs
+  (function blink() {
+    if (pose === "sit") blinkUntil = performance.now() + 140;
+    setTimeout(blink, rand(2500, 6000));
+  })();
+  (function ear() {
+    if (pose === "sit") earUntil = performance.now() + 260;
+    setTimeout(ear, rand(7000, 16000));
+  })();
+
+  // ---------- status from the app ----------
   function applyStatus(p) {
     const before = needsToStay();
     if ("busy" in p) st.busy = !!p.busy;
     if ("unread" in p) st.unread = !!p.unread;
     if ("waitingForYou" in p) st.waiting = !!p.waitingForYou;
-    const after = needsToStay();
-    render();
-    if (after !== before) {
-      if (after) next();
-      else schedule(1500);
-    } else if (after) {
-      setPose(st.busy && !st.waiting && !st.unread ? "thinking" : "sitting");
-    }
+    refreshStatus();
+    if (needsToStay() !== before) needsToStay() ? next() : schedule(1500);
   }
-
   listen("chat", (e) => {
     const p = e.payload || {};
     if (p.kind === "status") applyStatus(p);
@@ -233,32 +197,22 @@
       });
     }
   });
-  listen("chat-opened", () => {
-    st.chatOpen = true;
-    next();
-  });
-  listen("chat-closed", () => {
-    st.chatOpen = false;
-    schedule(2000);
-  });
+  listen("chat-opened", () => { st.chatOpen = true; next(); });
+  listen("chat-closed", () => { st.chatOpen = false; schedule(2000); });
   listen("settings-changed", (e) => {
-    const s = e.payload || {};
-    st.wander = s.wander !== false;
-    st.floor = s.stayOnFloor !== false;
+    st.wander = (e.payload || {}).wander !== false;
     next();
   });
 
-  // ---------- mouse: click to chat, drag to carry ----------
+  // ---------- mouse: click to chat, drag to carry, rest to pet ----------
   let down = null;
-  let dragEndTimer = null;
   let dragging = false;
+  let dragEnd = null;
   let unlistenMove = null;
-
-  stage.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
-    down = { x: e.screenX, y: e.screenY };
+  canvas.addEventListener("mousedown", (e) => {
+    if (e.button === 0) down = { x: e.screenX, y: e.screenY };
   });
-  stage.addEventListener("mousemove", async (e) => {
+  canvas.addEventListener("mousemove", async (e) => {
     if (!down || dragging) return;
     if (Math.abs(e.screenX - down.x) + Math.abs(e.screenY - down.y) < 5) return;
     dragging = true;
@@ -266,91 +220,54 @@
     clearTimeout(actionTimer);
     await stopWalking();
     held = true;
-    render();
+    pose = "held";
+    refreshStatus();
+    invoke("cat_moment", { name: "picked" }).catch(() => {});
     const finish = () => {
       if (!dragging) return;
       dragging = false;
       held = false;
-      if (unlistenMove) {
-        unlistenMove();
-        unlistenMove = null;
-      }
-      setPose("sitting");
+      pose = "sit";
+      if (unlistenMove) { unlistenMove(); unlistenMove = null; }
       invoke("cat_dropped").catch(() => {});
+      refreshStatus();
       schedule(rand(3000, 6000));
     };
     try {
       unlistenMove = await win.onMoved(() => {
-        clearTimeout(dragEndTimer);
-        dragEndTimer = setTimeout(finish, 450);
+        clearTimeout(dragEnd);
+        dragEnd = setTimeout(finish, 450);
       });
     } catch (_) {}
-    dragEndTimer = setTimeout(finish, 1500);
-    try {
-      await win.startDragging();
-    } catch (_) {}
-    // On some systems startDragging resolves when the drag ends.
-    clearTimeout(dragEndTimer);
-    dragEndTimer = setTimeout(finish, 450);
+    dragEnd = setTimeout(finish, 1500);
+    try { await win.startDragging(); } catch (_) {}
+    clearTimeout(dragEnd);
+    dragEnd = setTimeout(finish, 450);
   });
   window.addEventListener("mouseup", (e) => {
     if (e.button !== 0 || !down) return;
     down = null;
     if (dragging) return;
-    stage.classList.add("hop");
-    setTimeout(() => stage.classList.remove("hop"), 460);
+    if (pose === "sleep") pose = "sit";
+    canvas.animate([{ transform: "translate(-50%, 0)" }, { transform: "translate(-50%, -18px)" }, { transform: "translate(-50%, 0)" }], { duration: 420, easing: "cubic-bezier(.3,.7,.4,1)" });
     invoke("toggle_chat").catch(() => {});
   });
-  stage.addEventListener("contextmenu", (e) => e.preventDefault());
-
-  // petting: hearts while the mouse rests on the cat
-  let petTimer = null;
-  stage.addEventListener("mouseenter", () => {
-    clearInterval(petTimer);
-    petTimer = setInterval(() => {
-      if (held || hearts.childElementCount > 2) return;
-      const h = document.createElement("span");
-      h.className = "heart";
-      h.textContent = "♥";
-      h.style.left = `${rand(40, 75)}%`;
-      h.style.top = `${rand(20, 40)}%`;
-      hearts.appendChild(h);
-      setTimeout(() => h.remove(), 1500);
-    }, 700);
+  canvas.addEventListener("mouseenter", () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => invoke("cat_moment", { name: "purr" }).catch(() => {}), 1500);
   });
-  stage.addEventListener("mouseleave", () => clearInterval(petTimer));
-
-  // occasional tail swish while sitting
-  (function flick() {
-    if (pose === "sitting" || pose === "thinking") {
-      stage.classList.add("flick");
-      setTimeout(() => stage.classList.remove("flick"), 1900);
-    }
-    setTimeout(flick, rand(5000, 11000));
-  })();
-
-  // blinking
-  (function blink() {
-    if (pose !== "sleeping") {
-      stage.classList.add("blink");
-      setTimeout(() => stage.classList.remove("blink"), 140);
-    }
-    setTimeout(blink, rand(2500, 6000));
-  })();
+  canvas.addEventListener("mouseleave", () => clearTimeout(hoverTimer));
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
   // ---------- start ----------
   (async () => {
-    try {
-      const s = await invoke("get_settings");
-      st.wander = s.wander !== false;
-      st.floor = s.stayOnFloor !== false;
-    } catch (_) {}
+    try { st.wander = (await invoke("get_settings")).wander !== false; } catch (_) {}
     try {
       const snap = await invoke("get_snapshot");
       st.busy = snap.busy;
       st.unread = snap.unread;
     } catch (_) {}
-    render();
+    refreshStatus();
     schedule(1500);
   })();
 })();

@@ -146,7 +146,10 @@ impl Companion {
     }
 
     /// Agent events from the chat ("status" / "item" / "reset").
-    pub fn on_chat_event(&self, payload: &Value) {
+    ///
+    /// This is called while the agent holds its own lock, so anything slow — or anything
+    /// that needs the agent (like reading settings) — happens on another thread.
+    pub fn on_chat_event(self: &Arc<Self>, payload: &Value) {
         let mut to_say = None;
         {
             let Ok(mut s) = self.st.lock() else { return };
@@ -183,7 +186,8 @@ impl Companion {
             }
         }
         if let Some(m) = to_say {
-            self.speak(m);
+            let me = self.clone();
+            std::thread::spawn(move || me.speak(m));
         }
     }
 

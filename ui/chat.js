@@ -144,8 +144,8 @@
     const div = document.createElement("div");
     div.className = "empty";
     div.innerHTML = sel.worktree
-      ? `<img src="cat-face.svg" alt=""><p><b>Mrrp!</b> Ask ${esc(agentName)} anything about <b>${esc(where ? where.name : "this project")}</b>.</p>`
-      : `<img src="cat-face.svg" alt=""><p>Pick a project above to start.</p>`;
+      ? `<img src="luna-face.png" alt="" class="pixel"><p><b>Mrrp!</b> Ask ${esc(agentName)} anything about <b>${esc(where ? where.name : "this project")}</b>.</p>`
+      : `<img src="luna-face.png" alt="" class="pixel"><p>Pick a project above to start.</p>`;
     return div;
   }
 
@@ -527,7 +527,11 @@
 
   // ---------- window buttons ----------
   $("btn-min").addEventListener("click", () => win.minimize());
-  $("btn-close").addEventListener("click", () => win.close());
+  // Close with a short fade so it feels soft rather than abrupt.
+  $("btn-close").addEventListener("click", () => {
+    document.body.classList.add("closing");
+    setTimeout(() => win.close(), 150);
+  });
 
   // ---------- settings ----------
   let extraFolders = [];
@@ -551,9 +555,14 @@
     for (const r of document.querySelectorAll('input[name="perm"]')) r.checked = r.value === (settings.claudePermissionMode || "ask");
     $("set-idle").value = settings.idleMinutes;
     $("set-wander").checked = settings.wander;
-    $("set-floor").checked = settings.stayOnFloor;
+    $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
-    $("set-scale").value = settings.catScale;
+    setSize(settings.catScale);
+    $("set-talk-greet").checked = settings.talkGreetings;
+    $("set-talk-agent").checked = settings.talkAgent;
+    $("set-talk-well").checked = settings.talkWellbeing;
+    $("set-classic").checked = settings.classicCat;
+    $("classic-row").hidden = !settings.isWindows;
     $("set-autostart").checked = settings.autostart;
     $("set-autostart").disabled = !settings.isWindows;
     $("set-claude-path").value = settings.claudePath;
@@ -578,6 +587,15 @@
     renderExtra();
   });
   $("btn-home").addEventListener("click", () => invoke("bring_cat_back"));
+  let chosenSize = 1;
+  function setSize(v) {
+    chosenSize = [0.75, 1, 1.25].reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+    for (const b of $("set-size").querySelectorAll("button")) b.setAttribute("aria-checked", String(parseFloat(b.dataset.size) === chosenSize));
+  }
+  $("set-size").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) setSize(parseFloat(b.dataset.size));
+  });
   $("btn-quit").addEventListener("click", () => invoke("quit_app"));
   $("btn-save-settings").addEventListener("click", async () => {
     const perm = document.querySelector('input[name="perm"]:checked');
@@ -585,9 +603,13 @@
       claudePermissionMode: perm ? perm.value : "ask",
       idleMinutes: Math.max(0, parseInt($("set-idle").value || "0", 10)),
       wander: $("set-wander").checked,
-      stayOnFloor: $("set-floor").checked,
+      perch: $("set-perch").checked,
       speed: parseFloat($("set-speed").value),
-      catScale: parseFloat($("set-scale").value),
+      catScale: chosenSize,
+      talkGreetings: $("set-talk-greet").checked,
+      talkAgent: $("set-talk-agent").checked,
+      talkWellbeing: $("set-talk-well").checked,
+      classicCat: $("set-classic").checked,
       autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
       piPath: $("set-pi-path").value.trim(),
