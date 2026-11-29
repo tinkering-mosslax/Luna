@@ -767,11 +767,9 @@ impl Agent {
                     "content_block_start" => {
                         g.streaming = None;
                     }
-                    "content_block_delta" => {
-                        if ev["delta"]["type"] == "text_delta" {
-                            if let Some(t) = ev["delta"]["text"].as_str() {
-                                self.append_assistant(g, t);
-                            }
+                    "content_block_delta" if ev["delta"]["type"] == "text_delta" => {
+                        if let Some(t) = ev["delta"]["text"].as_str() {
+                            self.append_assistant(g, t);
                         }
                     }
                     _ => {}

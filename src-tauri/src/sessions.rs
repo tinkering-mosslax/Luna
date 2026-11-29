@@ -165,7 +165,7 @@ pub fn list_conversations(agent: &str, cwd: &str) -> Vec<Conversation> {
         "claude" => list_claude(cwd),
         _ => vec![], // agents you add yourself don't keep conversations Luna can read
     };
-    out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+    out.sort_by_key(|c| std::cmp::Reverse(c.updated_ms));
     out.truncate(60);
     out
 }
@@ -240,7 +240,7 @@ fn newest_first(dir: &Path) -> Vec<(PathBuf, u64)> {
             (f, m)
         })
         .collect();
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
     files
 }
 
@@ -430,7 +430,7 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
         items.push(HistoryItem { role: role.into(), text });
     };
 
-    for line in (&mut reader).lines().flatten() {
+    for line in (&mut reader).lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if agent == "pi" {

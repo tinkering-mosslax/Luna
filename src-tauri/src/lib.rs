@@ -869,7 +869,6 @@ fn get_settings(agent: State<SharedAgent>) -> Value {
     let mut v = serde_json::to_value(&g.cfg).unwrap_or(json!({}));
     v["autostart"] = json!(config::autostart_enabled());
     v["isWindows"] = json!(cfg!(windows));
-    v["glass"] = json!(util::has_acrylic());
     v
 }
 
@@ -1256,7 +1255,7 @@ pub fn run() {
                         sync_shortcuts(&handle, &cfg.shortcuts);
                         native_started = true;
                     }
-                    Err(e) => eprintln!("Luna: native cat unavailable ({e}); using the classic cat"),
+                    Err(e) => util::log(&format!("native cat unavailable ({e}); using the classic cat")),
                 }
             }
             if !native_started {

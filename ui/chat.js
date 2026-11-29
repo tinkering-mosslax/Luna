@@ -149,17 +149,6 @@
   }
 
   // ---------- rendering messages ----------
-  function emptyState() {
-    const agentLabel = agentName(sel.agent);
-    const where = worktrees.find((w) => w.path === sel.worktree);
-    const div = document.createElement("div");
-    div.className = "empty";
-    div.innerHTML = sel.worktree
-      ? `<img src="luna-face.png" alt="" class="pixel"><p><b>Mrrp!</b> Ask ${esc(agentLabel)} anything about <b>${esc(where ? where.name : "this project")}</b>.</p>`
-      : `<img src="luna-face.png" alt="" class="pixel"><p>Pick a project above to start.</p>`;
-    return div;
-  }
-
   function renderItem(item) {
     const el = document.createElement("div");
     el.dataset.id = item.id;
@@ -230,7 +219,7 @@
 
   // Nothing said yet: the bubble is just the input, a small thought balloon above Luna.
   function setCompact() {
-    const has = els.messages.querySelector(":scope > :not(.empty)");
+    const has = els.messages.firstElementChild;
     bubbleEl.classList.toggle("compact", !has);
   }
 
@@ -245,13 +234,17 @@
 
   function upsertItem(item) {
     const stick = nearBottom();
-    const empty = els.messages.querySelector(".empty");
-    if (empty) empty.remove();
     items.set(item.id, item);
     const existing = els.messages.querySelector(`[data-id="${item.id}"]`);
-    const el = renderItem(item);
-    if (existing) existing.replaceWith(el);
-    else {
+    if (existing && item.role === "assistant" && existing.classList.contains("assistant")) {
+      // a reply streaming in: just the words change, nothing re-animates or flickers
+      existing.innerHTML = md(item.text);
+    } else if (existing) {
+      const el = renderItem(item);
+      el.classList.add("no-anim"); // it's already on screen: no second entrance
+      existing.replaceWith(el);
+    } else {
+      const el = renderItem(item);
       const typing = els.messages.querySelector(".typing");
       if (typing) typing.before(el);
       else els.messages.append(el);
@@ -677,7 +670,6 @@
   let closing = false;
   // false while the bubble is warmed up but not on screen yet (or tucked away by Back)
   let shown = !window.__LUNA_HIDDEN;
-  if (!shown) bubbleEl.classList.add("waiting");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
   const TAIL = 11, GAP = 12, TOP = 20;
@@ -689,6 +681,15 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   function want() {
     return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
+  }
+  // jump straight to the right height (while out of sight)
+  function snapHeight() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    target = want();
+    H = target;
+    V = 0;
+    applyH();
   }
   function retarget() {
     target = want();
@@ -1139,30 +1140,44 @@
       invoke("back_to_menu").catch(() => win.close());
     }, 300);
   };
-  // Shown again (from Luna's menu): pop out of her like the first time.
-  listen("bubble-show", async (e) => {
-    const p = e.payload || {};
-    closing = false;
-    shown = true;
-    bubbleEl.classList.remove("closing", "handoff", "waiting", "pop", "settle");
-    if (p.anchor) setAnchor(p.anchor);
-    if (p.mode === "settings") {
+  // Show the bubble as the chat or as Settings. Everything is switched while it's still
+  // invisible (no fades, height set directly), and only then does it pop out of Luna, so
+  // the chat and Settings never show through each other.
+  async function present(mode) {
+    bubbleEl.classList.remove("live", "pop", "closing", "settle");
+    bubbleEl.classList.add("instant");
+    hideCommands();
+    els.context.classList.remove("open");
+    els.summary.setAttribute("aria-expanded", "false");
+    if (mode === "settings") {
       settingsFromMenu = true;
       bubbleEl.classList.add("solo-settings");
       await openSettings();
     } else {
-      // the chat on its own: no Settings left over from last time
       settingsFromMenu = false;
       bubbleEl.classList.remove("solo-settings");
       els.settings.hidden = true;
     }
-    retarget();
+    snapHeight();
     void bubbleEl.offsetWidth;
-    bubbleEl.classList.add("pop");
+    bubbleEl.classList.remove("instant");
+    bubbleEl.classList.add("live");
+    if (!reduced.matches) bubbleEl.classList.add("pop");
     lastRegion = "";
     scheduleRegion();
+    if (mode !== "settings") els.input.focus({ preventScroll: true });
+  }
+  bubbleEl.addEventListener("animationend", (e) => {
+    if (e.target === bubbleEl && e.animationName === "pop-in") bubbleEl.classList.remove("pop");
+  });
+  // Shown again from Luna's menu.
+  listen("bubble-show", async (e) => {
+    const p = e.payload || {};
+    closing = false;
+    shown = true;
+    if (p.anchor) setAnchor(p.anchor);
+    await present(p.mode === "settings" ? "settings" : "chat");
     invoke("mark_read").catch(() => {});
-    if (p.mode !== "settings") els.input.focus({ preventScroll: true });
   });
   $("btn-back").addEventListener("click", goBackToLuna);
   listen("open-settings", () => {
@@ -1213,13 +1228,11 @@
       renderStatus();
       updateNote();
     }
-    if (!sel.project) els.context.classList.add("open");
-    if (window.__LUNA_MODE === "settings") {
-      bubbleEl.classList.add("solo-settings");
-      await openSettings();
+    if (shown) await present(window.__LUNA_MODE === "settings" ? "settings" : "chat");
+    if (!sel.project && !settingsFromMenu) {
+      els.context.classList.add("open");
+      retarget();
     }
-    retarget();
     invoke("mark_read").catch(() => {});
-    els.input.focus({ preventScroll: true });
   })();
 })();

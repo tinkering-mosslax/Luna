@@ -1001,7 +1001,6 @@ pub struct BubbleTheme {
     pub rim: f64,
     pub ink: [u8; 3],
     pub muted: [u8; 3],
-    pub accent: [u8; 3],
     pub edge: ([u8; 3], f64),
     pub shadow: f64,
 }
@@ -1016,7 +1015,6 @@ impl BubbleTheme {
                 rim: 0.22,
                 ink: [244, 244, 246],
                 muted: [170, 170, 178],
-                accent: [100, 175, 255],
                 edge: ([255, 255, 255], 0.13),
                 shadow: 0.42,
             }
@@ -1028,7 +1026,6 @@ impl BubbleTheme {
                 rim: 0.85,
                 ink: [24, 24, 30],
                 muted: [110, 110, 120],
-                accent: [10, 122, 245],
                 edge: ([0, 0, 0], 0.13),
                 shadow: 0.18,
             }
@@ -1053,8 +1050,6 @@ pub struct BubbleShape {
     pub dpi: f64,
     /// 0..1: lifted toward you (hover): a deeper, softer shadow.
     pub lift: f64,
-    /// 0..1: an accent-coloured rim (hover).
-    pub ring: f64,
 }
 
 impl BubbleShape {
@@ -1117,10 +1112,6 @@ impl BubbleShape {
                         if rim > 0.003 {
                             over(dst, pm([255, 255, 255, 255], (rim * 255.0) as u8));
                         }
-                        if self.ring > 0.0 {
-                            let a = theme.accent;
-                            over(dst, pm([a[0], a[1], a[2], 255], (ring * 0.6 * self.ring * self.opacity * 255.0) as u8));
-                        }
                     }
                 }
             }
@@ -1147,7 +1138,6 @@ pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: 
     let one_line = content.1 < 22.0 * dpi;
     BubbleShape {
         lift: 0.0,
-        ring: 0.0,
         x: bx,
         y: by,
         w: bw,
@@ -1162,6 +1152,7 @@ pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: 
 }
 
 /// Draw a text coverage mask (from GDI) at (x, y) in bubble space, scaled with the bubble.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool) {
     let sc = shape.scale.max(0.05);
     let (cx0, cy0) = shape.map(x, y);
@@ -1302,7 +1293,8 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
 
 /// Draw a straight-alpha RGBA image (e.g. an app's icon) centred at (cx, cy), `size` px
 /// across, smoothly resampled.
-pub fn paint_image(cv: &mut Canvas, img: &[[u8; 4]], iw: usize, ih: usize, cx: f64, cy: f64, size: f64, opacity: f64) {
+pub fn paint_image(cv: &mut Canvas, image: &(Vec<[u8; 4]>, usize, usize), cx: f64, cy: f64, size: f64, opacity: f64) {
+    let (img, iw, ih) = (&image.0, image.1, image.2);
     if iw == 0 || ih == 0 || size <= 0.0 {
         return;
     }
@@ -1345,14 +1337,6 @@ pub fn paint_image(cv: &mut Canvas, img: &[[u8; 4]], iw: usize, ih: usize, cx: f
             over(&mut cv.px[(py * cv.w + px) as usize], src);
         }
     }
-}
-
-/// Mix two colours (t = 0 gives `a`).
-#[allow(dead_code)]
-pub fn mix(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
-    let t = t.clamp(0.0, 1.0);
-    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
-    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
 }
 
 /// A filled anti-aliased dot.
@@ -1631,8 +1615,6 @@ mod win {
         closing: Option<Instant>,
         /// Button under the pointer, and since when (for the hover spring).
         hover: Option<(usize, Instant)>,
-        /// The button the pointer just left, easing back.
-        unhover: Option<(usize, Instant)>,
         pressed: Option<usize>,
         last_active: Instant,
         /// Shown above her instead of below (no room under her).
@@ -1644,6 +1626,11 @@ mod win {
         hov_at: Instant,
         settled: bool,
     }
+
+    /// A straight-alpha RGBA picture and its size.
+    type Image = (Vec<[u8; 4]>, usize, usize);
+    /// Text drawn once and kept: (key, size key, coverage, width, height).
+    type CachedGlyphs = (String, i32, Vec<u8>, i32, i32);
 
     /// A bubble you added: its icon, and the program whose own icon to show (for apps).
     #[derive(Clone, Debug)]
@@ -1657,7 +1644,6 @@ mod win {
 
     /// The menu bubbles' diameter (at 100% scale): small enough to feel like part of her.
     const MENU_D: f64 = 30.0;
-        const MENU_LABELS: [&str; 3] = ["Chat", "Open Orca", "Settings"];
 
 
     struct Bubble {
@@ -1690,7 +1676,7 @@ mod win {
         surface: Option<Surface32>,
         bubble: Option<Bubble>,
         /// Rendered text (coverage mask) cache: (text, dpi) → (mask, w, h)
-        glyph_cache: Vec<(String, i32, Vec<u8>, i32, i32)>,
+        glyph_cache: Vec<CachedGlyphs>,
         speech_seq: u64,
         last_key: Option<(View, String, i32, i32)>,
         pressed: Option<(POINT, (f64, f64))>,
@@ -1726,9 +1712,9 @@ mod win {
         tracking: bool,
         bubble_last: (i32, i32, isize),
         /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
-        orca_icon: Option<Option<(Vec<[u8; 4]>, usize, usize)>>,
+        orca_icon: Option<Option<Image>>,
         /// Icons of the apps in your own bubbles.
-        app_icons: Vec<(std::path::PathBuf, Option<(Vec<[u8; 4]>, usize, usize)>)>,
+        app_icons: Vec<(std::path::PathBuf, Option<Image>)>,
         was_chat_open: bool,
         /// Saying goodbye since (and whether she has set off walking yet).
         leaving: Option<(Instant, bool)>,
@@ -1755,13 +1741,13 @@ mod win {
     fn load_fonts() {
         use windows_sys::Win32::Graphics::Gdi::AddFontMemResourceEx;
         for f in [NUNITO_SEMIBOLD, NUNITO_BOLD] {
-            let mut n = 0u32;
-            unsafe { AddFontMemResourceEx(f.as_ptr() as *const _, f.len() as u32, std::ptr::null(), &mut n) };
+            let n = 0u32;
+            unsafe { AddFontMemResourceEx(f.as_ptr() as *const _, f.len() as u32, std::ptr::null(), &n) };
         }
     }
 
     /// The icon Windows shows for a program, as straight RGBA (64 px).
-    fn app_icon(exe: &std::path::Path) -> Option<(Vec<[u8; 4]>, usize, usize)> {
+    fn app_icon(exe: &std::path::Path) -> Option<Image> {
         use windows_sys::Win32::Graphics::Gdi::{GetDIBits, GetObjectW, BITMAP};
         use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO};
         let path = wide(&exe.to_string_lossy());
@@ -2057,7 +2043,7 @@ mod win {
                 }
             }
             let n = 3 + extra.len();
-            self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above, hov: vec![0.0; n], extra, hov_at: now, settled: false });
+            self.menu = Some(Menu { since: now, closing: None, hover: None, pressed: None, last_active: now, above, hov: vec![0.0; n], extra, hov_at: now, settled: false });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
         }
@@ -2510,11 +2496,10 @@ mod win {
             };
             let menu_sig = self.menu.as_ref().map(|m| {
                 format!(
-                    "{}|{:?}|{:?}|{:?}|{:?}|{}",
+                    "{}|{:?}|{:?}|{:?}|{}",
                     ((now - m.since).as_secs_f64() * 120.0).min(200.0) as i32,
                     m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                     m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
-                    m.unhover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
                     (m.pressed, m.hov.iter().map(|h| (h * 200.0) as i32).collect::<Vec<_>>()),
                     self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
                 )
@@ -2571,7 +2556,6 @@ mod win {
                 hov: f64,
             }
             let mut btns: Vec<Btn> = Vec::new();
-            let mut menu_label: Option<(usize, f64)> = None;
             // ease each bubble's hover toward how close the pointer is to it
             let hits = self.menu_hits.clone();
             if let Some(m) = self.menu.as_mut() {
@@ -2629,12 +2613,6 @@ mod win {
                     // swell toward the pointer, Dock-style, eased (see `hov` below)
                     let h = m.hov[i];
                     scale *= 1.0 + 0.12 * h;
-                    if h > 0.3 && m.closing.is_none() && Some(i) == m.hover.map(|(j, _)| j).or(Some(i)) {
-                        let lo = smoothstep((h - 0.3) / 0.45) * op;
-                        if menu_label.map(|(_, o)| lo > o).unwrap_or(true) {
-                            menu_label = Some((i, lo));
-                        }
-                    }
                     if m.pressed == Some(i) {
                         scale *= 0.92;
                     }
@@ -2757,7 +2735,6 @@ mod win {
                     let r = b.r;
                     let mut sh = BubbleShape {
                         lift: 0.0,
-                        ring: 0.0,
                         x: b.cx - dx - r,
                         y: b.cy - dy - r,
                         w: 2.0 * r,
@@ -2786,7 +2763,7 @@ mod win {
                     };
                     let color = theme.ink;
                     match image {
-                        Some((img, iw, ih)) => paint_image(&mut cv, img, *iw, *ih, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
+                        Some(im) => paint_image(&mut cv, im, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
                         None => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
                     }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
@@ -2794,33 +2771,6 @@ mod win {
                         let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
                         paint_dot(&mut cv, bx, by, 3.7 * dpi * b.scale, theme.surface, b.opacity);
                         paint_dot(&mut cv, bx, by, 2.8 * dpi * b.scale, col, b.opacity);
-                    }
-                }
-                // (no labels: the icons say it, and the bubbles just swell under the pointer)
-                if let Some((i, op)) = menu_label.filter(|_| false) {
-                    let above = self.menu.as_ref().map(|m| m.above).unwrap_or(false);
-                    let label = if i == 0 { format!("Chat with {agent}") } else { MENU_LABELS.get(i).unwrap_or(&"").to_string() };
-                    if let Some((cov, tw, th)) = self.glyphs(&label, 11.5, 600) {
-                        let b = &btns[i];
-                        let (pw, ph) = (tw as f64 + 18.0 * dpi, th as f64 + 8.0 * dpi);
-                        let ly = if above { b.cy - b.r - 8.0 * dpi - ph } else { b.cy + b.r + 8.0 * dpi };
-                        let lx = (b.cx - pw / 2.0).clamp(left as f64 + 2.0, right as f64 - pw - 2.0);
-                        let sh = BubbleShape {
-                            lift: 0.0,
-                            ring: 0.0,
-                            x: lx - dx,
-                            y: ly - dy,
-                            w: pw,
-                            h: ph,
-                            r: ph / 2.0,
-                            tip: (lx - dx + pw / 2.0, ly - dy + ph / 2.0),
-                            tail_w: 0.0,
-                            scale: 0.94 + 0.06 * op,
-                            opacity: op,
-                            dpi,
-                        };
-                        sh.paint(&mut cv, &theme);
-                        paint_text(&mut cv, &sh, &cov, tw, th, sh.x + 9.0 * dpi, sh.y + 4.0 * dpi, theme.ink, !self.dark);
                     }
                 }
             }
@@ -2928,9 +2878,6 @@ mod win {
                         let hit = s.menu_hit(pt.x, pt.y);
                         if let Some(m) = s.menu.as_mut() {
                             if m.hover.map(|(i, _)| i) != hit {
-                                if let Some((i, _)) = m.hover {
-                                    m.unhover = Some((i, now));
-                                }
                                 m.hover = hit.map(|i| (i, now));
                             }
                             m.last_active = now;
@@ -3027,9 +2974,7 @@ mod win {
                     s.tracking = false;
                     s.brain.set_hover(false, now);
                     if let Some(m) = s.menu.as_mut() {
-                        if let Some((i, _)) = m.hover.take() {
-                            m.unhover = Some((i, now));
-                        }
+                        m.hover = None;
                         m.pressed = None;
                     }
                 });
@@ -3571,7 +3516,7 @@ mod tests {
         }
         let mut px = vec![0u32; 40 * 40];
         let mut cv = Canvas { px: &mut px, w: 40, h: 40 };
-        paint_image(&mut cv, &img, 64, 64, 20.0, 20.0, 24.0, 1.0);
+        paint_image(&mut cv, &(img, 64, 64), 20.0, 20.0, 24.0, 1.0);
         let c = cv.px[20 * 40 + 20];
         assert_eq!(c >> 24, 255, "solid in the middle");
         assert!(((c >> 16) & 0xff) > 200 && (c & 0xff) < 50, "and red: {c:08x}");
@@ -3651,7 +3596,6 @@ mod bubble_preview {
                 let tip = (x0 + bw / 2.0, 220.0);
                 let sh = BubbleShape {
                     lift: 0.0,
-                    ring: 0.0,
                     x: x0,
                     y: tip.1 - 6.0 * dpi - bh,
                     w: bw,
@@ -3685,7 +3629,7 @@ mod bubble_preview {
                 let (cov, tw, th) = load("label");
                 let (bw, bh) = (tw as f64 + 20.0 * dpi, th as f64 + 10.0 * dpi);
                 let tip = (1650.0, 140.0);
-                let sh = BubbleShape { lift: 0.0, ring: 0.0, x: tip.0 - bw / 2.0, y: tip.1 + 6.0 * dpi, w: bw, h: bh, r: bh / 2.0, tip, tail_w: 12.0 * dpi, scale: 1.0, opacity: 1.0, dpi };
+                let sh = BubbleShape { lift: 0.0, x: tip.0 - bw / 2.0, y: tip.1 + 6.0 * dpi, w: bw, h: bh, r: bh / 2.0, tip, tail_w: 12.0 * dpi, scale: 1.0, opacity: 1.0, dpi };
                 sh.paint(&mut cv, &theme);
                 paint_text(&mut cv, &sh, &cov, tw, th, sh.x + 10.0 * dpi, sh.y + 5.0 * dpi, theme.ink, !dark);
             }
@@ -3696,11 +3640,10 @@ mod bubble_preview {
                 let (cx, cy) = (1450.0 + i as f64 * (2.0 * r + 10.0 * dpi), 60.0 + if i == 1 { 7.0 * dpi } else { 0.0 });
                 let hov = [0.08, 1.0, 0.1][i];
                 let sc = 1.0 + 0.12 * hov;
-                let mut sh = BubbleShape { lift: 0.0, ring: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: sc, opacity: 1.0, dpi };
+                let mut sh = BubbleShape { lift: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: sc, opacity: 1.0, dpi };
                 sh.lift = hov;
-                sh.ring = hov;
                 sh.paint(&mut cv, &theme);
-                paint_icon(&mut cv, [Icon::Chat, Icon::Orca, Icon::Settings][i], cx, cy, 0.74 * dpi * sc, mix(theme.ink, theme.accent, hov), 1.0);
+                paint_icon(&mut cv, [Icon::Chat, Icon::Orca, Icon::Settings][i], cx, cy, 0.74 * dpi * sc, theme.ink, 1.0);
                 if i == 0 {
                     let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
                     paint_dot(&mut cv, bx, by, 3.7 * dpi, theme.surface, 1.0);
@@ -3710,7 +3653,7 @@ mod bubble_preview {
                     let (pw, ph) = (lw as f64 + 18.0 * dpi, lh as f64 + 8.0 * dpi);
                     let lx = cx - pw / 2.0;
                     let ly = cy + r * sc + 8.0 * dpi;
-                    let l = BubbleShape { lift: 0.0, ring: 0.0, x: lx, y: ly, w: pw, h: ph, r: ph / 2.0, tip: (cx, ly), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
+                    let l = BubbleShape { lift: 0.0, x: lx, y: ly, w: pw, h: ph, r: ph / 2.0, tip: (cx, ly), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
                     l.paint(&mut cv, &theme);
                     paint_text(&mut cv, &l, &cov_l, lw, lh, lx + 9.0 * dpi, ly + 4.0 * dpi, theme.ink, !dark);
                 }
@@ -3719,7 +3662,7 @@ mod bubble_preview {
             for (j, ic) in [Icon::Folder, Icon::Globe, Icon::Open].iter().enumerate() {
                 let r = 15.0 * dpi;
                 let (cx, cy) = (1450.0 + j as f64 * (2.0 * r + 10.0 * dpi), 200.0);
-                let sh = BubbleShape { lift: 0.0, ring: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
+                let sh = BubbleShape { lift: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
                 sh.paint(&mut cv, &theme);
                 paint_icon(&mut cv, *ic, cx, cy, 0.74 * dpi, theme.ink, 1.0);
             }

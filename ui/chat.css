@@ -4,8 +4,11 @@
    Clicks outside the bubble go straight through to whatever is underneath (window region). */
 
 :root {
-  /* see-through glass, like Luna's own bubbles: tinted, lit from above, bright rim */
-  --surface: rgba(250, 250, 252, 0.8);
+  /* Solid under all text: Windows only draws its sharpest text (ClearType) on an opaque
+     background, and a see-through one turns it off. Luna's own little bubbles, which she
+     draws herself, stay see-through. */
+  --surface: #f6f6f8;
+  --focus: rgba(28, 28, 33, 0.42);
   --tint-strong: rgba(250, 250, 252, 0.94);
   --sheet: #f7f7f9;
   --edge: rgba(0, 0, 0, 0.2);
@@ -35,7 +38,8 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface: rgba(32, 32, 37, 0.78);
+    --surface: #232328;
+    --focus: rgba(255, 255, 255, 0.55);
     --tint-strong: rgba(34, 34, 39, 0.94);
     --sheet: #232328;
     --edge: rgba(255, 255, 255, 0.2);
@@ -60,8 +64,9 @@ html, body {
   height: 100%;
   background: transparent;
   color: var(--text);
-  /* one typeface for everything around Luna: her words and her chat */
-  font: 500 13.5px/1.45 "Nunito", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* Windows' own UI font: built for its screens, so the chat is as sharp as the rest of
+     Windows. (Luna's own words, which she draws herself, are in Nunito.) */
+  font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   overflow: clip; /* never scrolled programmatically (e.g. when an input gets focus) */
@@ -71,7 +76,6 @@ html, body {
 .messages, textarea, input, .perm-detail { user-select: text; -webkit-user-select: text; }
 button { font: inherit; color: inherit; }
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
 [hidden] { display: none !important; }
 
 /* ---------- the stage and the bubble ---------- */
@@ -86,12 +90,15 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   /* no filter or will-change here: either makes Chromium draw the text into a texture
      first and then filter/scale it, which softens it. The shadow lives on the glass. */
   transform-origin: var(--tail-x) calc(100% + 11px); /* grows out of the tail, i.e. out of Luna */
-  animation: pop-in 0.5s var(--spring) both, fade-in 0.12s ease-out both;
+  opacity: 0; /* until it's fully ready: then it pops (see .live / .pop) */
 }
-[data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
-/* warmed up but not shown yet: no entrance until it's asked for */
-.bubble.waiting { animation: none; opacity: 0; }
+.bubble.live { opacity: 1; }
+/* the entrance; the class comes off when it ends, so nothing stays animated (crisp text) */
 .bubble.pop { animation: pop-in 0.5s var(--spring) both, fade-in 0.12s ease-out both; }
+/* while switching what it shows (out of sight): no fades, no springs */
+.bubble.instant, .bubble.instant * { transition: none !important; animation: none !important; }
+[data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
+
 .clip {
   position: absolute;
   inset: 0;
@@ -131,11 +138,6 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 /* Settings opened from Luna's bubbles stands alone: the chat isn't underneath it */
 .bubble.solo-settings .content { visibility: hidden; }
 .bubble.solo-settings .content > * { filter: none !important; }
-.bubble.handoff { animation: handoff 0.32s var(--ease) both; }
-@keyframes handoff {
-  35% { opacity: 1; transform: translateY(-3px) scale(1.015); }
-  to { opacity: 0; transform: translateY(-16px) scale(1.04); }
-}
 .bubble.flip { animation: fade-out-in 0.24s var(--ease) both; }
 @keyframes fade-out-in { 45% { opacity: 0; transform: scale(0.96); } }
 /* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
@@ -190,6 +192,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft), var(--shadow);
 }
 .msg.history { animation: none; opacity: 0.82; }
+.no-anim { animation: none !important; }
 .msg.assistant p { margin: 0 0 6px; }
 .msg.assistant p:last-child { margin-bottom: 0; }
 .msg.assistant ul, .msg.assistant ol { margin: 2px 0 6px; padding-left: 18px; }
@@ -338,7 +341,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: inset 0 0 0 1px var(--rim-soft);
   transition: box-shadow 0.2s, background 0.2s;
 }
-.composer-box:focus-within { background: color-mix(in srgb, var(--well-strong) 70%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 3px rgba(0, 0, 0, 0.06); }
+.composer-box:focus-within { background: var(--well-strong); box-shadow: inset 0 0 0 1px var(--focus); }
 textarea {
   flex: 1;
   resize: none;
@@ -380,20 +383,6 @@ textarea::placeholder { color: var(--muted); }
 }
 .composer-note.show { max-height: 3em; opacity: 1; margin: 5px 8px 0; }
 
-/* ---------- caption: context + status + more; "more" morphs it into actions ---------- */
-.caption { display: grid; padding: 3px 6px 5px 6px; }
-.caption-row {
-  grid-area: 1 / 1;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  height: 28px;
-  transition: opacity 0.18s var(--ease), transform 0.34s var(--spring-soft);
-}
-.action-row { opacity: 0; transform: translateX(10px); pointer-events: none; }
-.caption.more .info-row { opacity: 0; transform: translateX(-10px); pointer-events: none; }
-.caption.more .action-row { opacity: 1; transform: none; pointer-events: auto; }
 .chip {
   min-width: 0;
   flex: 0 1 auto;
@@ -401,7 +390,6 @@ textarea::placeholder { color: var(--muted); }
   align-items: center;
   gap: 3px;
   padding: 3px 6px 3px 7px;
-  margin-right: auto;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -452,37 +440,11 @@ textarea::placeholder { color: var(--muted); }
   transition: background 0.2s, color 0.2s, transform 0.25s var(--spring-soft);
 }
 .icon-btn svg { width: 16px; height: 16px; }
-#btn-more svg { stroke-width: 2.6; }
 .icon-btn:hover { background: var(--well); color: var(--text); }
 .icon-btn:active { transform: scale(0.88); transition-duration: 0.08s; }
-.act {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  border-radius: 999px;
-  padding: 4px 10px 4px 8px;
-  background: var(--well);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.2s, transform 0.25s var(--spring-soft);
-}
-.act svg { width: 14px; height: 14px; }
-.act:hover { background: var(--hair); }
-.act:active { transform: scale(0.95); transition-duration: 0.08s; }
-.action-row #btn-close { margin-left: auto; }
-/* a tiny stagger so the actions arrive as a sequence, not a block */
-.caption.more .action-row > * { animation: act-in 0.36s var(--spring-soft) both; }
-.caption.more .action-row > :nth-child(2) { animation-delay: 0.02s; }
-.caption.more .action-row > :nth-child(3) { animation-delay: 0.04s; }
-.caption.more .action-row > :nth-child(4) { animation-delay: 0.06s; }
-.caption.more .action-row > :nth-child(5) { animation-delay: 0.08s; }
-@keyframes act-in { from { opacity: 0; transform: translateX(6px); } }
-
+/* focus is shown in the text colour (white on dark, ink on light), never in blue */
 button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 1.5px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -539,7 +501,6 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 .back-btn svg { transition: transform 0.3s var(--spring-soft); }
 .back-btn:hover svg { transform: translateX(-1.5px); }
 .back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
-.icon-btn.back { margin-right: -2px; }
 .sheet-body, .context .picker {
   overflow-y: auto;
   padding: 2px 14px 16px;
@@ -583,7 +544,7 @@ select option { color: #1d1d22; }
   transition: background 0.2s, box-shadow 0.2s;
 }
 .select-btn:hover { background: var(--hair); }
-.select-btn[aria-expanded="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+.select-btn[aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--focus); }
 .select-btn span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-btn svg { width: 14px; height: 14px; flex: none; opacity: 0.6; transition: transform 0.3s var(--spring-soft); }
 .select-btn[aria-expanded="true"] svg { transform: rotate(180deg); }

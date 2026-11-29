@@ -219,9 +219,8 @@ def export(root):
     with open(os.path.join(root, "ui", "luna-sheet.json"), "w") as fh:
         import json
         json.dump({"w": w, "h": h, "frames": [f"{n}_{i}" for n, i, _ in order]}, fh)
-    # face for the chat avatar and app icons
+    # her face, for the app icons
     face = [r[8:19] for r in grid(to_black(SIT))[:9]]
-    render(face, 1, BLACK_PAL).save(os.path.join(root, "ui", "luna-face.png"))
     icons = os.path.join(root, "src-tauri", "icons")
     def icon(size):
         n = max(1, size // 11)

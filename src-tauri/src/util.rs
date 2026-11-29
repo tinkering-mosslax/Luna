@@ -184,26 +184,6 @@ pub fn quiet_mode() -> bool {
     }
 }
 
-/// Windows 11 (build 22000+) draws real acrylic glass behind the chat bubble.
-pub fn has_acrylic() -> bool {
-    #[cfg(windows)]
-    {
-        use winreg::enums::HKEY_LOCAL_MACHINE;
-        use winreg::RegKey;
-        RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
-            .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
-            .ok()
-            .and_then(|b| b.trim().parse::<u32>().ok())
-            .map(|b| b >= 22000)
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 /// Where Orca is installed: (app, bundled `orca` CLI). Looks at the setting, Orca's usual
 /// install folders and Windows' list of installed apps.
 pub fn find_orca(override_path: &str) -> (Option<PathBuf>, Option<PathBuf>) {
@@ -431,19 +411,6 @@ pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale:
     (x.round() as i32, y.round() as i32, up, (head - x) / scale)
 }
 
-#[cfg(test)]
-mod orca_cli_tests {
-    use super::count_agents;
-    use serde_json::json;
-
-    #[test]
-    fn reads_how_many_agents_orca_has_open() {
-        assert_eq!(count_agents(&json!({"result": {"agents": [{"id": "a"}, {"id": "b"}], "truncated": false}})), 2);
-        assert_eq!(count_agents(&json!({"agents": []})), 0);
-        // something we don't understand never counts as "none open"
-        assert_eq!(count_agents(&json!({"ok": true})), usize::MAX);
-    }
-}
 
 /// Your main display's scaling (125% = 1.25): the one scale Luna and her bubbles use on
 /// every screen, so they never change size when moving between screens.
@@ -470,5 +437,19 @@ pub fn log(msg: &str) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
+}
+
+#[cfg(test)]
+mod orca_cli_tests {
+    use super::count_agents;
+    use serde_json::json;
+
+    #[test]
+    fn reads_how_many_agents_orca_has_open() {
+        assert_eq!(count_agents(&json!({"result": {"agents": [{"id": "a"}, {"id": "b"}], "truncated": false}})), 2);
+        assert_eq!(count_agents(&json!({"agents": []})), 0);
+        // something we don't understand never counts as "none open"
+        assert_eq!(count_agents(&json!({"ok": true})), usize::MAX);
     }
 }

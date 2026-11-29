@@ -368,7 +368,7 @@ impl Companion {
             if to_say.is_none() && idle < 120.0 {
                 let active = now.duration_since(s.active_since);
                 let since = |t: Option<Instant>| t.map(|t| now.duration_since(t)).unwrap_or(active);
-                if (hour >= 23 || hour < 4) && active > Duration::from_secs(20 * 60) {
+                if !(4..23).contains(&hour) && active > Duration::from_secs(20 * 60) {
                     to_say = Some(Moment::LateNight);
                 } else if active > Duration::from_secs(90 * 60) && since(s.last_stretch) > Duration::from_secs(90 * 60) {
                     s.last_stretch = Some(now);
@@ -390,7 +390,7 @@ impl Companion {
                     let active = now.duration_since(s.active_since).as_secs() / 60;
                     let mut lines = hover_lines(hour, active, s.done_today, &s.agent, false);
                     lines.extend(["*stretches*".to_string(), "*yawns*".into(), "Need anything?".into()]);
-                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() / 1000).unwrap_or(0);
+                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_micros()).unwrap_or(0);
                     let n = seed as usize % lines.len();
                     ambient = Some(lines[n].clone());
                 }
@@ -457,7 +457,7 @@ pub fn reply_preview(text: &str) -> Option<String> {
             Some(i) if i > 30 => cut[..i].to_string(),
             _ => cut,
         };
-        out = format!("{}…", cut.trim_end_matches(|c: char| c == ',' || c == ';' || c == ':' || c == ' '));
+        out = format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']));
     }
     Some(out)
 }
