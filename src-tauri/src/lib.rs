@@ -386,7 +386,8 @@ static LAST_ANCHOR: Mutex<Option<(&'static str, i64)>> = Mutex::new(None);
 
 /// Where the bubble window goes: its bottom edge on Luna's head so the tail touches her
 /// (or hanging below her if there's no room above), kept on her monitor.
-fn bubble_placement(app: &AppHandle) -> Option<(f64, f64, Anchor)> {
+/// Returns the window's top-left in physical pixels (exact on any monitor, whatever its scaling).
+fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
     let (cx, cy, cw, ch, (wx, wy, ww, wh), scale) = cat_geometry(app)?;
     let (bw, bh) = (BUBBLE_W * scale, BUBBLE_H * scale);
     let head = cx as f64 + cw as f64 / 2.0;
@@ -398,13 +399,16 @@ fn bubble_placement(app: &AppHandle) -> Option<(f64, f64, Anchor)> {
     } else {
         (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), "below")
     };
-    Some((x / scale, y / scale, Anchor { side, tail: (head - x) / scale }))
+    Some((x.round() as i32, y.round() as i32, Anchor { side, tail: (head - x) / scale }))
 }
+
+/// The bubble's own rectangle inside its window (logical pixels), reported by the page.
+static BUBBLE_HIT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 
 /// Keep the bubble with Luna when she moves (carried, flicked, or riding a window).
 fn follow_cat(app: &AppHandle) {
     let (Some(w), Some((x, y, a))) = (app.get_webview_window("chat"), bubble_placement(app)) else { return };
-    let _ = w.set_position(Position::Logical(tauri::LogicalPosition::new(x, y)));
+    let _ = w.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
     let key = (a.side, (a.tail * 2.0).round() as i64);
     let mut last = LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
     if *last != Some(key) {
@@ -413,21 +417,36 @@ fn follow_cat(app: &AppHandle) {
     }
 }
 
-/// While the bubble is open, watch where Luna is and bring the bubble along.
+/// While the bubble is open: keep it on Luna, and let clicks fall through the see-through
+/// part of its window (only the bubble itself takes the mouse).
 fn start_follower(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut last = None;
-        while app.get_webview_window("chat").is_some() {
-            let now = cat_geometry(&app).map(|g| (g.0, g.1, g.2, g.3));
-            if now != last {
-                if last.is_some() {
-                    follow_cat(&app);
+        let mut placed = None;
+        let mut ignoring = false;
+        while let Some(w) = app.get_webview_window("chat") {
+            let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
+            let actual = w.outer_position().ok().map(|p| (p.x, p.y));
+            if want.is_some() && (want != placed || actual != want) {
+                follow_cat(&app);
+                placed = want;
+            }
+            #[cfg(windows)]
+            {
+                let hit = *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner());
+                if let (Some((rx, ry, rw, rh)), Some((px, py)), Some(c)) = (hit, actual, util::cursor_pos()) {
+                    let s = w.scale_factor().unwrap_or(1.0);
+                    let (lx, ly) = ((c.0 - px) as f64 / s, (c.1 - py) as f64 / s);
+                    let inside = lx >= rx && lx <= rx + rw && ly >= ry && ly <= ry + rh;
+                    if inside == ignoring {
+                        ignoring = !inside;
+                        let _ = w.set_ignore_cursor_events(ignoring);
+                    }
                 }
-                last = now;
             }
             std::thread::sleep(Duration::from_millis(16));
         }
+        *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     });
 }
 
@@ -462,9 +481,14 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
         .focused(true)
         .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y, _)) = place {
-        b = b.position(x, y);
+        // a first guess in logical pixels; corrected to exact physical pixels right below
+        let sc = cat_geometry(app).map(|g| g.5).unwrap_or(1.0);
+        b = b.position(x as f64 / sc, y as f64 / sc);
     }
     let win = b.build().map_err(|e| e.to_string())?;
+    if let Some((x, y, _)) = place {
+        let _ = win.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    }
     start_follower(app);
     {
         let agent = app.state::<SharedAgent>();
@@ -520,27 +544,11 @@ fn toggle_chat_window(app: &AppHandle) {
 
 type R<T> = Result<T, String>;
 
-/// Only this rectangle of the bubble window takes clicks (and paints); everything else is
-/// click-through. Logical pixels, relative to the window.
+/// Where the bubble is inside its window (logical pixels). Outside it the window lets the
+/// mouse through to whatever is underneath.
 #[tauri::command]
-fn bubble_region(app: AppHandle, x: f64, y: f64, w: f64, h: f64) -> R<()> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
-        let win = app.get_webview_window("chat").ok_or("no bubble")?;
-        let s = win.scale_factor().unwrap_or(1.0);
-        let hwnd = win.hwnd().map_err(|e| e.to_string())?;
-        let (l, t) = ((x * s).floor() as i32, (y * s).floor() as i32);
-        let (r, b) = (((x + w) * s).ceil() as i32, ((y + h) * s).ceil() as i32);
-        unsafe {
-            let rgn = CreateRectRgn(l, t, r, b);
-            // the window takes ownership of the region
-            SetWindowRgn(hwnd.0 as _, rgn, 1);
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = (app, x, y, w, h);
-    Ok(())
+fn bubble_region(x: f64, y: f64, w: f64, h: f64) {
+    *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y, w, h));
 }
 
 #[tauri::command]

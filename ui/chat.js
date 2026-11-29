@@ -128,7 +128,10 @@
   const shortName = (id) => (id === "claude" ? "Claude" : agentName(id));
   function updateNote() {
     const w = worktrees.find((x) => x.path === sel.worktree);
-    els.input.placeholder = w ? `Ask ${shortName(sel.agent)} about ${w.name}…` : `Ask ${shortName(sel.agent)}…`;
+    const p = projects.find((x) => x.path === sel.project);
+    // always the project's name: worktree names are often just a branch ("main")
+    const where = p ? p.name : w ? w.name : "";
+    els.input.placeholder = where ? `Ask ${shortName(sel.agent)} about ${where}…` : `Ask ${shortName(sel.agent)}…`;
     let how;
     if (isCustom(sel.agent)) how = "one message at a time";
     else if (sel.agent === "pi") how = "runs commands without asking";
@@ -560,7 +563,7 @@
   let closing = false;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
-  const TAIL = 11, GAP = 12, TOP = 20, SHADOW = 24;
+  const TAIL = 11, GAP = 12, TOP = 20;
   const maxH = () => window.innerHeight - GAP - TOP;
 
   // The bubble's height follows its content with a spring (interruptible: a new target
@@ -605,8 +608,8 @@
   }
   new ResizeObserver(retarget).observe(contentEl);
 
-  // Only the bubble (plus room for its shadow) takes clicks; the rest of the window is
-  // see-through *and* click-through.
+  // Only the bubble itself takes the mouse; elsewhere the window lets clicks through to
+  // whatever is underneath (Luna's app does the hit-testing with this rectangle).
   let regionQueued = false, lastRegion = "";
   function scheduleRegion() {
     if (regionQueued) return;
@@ -614,12 +617,11 @@
     requestAnimationFrame(() => {
       regionQueued = false;
       const below = stageEl.dataset.side === "below";
-      const h = Math.max(H, target); // lead the growth so nothing is ever clipped
-      const x = bubbleEl.offsetLeft - SHADOW;
-      const w = bubbleEl.offsetWidth + SHADOW * 2;
-      // the bubble, its tail down to Luna, and room for the soft shadow
-      const rh = GAP + h + SHADOW;
-      const y = below ? 0 : window.innerHeight - rh;
+      const h = Math.max(H, target); // lead the growth so the new part is clickable at once
+      const x = bubbleEl.offsetLeft - 2;
+      const w = bubbleEl.offsetWidth + 4;
+      const y = below ? GAP - TAIL : window.innerHeight - GAP - h - 2;
+      const rh = h + TAIL + 2;
       const key = [x, y, w, rh].map(Math.round).join(",");
       if (key === lastRegion) return;
       lastRegion = key;
