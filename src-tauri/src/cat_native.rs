@@ -960,8 +960,14 @@ fn smin(a: f64, b: f64, k: f64) -> f64 {
 #[derive(Clone, Copy, PartialEq)]
 pub struct BubbleTheme {
     pub surface: [u8; 3],
+    /// How solid the glass is (the rest of what's behind shows through).
+    pub glass: f64,
+    /// A soft light falling on the top of the glass, and a bright rim along its upper edge.
+    pub sheen: f64,
+    pub rim: f64,
     pub ink: [u8; 3],
     pub muted: [u8; 3],
+    pub accent: [u8; 3],
     pub edge: ([u8; 3], f64),
     pub shadow: f64,
 }
@@ -969,9 +975,29 @@ pub struct BubbleTheme {
 impl BubbleTheme {
     pub fn new(dark: bool) -> BubbleTheme {
         if dark {
-            BubbleTheme { surface: [40, 40, 45], ink: [243, 243, 245], muted: [160, 160, 168], edge: ([255, 255, 255], 0.16), shadow: 0.5 }
+            BubbleTheme {
+                surface: [34, 34, 39],
+                glass: 0.74,
+                sheen: 0.07,
+                rim: 0.22,
+                ink: [244, 244, 246],
+                muted: [170, 170, 178],
+                accent: [100, 175, 255],
+                edge: ([255, 255, 255], 0.13),
+                shadow: 0.42,
+            }
         } else {
-            BubbleTheme { surface: [252, 252, 253], ink: [28, 28, 33], muted: [120, 120, 128], edge: ([0, 0, 0], 0.16), shadow: 0.2 }
+            BubbleTheme {
+                surface: [250, 250, 252],
+                glass: 0.76,
+                sheen: 0.4,
+                rim: 0.85,
+                ink: [24, 24, 30],
+                muted: [110, 110, 120],
+                accent: [10, 122, 245],
+                edge: ([0, 0, 0], 0.13),
+                shadow: 0.18,
+            }
         }
     }
 }
@@ -991,6 +1017,10 @@ pub struct BubbleShape {
     pub scale: f64,
     pub opacity: f64,
     pub dpi: f64,
+    /// 0..1: lifted toward you (hover): a deeper, softer shadow.
+    pub lift: f64,
+    /// 0..1: an accent-coloured rim (hover).
+    pub ring: f64,
 }
 
 impl BubbleShape {
@@ -1011,30 +1041,51 @@ impl BubbleShape {
         let to_canvas = |x: f64, y: f64| (o.0 + (x - o.0) * sc, o.1 + (y - o.1) * sc);
         let (x0, y0) = to_canvas(self.x - m, self.y - m);
         let (x1, y1) = to_canvas(self.x + self.w + m, self.tip.1.max(self.y + self.h) + m);
-        let shadow_dy = 3.0 * self.dpi;
-        let blur = 7.0 * self.dpi;
+        let shadow_dy = (3.0 + 3.0 * self.lift) * self.dpi;
+        let blur = (7.0 + 5.0 * self.lift) * self.dpi;
+        let shadow_a = theme.shadow * (1.0 + 0.6 * self.lift);
+        let top = o.1 + (self.y - o.1) * sc;
+        let height = (self.h * sc).max(1.0);
         for py in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(cv.h) {
+            // 0 at the top of the bubble, 1 at the bottom (for the light on the glass)
+            let t = ((py as f64 + 0.5 - top) / height).clamp(0.0, 1.0);
             for px in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(cv.w) {
                 // back into the bubble's own (unscaled) space
                 let (sx, sy) = (o.0 + (px as f64 + 0.5 - o.0) / sc, o.1 + (py as f64 + 0.5 - o.1) / sc);
                 let d = self.sd(sx, sy) * sc;
                 let dst = &mut cv.px[(py * cv.w + px) as usize];
-                // soft shadow, a little below
-                let ds = self.sd(sx, sy - shadow_dy / sc) * sc;
-                if ds < blur {
-                    let t = ((ds + blur * 0.35) / (blur * 1.35)).clamp(0.0, 1.0);
-                    let a = (1.0 - smoothstep(t)) * theme.shadow * self.opacity;
-                    over(dst, pm([0, 0, 0, 255], (a * 255.0) as u8));
+                // soft shadow, a little below, only outside the glass (it would muddy it)
+                let outside = (d + 0.5).clamp(0.0, 1.0);
+                if outside > 0.0 {
+                    let ds = self.sd(sx, sy - shadow_dy / sc) * sc;
+                    if ds < blur {
+                        let u = ((ds + blur * 0.35) / (blur * 1.35)).clamp(0.0, 1.0);
+                        let a = (1.0 - smoothstep(u)) * shadow_a * self.opacity * outside;
+                        over(dst, pm([0, 0, 0, 255], (a * 255.0) as u8));
+                    }
                 }
                 if d < 1.0 {
-                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    let cov = (0.5 - d).clamp(0.0, 1.0) * self.opacity;
                     let c = theme.surface;
-                    over(dst, pm([c[0], c[1], c[2], 255], (cov * self.opacity * 255.0) as u8));
-                    // hairline just inside the edge, for definition on any background
-                    let edge = (1.0 - (d + 0.6).abs()).clamp(0.0, 1.0) * theme.edge.1;
-                    if edge > 0.0 {
+                    over(dst, pm([c[0], c[1], c[2], 255], (cov * theme.glass * 255.0) as u8));
+                    // light on the upper part of the glass
+                    let sheen = theme.sheen * (1.0 - t).powi(2) * cov;
+                    if sheen > 0.003 {
+                        over(dst, pm([255, 255, 255, 255], (sheen * 255.0) as u8));
+                    }
+                    // the edge: a bright rim on top fading down, a faint hairline all round
+                    let ring = (1.0 - (d + 0.7).abs()).clamp(0.0, 1.0);
+                    if ring > 0.0 {
                         let e = theme.edge.0;
-                        over(dst, pm([e[0], e[1], e[2], 255], (edge * self.opacity * 255.0) as u8));
+                        over(dst, pm([e[0], e[1], e[2], 255], (ring * theme.edge.1 * self.opacity * 255.0) as u8));
+                        let rim = ring * theme.rim * (1.0 - t).powf(1.5) * self.opacity;
+                        if rim > 0.003 {
+                            over(dst, pm([255, 255, 255, 255], (rim * 255.0) as u8));
+                        }
+                        if self.ring > 0.0 {
+                            let a = theme.accent;
+                            over(dst, pm([a[0], a[1], a[2], 255], (ring * 0.6 * self.ring * self.opacity * 255.0) as u8));
+                        }
                     }
                 }
             }
@@ -1080,6 +1131,72 @@ pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th:
             over(&mut cv.px[(py * cv.w + px) as usize], pm([ink[0], ink[1], ink[2], 255], (a * 255.0) as u8));
         }
     }
+}
+
+/// The icons in Luna's menu, drawn as smooth strokes (no icon font needed).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Chat,
+    Orca,
+    Settings,
+}
+
+fn sd_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (pa, ba) = ((p.0 - a.0, p.1 - a.1), (b.0 - a.0, b.1 - a.1));
+    let h = ((pa.0 * ba.0 + pa.1 * ba.1) / (ba.0 * ba.0 + ba.1 * ba.1)).clamp(0.0, 1.0);
+    (pa.0 - ba.0 * h).hypot(pa.1 - ba.1 * h)
+}
+
+/// Draw `icon` centred at (cx, cy); `unit` is the size of one icon unit (the icons are
+/// designed on a 20-unit grid), `color` mixes toward the accent as it's hovered.
+pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, color: [u8; 3], opacity: f64) {
+    let half = 11.0 * unit;
+    let stroke = 0.85; // half the stroke width, in units
+    for py in ((cy - half).floor() as i32).max(0)..((cy + half).ceil() as i32).min(cv.h) {
+        for px in ((cx - half).floor() as i32).max(0)..((cx + half).ceil() as i32).min(cv.w) {
+            let p = ((px as f64 + 0.5 - cx) / unit, (py as f64 + 0.5 - cy) / unit);
+            // distance to the drawing's strokes (`line`) and to its filled parts (`fill`)
+            let (line, fill) = match icon {
+                Icon::Chat => {
+                    let body = sd_round_rect(p.0, p.1, 0.0, -1.2, 7.4, 5.4, 3.6).abs();
+                    let tail = sd_segment(p, (-3.4, 4.2), (-5.0, 7.4)).min(sd_segment(p, (-5.0, 7.4), (0.2, 4.2)));
+                    let dots = [-3.2, 0.0, 3.2].iter().map(|x| (p.0 - x).hypot(p.1 + 1.2) - 1.05).fold(f64::MAX, f64::min);
+                    // keep the tail's join clean: hide the outline where the tail leaves it
+                    let gap = if p.1 > 3.0 && p.0 > -4.0 && p.0 < 0.0 { f64::MAX } else { body };
+                    (gap.min(tail), dots)
+                }
+                Icon::Orca => {
+                    // a window with an arrow leaving its top-right corner: "open in"
+                    let frame = sd_round_rect(p.0, p.1, -1.0, 1.0, 6.2, 6.2, 2.4).abs();
+                    let frame = if p.0 > 0.6 && p.1 < -0.6 { f64::MAX } else { frame };
+                    let arrow = sd_segment(p, (-0.6, 0.6), (6.8, -6.8))
+                        .min(sd_segment(p, (1.8, -6.8), (6.8, -6.8)))
+                        .min(sd_segment(p, (6.8, -6.8), (6.8, -1.8)));
+                    (frame.min(arrow), f64::MAX)
+                }
+                Icon::Settings => {
+                    // two sliders
+                    let k1 = (p.0 - 2.6).hypot(p.1 + 3.6) - 2.3;
+                    let k2 = (p.0 + 2.6).hypot(p.1 - 3.6) - 2.3;
+                    let l1 = sd_segment(p, (-7.5, -3.6), (7.5, -3.6)).max(0.9 - k1);
+                    let l2 = sd_segment(p, (-7.5, 3.6), (7.5, 3.6)).max(0.9 - k2);
+                    (l1.min(l2).min(k1.abs()).min(k2.abs()), f64::MAX)
+                }
+            };
+            let d = (line - stroke).min(fill) * unit;
+            let cov = (0.5 - d).clamp(0.0, 1.0) * opacity;
+            if cov > 0.0 {
+                over(&mut cv.px[(py * cv.w + px) as usize], pm([color[0], color[1], color[2], 255], (cov * 255.0) as u8));
+            }
+        }
+    }
+}
+
+/// Mix two colours (t = 0 gives `a`).
+pub fn mix(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
 }
 
 /// A filled anti-aliased dot.
@@ -1320,11 +1437,14 @@ mod win {
         last_active: Instant,
         /// Shown above her instead of below (no room under her).
         above: bool,
+        /// How "hovered" each bubble is, 0..1, eased toward the pointer's closeness.
+        hov: [f64; 3],
+        hov_at: Instant,
+        settled: bool,
     }
 
     const MENU_LABELS: [&str; 3] = ["Chat", "Open Orca", "Settings"];
-    /// Segoe Fluent Icons / MDL2 Assets: Message, OpenInNewWindow, Settings.
-    const MENU_ICONS: [&str; 3] = ["\u{E8BD}", "\u{E8A7}", "\u{E713}"];
+
 
     struct Bubble {
         text: String,
@@ -1613,7 +1733,7 @@ mod win {
             let d = 40.0 * self.dpi;
             let below_bottom = (cy + ch) as f64 + 10.0 * self.dpi + d + 34.0 * self.dpi;
             let above = below_bottom > self.area.y + self.area.h;
-            self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above });
+            self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above, hov: [0.0; 3], hov_at: now, settled: false });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
         }
@@ -1629,6 +1749,13 @@ mod win {
 
         fn menu_open(&self) -> bool {
             self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false)
+        }
+
+        /// The pointer is around the menu, so its bubbles follow it every frame.
+        fn pointer_near_menu(&self) -> bool {
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe { GetCursorPos(&mut pt) };
+            self.menu_hits.iter().any(|(cx, cy, r)| (pt.x as f64 - cx).hypot(pt.y as f64 - cy) < r * 3.0)
         }
 
         /// Which menu button is at this screen point.
@@ -1730,12 +1857,7 @@ mod win {
                     || self.brain.animating(now)
                     || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
                     || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
-                    || self.menu.as_ref().map(|m| {
-                        now - m.since < Duration::from_millis(700)
-                            || m.closing.is_some()
-                            || m.hover.map(|(_, t)| now - t < Duration::from_millis(500)).unwrap_or(false)
-                            || m.unhover.map(|(_, t)| now - t < Duration::from_millis(500)).unwrap_or(false)
-                    }).unwrap_or(false))
+                    || self.menu.as_ref().map(|m| now - m.since < Duration::from_millis(700) || m.closing.is_some() || !m.settled || self.pointer_near_menu()).unwrap_or(false))
         }
 
         fn next_wait(&self, now: Instant) -> Duration {
@@ -1969,7 +2091,7 @@ mod win {
                     m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                     m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
                     m.unhover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
-                    m.pressed,
+                    (m.pressed, m.hov.map(|h| (h * 200.0) as i32)),
                     self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
                 )
             });
@@ -2016,6 +2138,8 @@ mod win {
                     _ => (1.0, 1.0),
                 };
                 BubbleShape {
+                    lift: 0.0,
+                    ring: 0.0,
                     x: bx,
                     y: by,
                     w: bw,
@@ -2036,9 +2160,35 @@ mod win {
                 r: f64,
                 scale: f64,
                 opacity: f64,
+                hov: f64,
             }
             let mut btns: Vec<Btn> = Vec::new();
             let mut menu_label: Option<(usize, f64)> = None;
+            // ease each bubble's hover toward how close the pointer is to it
+            let hits = self.menu_hits.clone();
+            if let Some(m) = self.menu.as_mut() {
+                let mut pt = POINT { x: 0, y: 0 };
+                unsafe { GetCursorPos(&mut pt) };
+                let dt = (now - m.hov_at).as_secs_f64().min(0.05);
+                m.hov_at = now;
+                let k = 1.0 - (-dt * 16.0).exp();
+                let mut settled = true;
+                for i in 0..3 {
+                    let target = match (hits.get(i), m.closing) {
+                        (Some(&(cx_, cy_, r)), None) => {
+                            let d = ((pt.x as f64 - cx_).hypot(pt.y as f64 - cy_) - r * 0.55).max(0.0);
+                            (-(d / (r * 1.2)).powi(2)).exp()
+                        }
+                        _ => 0.0,
+                    };
+                    let target = if self.reduced_motion { 0.0 } else { target };
+                    m.hov[i] += (target - m.hov[i]) * k;
+                    if (target - m.hov[i]).abs() > 0.004 {
+                        settled = false;
+                    }
+                }
+                m.settled = settled;
+            }
             if let Some(m) = &self.menu {
                 let d = 40.0 * dpi;
                 let gap = 14.0 * dpi;
@@ -2062,23 +2212,21 @@ mod win {
                         op *= 1.0 - e;
                     }
                     let mut scale = 0.4 + 0.6 * p;
-                    if let Some((h, t)) = m.hover {
-                        if h == i {
-                            scale *= 1.0 + 0.08 * spring((now - t).as_secs_f64());
-                            menu_label = Some((i, smoothstep((now - t).as_secs_f64() / 0.12) * op));
-                        }
-                    }
-                    if let Some((h, t)) = m.unhover {
-                        if h == i && m.hover.map(|(j, _)| j != i).unwrap_or(true) {
-                            scale *= 1.0 + 0.08 * (1.0 - spring((now - t).as_secs_f64()));
+                    // swell toward the pointer, Dock-style, eased (see `hov` below)
+                    let h = m.hov[i];
+                    scale *= 1.0 + 0.12 * h;
+                    if h > 0.3 && m.closing.is_none() && Some(i) == m.hover.map(|(j, _)| j).or(Some(i)) {
+                        let lo = smoothstep((h - 0.3) / 0.45) * op;
+                        if menu_label.map(|(_, o)| lo > o).unwrap_or(true) {
+                            menu_label = Some((i, lo));
                         }
                     }
                     if m.pressed == Some(i) {
                         scale *= 0.92;
                     }
                     let k_in = 0.25 + 0.75 * p; // slides out from her centre
-                    let c = (origin.0 + (home.0 - origin.0) * k_in, origin.1 + (home.1 - origin.1) * k_in);
-                    btns.push(Btn { cx: c.0, cy: c.1, r: d / 2.0, scale, opacity: op.clamp(0.0, 1.0) });
+                    let c = (origin.0 + (home.0 - origin.0) * k_in, origin.1 + (home.1 - origin.1) * k_in - 3.0 * dpi * m.hov[i]);
+                    btns.push(Btn { cx: c.0, cy: c.1, r: d / 2.0, scale, opacity: op.clamp(0.0, 1.0), hov: m.hov[i] });
                 }
             }
             self.menu_hits = btns.iter().map(|b| (b.cx, b.cy, b.r * b.scale)).collect();
@@ -2186,7 +2334,9 @@ mod win {
                         continue;
                     }
                     let r = b.r;
-                    let sh = BubbleShape {
+                    let mut sh = BubbleShape {
+                        lift: 0.0,
+                        ring: 0.0,
                         x: b.cx - dx - r,
                         y: b.cy - dy - r,
                         w: 2.0 * r,
@@ -2198,11 +2348,12 @@ mod win {
                         opacity: b.opacity,
                         dpi,
                     };
+                    sh.lift = b.hov;
+                    sh.ring = b.hov;
                     sh.paint(&mut cv, &theme);
-                    if let Some((cov, tw, th)) = self.glyphs_in(MENU_ICONS[i], 15.0, 400, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]) {
-                        let (tx, ty) = (b.cx - dx - tw as f64 / 2.0, b.cy - dy - th as f64 / 2.0);
-                        paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, theme.ink, !self.dark);
-                    }
+                    let icon = [Icon::Chat, Icon::Orca, Icon::Settings][i];
+                    let color = mix(theme.ink, theme.accent, b.hov);
+                    paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.95 * dpi * b.scale, color, b.opacity);
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
                         let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
                         let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
@@ -2220,6 +2371,8 @@ mod win {
                         let ly = if above { b.cy - b.r - 8.0 * dpi - ph } else { b.cy + b.r + 8.0 * dpi };
                         let lx = (b.cx - pw / 2.0).clamp(left as f64 + 2.0, right as f64 - pw - 2.0);
                         let sh = BubbleShape {
+                            lift: 0.0,
+                            ring: 0.0,
                             x: lx - dx,
                             y: ly - dy,
                             w: pw,
@@ -2975,7 +3128,15 @@ mod bubble_preview {
             for y in 0..h {
                 for x in 0..w {
                     let t = x as f64 / w as f64;
-                    let (r, g, b) = if dark { (30.0 + 20.0 * t, 36.0, 52.0 + 10.0 * t) } else { (122.0 + 60.0 * t, 160.0, 200.0 + 17.0 * t) };
+                    let (mut r, mut g, mut b) = if dark { (30.0 + 20.0 * t, 36.0, 52.0 + 10.0 * t) } else { (122.0 + 60.0 * t, 160.0, 200.0 + 17.0 * t) };
+                    // some "window content" stripes behind, to see the glass
+                    if (y / 14) % 2 == 0 && x % 300 < 220 {
+                        let k = if dark { 1.6 } else { 0.8 };
+                        r *= k;
+                        g *= k;
+                        b *= k;
+                    }
+                    let (r, g, b) = (r.min(255.0), g.min(255.0), b.min(255.0));
                     px[(y * w + x) as usize] = 0xff00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
                 }
             }
@@ -2993,6 +3154,8 @@ mod bubble_preview {
                 let (bw, bh) = (tw as f64 + extra + 2.0 * pad_x, th as f64 + 2.0 * pad_y);
                 let tip = (x0 + bw / 2.0, 220.0);
                 let sh = BubbleShape {
+                    lift: 0.0,
+                    ring: 0.0,
                     x: x0,
                     y: tip.1 - 6.0 * dpi - bh,
                     w: bw,
@@ -3026,10 +3189,13 @@ mod bubble_preview {
             for i in 0..3 {
                 let r = 20.0 * dpi;
                 let (cx, cy) = (1450.0 + i as f64 * (2.0 * r + 14.0 * dpi), 60.0);
-                let sc = if i == 1 { 1.08 } else { 1.0 };
-                let sh = BubbleShape { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: sc, opacity: 1.0, dpi };
+                let hov = [0.08, 1.0, 0.1][i];
+                let sc = 1.0 + 0.12 * hov;
+                let mut sh = BubbleShape { lift: 0.0, ring: 0.0, x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: sc, opacity: 1.0, dpi };
+                sh.lift = hov;
+                sh.ring = hov;
                 sh.paint(&mut cv, &theme);
-                paint_dot(&mut cv, cx, cy, 5.0 * dpi * sc, theme.ink, 0.85);
+                paint_icon(&mut cv, [Icon::Chat, Icon::Orca, Icon::Settings][i], cx, cy, 0.95 * dpi * sc, mix(theme.ink, theme.accent, hov), 1.0);
                 if i == 0 {
                     let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
                     paint_dot(&mut cv, bx, by, 4.5 * dpi, theme.surface, 1.0);
@@ -3039,7 +3205,7 @@ mod bubble_preview {
                     let (pw, ph) = (lw as f64 + 18.0 * dpi, lh as f64 + 8.0 * dpi);
                     let lx = cx - pw / 2.0;
                     let ly = cy + r * sc + 8.0 * dpi;
-                    let l = BubbleShape { x: lx, y: ly, w: pw, h: ph, r: ph / 2.0, tip: (cx, ly), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
+                    let l = BubbleShape { lift: 0.0, ring: 0.0, x: lx, y: ly, w: pw, h: ph, r: ph / 2.0, tip: (cx, ly), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
                     l.paint(&mut cv, &theme);
                     paint_text(&mut cv, &l, &cov_l, lw, lh, lx + 9.0 * dpi, ly + 4.0 * dpi, theme.ink, !dark);
                 }

@@ -4,12 +4,13 @@
    Clicks outside the bubble go straight through to whatever is underneath (window region). */
 
 :root {
-  --surface: rgba(251, 251, 252, 0.97);
-  --tint-strong: rgba(251, 251, 252, 0.985);
-  --edge: rgba(0, 0, 0, 0.22);
-  --rim: rgba(255, 255, 255, 0.9);
+  /* see-through glass, like Luna's own bubbles: tinted, lit from above, bright rim */
+  --surface: rgba(250, 250, 252, 0.8);
+  --tint-strong: rgba(250, 250, 252, 0.94);
+  --edge: rgba(0, 0, 0, 0.2);
+  --rim: rgba(255, 255, 255, 0.95);
   --rim-soft: rgba(0, 0, 0, 0.06);
-  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 40%);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.08) 45%, rgba(255, 255, 255, 0) 70%);
   --text: #1c1c21;
   --muted: rgba(28, 28, 33, 0.54);
   --hair: rgba(28, 28, 33, 0.075);
@@ -33,12 +34,12 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface: rgba(34, 34, 38, 0.975);
-    --tint-strong: rgba(38, 38, 43, 0.99);
+    --surface: rgba(32, 32, 37, 0.78);
+    --tint-strong: rgba(34, 34, 39, 0.94);
     --edge: rgba(255, 255, 255, 0.2);
-    --rim: rgba(255, 255, 255, 0.07);
-    --rim-soft: rgba(255, 255, 255, 0.06);
-    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 40%);
+    --rim: rgba(255, 255, 255, 0.16);
+    --rim-soft: rgba(255, 255, 255, 0.07);
+    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0) 50%);
     --text: #f3f3f5;
     --muted: rgba(243, 243, 245, 0.56);
     --hair: rgba(255, 255, 255, 0.09);
@@ -297,7 +298,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: inset 0 0 0 1px var(--rim-soft);
   transition: box-shadow 0.2s, background 0.2s;
 }
-.composer-box:focus-within { background: var(--well-strong); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 3px rgba(0, 0, 0, 0.06); }
+.composer-box:focus-within { background: color-mix(in srgb, var(--well-strong) 70%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 3px rgba(0, 0, 0, 0.06); }
 textarea {
   flex: 1;
   resize: none;
