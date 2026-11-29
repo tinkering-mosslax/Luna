@@ -106,7 +106,29 @@ fn sync_cat_chat_open(app: &AppHandle, open: bool) {
     let _ = (native_cat(app), open);
 }
 
-/// Agent status → native cat (busy dots, "!" and "?" bubbles).
+/// "Pi", "Claude", or a custom agent's name (its id is derived from the name).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn agent_display_name(id: &str) -> String {
+    match id {
+        "pi" => "Pi".into(),
+        "claude" => "Claude".into(),
+        other => {
+            let base = other.strip_prefix("custom:").unwrap_or(other).replace('-', " ");
+            let mut c = base.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+#[cfg(windows)]
+fn sync_cat_agent(n: &NativeCat, payload: &Value) {
+    let id = payload["selection"]["agent"].as_str().or_else(|| payload["snapshot"]["selection"]["agent"].as_str());
+    if let Some(id) = id {
+        n.set_agent(&agent_display_name(id));
+    }
+}
+
+/// Agent status → native cat (working dots, "Reply" and "Needs OK" bubbles).
 #[cfg(windows)]
 fn sync_cat_status(n: &NativeCat, payload: &Value) {
     let (busy, unread, waiting) = match payload["kind"].as_str() {
@@ -855,6 +877,7 @@ pub fn run() {
                         #[cfg(windows)]
                         if let Some(n) = cat_slot.get() {
                             sync_cat_status(n, &payload);
+                            sync_cat_agent(n, &payload);
                         }
                         voice.on_chat_event(&payload);
                     }
@@ -881,6 +904,7 @@ pub fn run() {
                     move |m| voice.moment(m),
                 ) {
                     Ok(n) => {
+                        n.set_agent(&agent_display_name(&cfg.last.agent));
                         let _ = slot.set(n);
                         native_started = true;
                     }

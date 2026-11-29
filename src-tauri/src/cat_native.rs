@@ -402,7 +402,7 @@ impl Brain {
         self.on = None;
         self.motion = Motion::Still;
         self.rest = Rest::Sit;
-        self.next_decision = now + self.secs(2.0, 5.0);
+        self.next_decision = now + self.secs(6.0, 14.0);
     }
 
     /// Let go while moving: a quick flick sends her gliding; a gentle release just drops her.
@@ -417,7 +417,7 @@ impl Brain {
                 self.left = velocity.0 < 0.0;
             }
             self.motion = Motion::Glide { vx: velocity.0 * k, vy: velocity.1 * k };
-            self.next_decision = now + self.secs(2.0, 4.0);
+            self.next_decision = now + self.secs(6.0, 14.0);
         } else {
             self.drop_at(now, w);
         }
@@ -449,7 +449,7 @@ impl Brain {
         self.hop_since = None;
         self.dust.push((now, -1));
         self.dust.push((now, 1));
-        self.next_decision = now + self.secs(2.0, 5.0);
+        self.next_decision = now + self.secs(6.0, 14.0);
     }
 
     // ---------- thinking ----------
@@ -476,15 +476,17 @@ impl Brain {
         self.busy_streak += 1;
         if self.busy_streak >= self.nap_after {
             self.busy_streak = 0;
-            self.nap_after = self.range(7.0, 13.0) as u32;
+            self.nap_after = self.range(5.0, 9.0) as u32;
             self.rest = Rest::Sleep;
-            self.next_decision = now + self.secs(18.0, 45.0);
+            self.next_decision = now + self.secs(45.0, 120.0);
             return;
         }
+        // Mostly she rests: a stroll or a hop roughly once a minute, with long sits and naps
+        // in between (each decision below is followed by 10-30 s of sitting, or a nap).
         let r = self.rand();
         let (x, y) = self.pos;
         // Hop onto the window you're using.
-        if i.perch && self.on.is_none() && r < 0.16 {
+        if i.perch && self.on.is_none() && r < 0.08 {
             if let Some(fg) = w.fg.filter(|f| Self::sitting_target(f, w)) {
                 let lo = fg.left + 4.0 * w.dpi;
                 let hi = (fg.right - w.size.0 - 4.0 * w.dpi).max(lo);
@@ -499,7 +501,7 @@ impl Brain {
                 }
             }
         }
-        if r < 0.82 {
+        if r < 0.38 {
             self.sit_streak = 0;
             let target = if self.on.is_some() && self.rand() < 0.45 {
                 // stroll along the window she's sitting on
@@ -551,12 +553,12 @@ impl Brain {
             }
         }
         self.sit_streak += 1;
-        if r < 0.94 {
+        if r < 0.86 {
             self.rest = Rest::Sit;
-            self.next_decision = now + self.secs(1.5, 5.0);
+            self.next_decision = now + self.secs(10.0, 30.0);
         } else {
             self.rest = Rest::Sleep;
-            self.next_decision = now + self.secs(12.0, 30.0);
+            self.next_decision = now + self.secs(30.0, 90.0);
         }
     }
 
@@ -715,7 +717,7 @@ impl Brain {
                 self.pos = p;
                 if vx.hypot(vy) < 25.0 * w.dpi {
                     self.motion = Motion::Still;
-                    self.next_decision = now + self.secs(2.0, 4.0);
+                    self.next_decision = now + self.secs(6.0, 14.0);
                 } else {
                     self.motion = Motion::Glide { vx, vy };
                 }
@@ -748,7 +750,7 @@ impl Brain {
                     } else {
                         self.motion = Motion::Still;
                         self.v = 0.0;
-                        self.next_decision = now + self.secs(0.8, 3.0);
+                        self.next_decision = now + self.secs(6.0, 15.0);
                     }
                 }
             }
@@ -911,6 +913,185 @@ pub fn pm(rgba: [u8; 4], opacity: u8) -> u32 {
     (a << 24) | (c(rgba[0]) << 16) | (c(rgba[1]) << 8) | c(rgba[2])
 }
 
+/// A damped spring from 0 to 1 (response ~0.38 s, a whisper of overshoot), at time `t` s.
+pub fn spring(t: f64) -> f64 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let (resp, zeta): (f64, f64) = (0.38, 0.8);
+    let w = std::f64::consts::TAU / resp;
+    let wd = w * (1.0 - zeta * zeta).sqrt();
+    1.0 - (-zeta * w * t).exp() * ((wd * t).cos() + zeta * w / wd * (wd * t).sin())
+}
+
+/// Signed distance to a rounded rectangle centred at (cx, cy) with half-size (hw, hh).
+fn sd_round_rect(px: f64, py: f64, cx: f64, cy: f64, hw: f64, hh: f64, r: f64) -> f64 {
+    let qx = (px - cx).abs() - hw + r;
+    let qy = (py - cy).abs() - hh + r;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Signed distance to a triangle (Inigo Quilez's formulation).
+fn sd_triangle(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    let sub = |u: (f64, f64), v: (f64, f64)| (u.0 - v.0, u.1 - v.1);
+    let dot = |u: (f64, f64), v: (f64, f64)| u.0 * v.0 + u.1 * v.1;
+    let (e0, e1, e2) = (sub(b, a), sub(c, b), sub(a, c));
+    let (v0, v1, v2) = (sub(p, a), sub(p, b), sub(p, c));
+    let proj = |v: (f64, f64), e: (f64, f64)| {
+        let h = (dot(v, e) / dot(e, e)).clamp(0.0, 1.0);
+        (v.0 - e.0 * h, v.1 - e.1 * h)
+    };
+    let (pq0, pq1, pq2) = (proj(v0, e0), proj(v1, e1), proj(v2, e2));
+    let s = (e0.0 * e2.1 - e0.1 * e2.0).signum();
+    let d0 = (dot(pq0, pq0), s * (v0.0 * e0.1 - v0.1 * e0.0));
+    let d1 = (dot(pq1, pq1), s * (v1.0 * e1.1 - v1.1 * e1.0));
+    let d2 = (dot(pq2, pq2), s * (v2.0 * e2.1 - v2.1 * e2.0));
+    let d = (d0.0.min(d1.0).min(d2.0), d0.1.min(d1.1).min(d2.1));
+    -d.0.sqrt() * d.1.signum()
+}
+
+/// Smooth union: the tail flows into the bubble instead of meeting it at a corner.
+fn smin(a: f64, b: f64, k: f64) -> f64 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+/// Colours for Luna's little speech bubbles, following Windows' light/dark setting.
+#[derive(Clone, Copy, PartialEq)]
+pub struct BubbleTheme {
+    pub surface: [u8; 3],
+    pub ink: [u8; 3],
+    pub muted: [u8; 3],
+    pub edge: ([u8; 3], f64),
+    pub shadow: f64,
+}
+
+impl BubbleTheme {
+    pub fn new(dark: bool) -> BubbleTheme {
+        if dark {
+            BubbleTheme { surface: [40, 40, 45], ink: [243, 243, 245], muted: [160, 160, 168], edge: ([255, 255, 255], 0.16), shadow: 0.5 }
+        } else {
+            BubbleTheme { surface: [252, 252, 253], ink: [28, 28, 33], muted: [120, 120, 128], edge: ([0, 0, 0], 0.16), shadow: 0.2 }
+        }
+    }
+}
+
+/// The shape of a speech bubble with a tail, for drawing.
+#[derive(Clone, Copy, Debug)]
+pub struct BubbleShape {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub r: f64,
+    /// Tail tip (pointing down at Luna's head).
+    pub tip: (f64, f64),
+    pub tail_w: f64,
+    /// Scale about the tail tip, for the pop-in.
+    pub scale: f64,
+    pub opacity: f64,
+    pub dpi: f64,
+}
+
+impl BubbleShape {
+    fn sd(&self, px: f64, py: f64) -> f64 {
+        let body = sd_round_rect(px, py, self.x + self.w / 2.0, self.y + self.h / 2.0, self.w / 2.0, self.h / 2.0, self.r);
+        let base = self.y + self.h - 1.5 * self.dpi;
+        let tail = sd_triangle((px, py), (self.tip.0 - self.tail_w / 2.0, base), (self.tip.0 + self.tail_w / 2.0, base), self.tip);
+        smin(body, tail - 0.6 * self.dpi, 3.0 * self.dpi)
+    }
+
+    /// Paint shadow, surface and hairline edge into a premultiplied canvas.
+    pub fn paint(&self, cv: &mut Canvas, theme: &BubbleTheme) {
+        let m = 12.0 * self.dpi;
+        let (o, sc) = (self.tip, self.scale.max(0.05));
+        let to_canvas = |x: f64, y: f64| (o.0 + (x - o.0) * sc, o.1 + (y - o.1) * sc);
+        let (x0, y0) = to_canvas(self.x - m, self.y - m);
+        let (x1, y1) = to_canvas(self.x + self.w + m, self.tip.1 + m);
+        let shadow_dy = 3.0 * self.dpi;
+        let blur = 7.0 * self.dpi;
+        for py in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(cv.h) {
+            for px in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(cv.w) {
+                // back into the bubble's own (unscaled) space
+                let (sx, sy) = (o.0 + (px as f64 + 0.5 - o.0) / sc, o.1 + (py as f64 + 0.5 - o.1) / sc);
+                let d = self.sd(sx, sy) * sc;
+                let dst = &mut cv.px[(py * cv.w + px) as usize];
+                // soft shadow, a little below
+                let ds = self.sd(sx, sy - shadow_dy / sc) * sc;
+                if ds < blur {
+                    let t = ((ds + blur * 0.35) / (blur * 1.35)).clamp(0.0, 1.0);
+                    let a = (1.0 - smoothstep(t)) * theme.shadow * self.opacity;
+                    over(dst, pm([0, 0, 0, 255], (a * 255.0) as u8));
+                }
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    let c = theme.surface;
+                    over(dst, pm([c[0], c[1], c[2], 255], (cov * self.opacity * 255.0) as u8));
+                    // hairline just inside the edge, for definition on any background
+                    let edge = (1.0 - (d + 0.6).abs()).clamp(0.0, 1.0) * theme.edge.1;
+                    if edge > 0.0 {
+                        let e = theme.edge.0;
+                        over(dst, pm([e[0], e[1], e[2], 255], (edge * self.opacity * 255.0) as u8));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a point in the bubble's own space lands on the canvas.
+    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
+        (self.tip.0 + (x - self.tip.0) * self.scale, self.tip.1 + (y - self.tip.1) * self.scale)
+    }
+}
+
+/// Draw a text coverage mask (from GDI) at (x, y) in bubble space, scaled with the bubble.
+pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool) {
+    let sc = shape.scale.max(0.05);
+    let (cx0, cy0) = shape.map(x, y);
+    let (cx1, cy1) = shape.map(x + tw as f64, y + th as f64);
+    let sample = |u: f64, v: f64| -> f64 {
+        // bilinear, so the text stays smooth while the bubble scales
+        let (u, v) = (u - 0.5, v - 0.5);
+        let (iu, iv) = (u.floor() as i32, v.floor() as i32);
+        let (fu, fv) = (u - iu as f64, v - iv as f64);
+        let g = |a: i32, b: i32| if a >= 0 && b >= 0 && a < tw && b < th { cov[(b * tw + a) as usize] as f64 } else { 0.0 };
+        let top = g(iu, iv) * (1.0 - fu) + g(iu + 1, iv) * fu;
+        let bot = g(iu, iv + 1) * (1.0 - fu) + g(iu + 1, iv + 1) * fu;
+        top * (1.0 - fv) + bot * fv
+    };
+    for py in (cy0.floor() as i32).max(0)..(cy1.ceil() as i32).min(cv.h) {
+        for px in (cx0.floor() as i32).max(0)..(cx1.ceil() as i32).min(cv.w) {
+            let (u, v) = (x + (px as f64 + 0.5 - cx0) / sc - x, y + (py as f64 + 0.5 - cy0) / sc - y);
+            let c = if (sc - 1.0).abs() < 1e-3 {
+                let (a, b) = (u.floor() as i32, v.floor() as i32);
+                if a >= 0 && b >= 0 && a < tw && b < th { cov[(b * tw + a) as usize] as f64 } else { 0.0 }
+            } else {
+                sample(u, v)
+            };
+            if c <= 0.0 {
+                continue;
+            }
+            // dark text on a light bubble reads thin with grayscale coverage: lift it a little
+            let c = if boost { 255.0 * (c / 255.0).powf(0.78) } else { c };
+            let a = c / 255.0 * shape.opacity;
+            over(&mut cv.px[(py * cv.w + px) as usize], pm([ink[0], ink[1], ink[2], 255], (a * 255.0) as u8));
+        }
+    }
+}
+
+/// A filled anti-aliased dot.
+pub fn paint_dot(cv: &mut Canvas, cx: f64, cy: f64, r: f64, rgb: [u8; 3], opacity: f64) {
+    for py in ((cy - r - 1.0).floor() as i32).max(0)..((cy + r + 1.0).ceil() as i32).min(cv.h) {
+        for px in ((cx - r - 1.0).floor() as i32).max(0)..((cx + r + 1.0).ceil() as i32).min(cv.w) {
+            let d = (px as f64 + 0.5 - cx).hypot(py as f64 + 0.5 - cy) - r;
+            let cov = (0.5 - d).clamp(0.0, 1.0) * opacity;
+            if cov > 0.0 {
+                over(&mut cv.px[(py * cv.w + px) as usize], pm([rgb[0], rgb[1], rgb[2], 255], (cov * 255.0) as u8));
+            }
+        }
+    }
+}
+
 /// "Source over" for premultiplied pixels.
 #[inline]
 pub fn over(dst: &mut u32, src: u32) {
@@ -991,7 +1172,7 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, EnumDisplayMonitors, GetDC,
         GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
-        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
+        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_SINGLELINE,
         DT_NOPREFIX, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, HMONITOR, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, TRANSPARENT,
     };
@@ -1016,8 +1197,6 @@ mod win {
     /// Sent after TrackMouseEvent(TME_LEAVE) when the pointer leaves the window.
     const WM_MOUSELEAVE: u32 = 0x02A3;
 
-    const INK: [u8; 4] = [30, 30, 38, 255];
-    const PAPER: [u8; 4] = [252, 250, 246, 255];
     const ZZZ: [u8; 4] = [176, 190, 226, 255];
     const PINK: [u8; 4] = [240, 120, 150, 255];
     const DUST: [u8; 4] = [190, 190, 198, 255];
@@ -1045,6 +1224,8 @@ mod win {
         rect: Mutex<CatRect>,
         home: Mutex<bool>,
         speech: Mutex<Speech>,
+        /// The selected agent's name, for "Chat with Pi".
+        agent: Mutex<String>,
     }
 
     impl Shared {
@@ -1068,6 +1249,13 @@ mod win {
                 s.dur = dur;
             }
             self.wake();
+        }
+        pub fn set_agent(&self, name: &str) {
+            if let Ok(mut a) = self.agent.lock() {
+                if *a != name {
+                    *a = name.to_string();
+                }
+            }
         }
         pub fn rect(&self) -> CatRect {
             self.rect.lock().map(|r| *r).unwrap_or_default()
@@ -1124,9 +1312,9 @@ mod win {
         surface: Option<Surface32>,
         bubble: Option<Bubble>,
         /// Rendered text (coverage mask) cache: (text, dpi) → (mask, w, h)
-        glyph_cache: Option<(String, f64, Vec<u8>, i32, i32)>,
+        glyph_cache: Vec<(String, i32, Vec<u8>, i32, i32)>,
         speech_seq: u64,
-        last_key: Option<(View, Option<String>, i32, i32, u8)>,
+        last_key: Option<(View, String, i32, i32)>,
         pressed: Option<(POINT, (f64, f64))>,
         dragging: bool,
         fg: Option<Surface>,
@@ -1146,6 +1334,11 @@ mod win {
         drag_trail: Vec<(Instant, f64, f64)>,
         /// Windows' "Show animations" is off: she stays put.
         reduced_motion: bool,
+        /// Windows is in dark mode: her speech bubbles follow it.
+        dark: bool,
+        /// The hover label and when it appeared (it fades in).
+        label: Option<(String, Instant)>,
+        epoch: Instant,
     }
 
     thread_local! {
@@ -1158,6 +1351,16 @@ mod win {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Windows' app theme (Settings > Personalisation > Colours).
+    fn theme_is_dark() -> bool {
+        use winreg::enums::HKEY_CURRENT_USER;
+        winreg::RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+            .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+            .map(|v| v == 0)
+            .unwrap_or(false)
     }
 
     fn monitor_area(mon: HMONITOR) -> Area {
@@ -1252,7 +1455,7 @@ mod win {
             // 5x at 150-175%, 6x at 200% (Large gives the previous, bigger size).
             self.k = (3.4 * self.dpi * self.inputs.size.clamp(0.5, 2.0)).floor().clamp(2.0, 16.0) as i32;
             self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
-            self.glyph_cache = None;
+            self.glyph_cache.clear();
             self.last_key = None;
         }
 
@@ -1319,6 +1522,11 @@ mod win {
                         self.fade_from = (self.fade_value(now), now);
                         unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
                     }
+                }
+                let dark = theme_is_dark();
+                if dark != self.dark {
+                    self.dark = dark;
+                    self.last_key = None;
                 }
                 // Respect Windows' "Show animations in Windows" setting.
                 let mut anim: i32 = 1;
@@ -1405,7 +1613,8 @@ mod win {
                 || !self.hidden
                 && (self.dragging
                     || self.brain.animating(now)
-                    || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(220) || now > b.until).unwrap_or(false))
+                    || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
+                    || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false))
         }
 
         fn next_wait(&self, now: Instant) -> Duration {
@@ -1416,6 +1625,14 @@ mod win {
             if let Some(b) = &self.bubble {
                 d = d.min(b.until.saturating_duration_since(now).max(Duration::from_millis(15)));
             }
+            // the working dots breathe smoothly (25 fps is plenty for that, and cheap)
+            if self.bubble.is_none() && matches!(self.brain.status(&self.inputs), Some(Status::Dots)) {
+                d = d.min(Duration::from_millis(40));
+            }
+            // the hover hint appears after a short rest of the pointer
+            if self.brain.hovering && self.label.is_none() {
+                d = d.min(Duration::from_millis(60));
+            }
             d
         }
 
@@ -1423,28 +1640,38 @@ mod win {
             self.frames.iter().find(|(a, _)| *a == id).and_then(|(_, f)| f.get(index.min(f.len().saturating_sub(1))))
         }
 
-        /// Render text with GDI once, as a coverage mask (cached until it changes).
-        fn glyphs(&mut self, text: &str) -> Option<(Vec<u8>, i32, i32)> {
-            if let Some((t, d, m, w, h)) = &self.glyph_cache {
-                if t == text && *d == self.dpi {
-                    return Some((m.clone(), *w, *h));
-                }
+        /// Render text with GDI once, as a coverage mask (a few recent ones are cached).
+        /// Short text is centred on one line; longer text wraps, left-aligned.
+        fn glyphs(&mut self, text: &str, size: f64, weight: i32) -> Option<(Vec<u8>, i32, i32)> {
+            let key_px = (size * self.dpi * 100.0).round() as i32 * 1000 + weight;
+            if let Some((_, _, m, w, h)) = self.glyph_cache.iter().find(|(t, k, ..)| t == text && *k == key_px) {
+                return Some((m.clone(), *w, *h));
             }
             let dpi = self.dpi;
             let wtext: Vec<u16> = text.encode_utf16().collect();
             let out = unsafe {
                 let dc = CreateCompatibleDC(std::ptr::null_mut());
                 let mut lf: LOGFONTW = std::mem::zeroed();
-                lf.lfHeight = -((12.5 * dpi).round() as i32);
-                lf.lfWeight = 600;
+                lf.lfHeight = -((size * dpi).round() as i32);
+                lf.lfWeight = weight;
                 lf.lfQuality = 4; // ANTIALIASED_QUALITY: grayscale edges suit a transparent window
-                let face = wide("Segoe UI");
+                let face = wide("Segoe UI Variable Text");
                 lf.lfFaceName[..face.len()].copy_from_slice(&face);
-                let font = CreateFontIndirectW(&lf);
+                let mut font = CreateFontIndirectW(&lf);
+                if font.is_null() {
+                    let face = wide("Segoe UI");
+                    lf.lfFaceName = [0; 32];
+                    lf.lfFaceName[..face.len()].copy_from_slice(&face);
+                    font = CreateFontIndirectW(&lf);
+                }
                 let old_font = SelectObject(dc, font as HGDIOBJ);
-                let max_w = (210.0 * dpi) as i32;
-                let mut r = RECT { left: 0, top: 0, right: max_w, bottom: 0 };
-                DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_CENTER);
+                let max_w = (230.0 * dpi) as i32;
+                let mut one = RECT { left: 0, top: 0, right: 10_000, bottom: 0 };
+                DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut one, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                let wraps = one.right - one.left > max_w;
+                let flags = if wraps { DT_WORDBREAK | DT_NOPREFIX | DT_LEFT } else { DT_SINGLELINE | DT_NOPREFIX | DT_CENTER };
+                let mut r = RECT { left: 0, top: 0, right: if wraps { max_w } else { one.right }, bottom: 0 };
+                DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r, DT_CALCRECT | flags);
                 let (tw, th) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
                 let mut bi: BITMAPINFO = std::mem::zeroed();
                 bi.bmiHeader = BITMAPINFOHEADER {
@@ -1465,7 +1692,7 @@ mod win {
                     SetBkMode(dc, TRANSPARENT as i32);
                     SetTextColor(dc, 0x00FF_FFFF);
                     let mut r2 = RECT { left: 0, top: 0, right: tw, bottom: th };
-                    DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r2, DT_WORDBREAK | DT_NOPREFIX | DT_CENTER);
+                    DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r2, flags);
                     let px = std::slice::from_raw_parts(bits as *const u32, (tw * th) as usize);
                     let cov: Vec<u8> = px.iter().map(|p| ((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff) as u8).collect();
                     out = Some((cov, tw, th));
@@ -1478,7 +1705,10 @@ mod win {
                 out
             };
             if let Some((m, w, h)) = &out {
-                self.glyph_cache = Some((text.to_string(), dpi, m.clone(), *w, *h));
+                if self.glyph_cache.len() >= 4 {
+                    self.glyph_cache.remove(0);
+                }
+                self.glyph_cache.push((text.to_string(), key_px, m.clone(), *w, *h));
             }
             out
         }
@@ -1529,69 +1759,127 @@ mod win {
             let w = self.world();
             let view = self.brain.view(now, &self.inputs, &w);
             let k = self.k;
-            let u = (k / 2).max(1); // block size for effects and bubble details
             let (cw, ch) = (SPRITE_W as i32 * k, SPRITE_H as i32 * k);
             let cx = self.brain.pos.0.round() as i32;
             let cy = self.brain.pos.1.round() as i32 + view.dy;
 
-            // speech bubble, or a small status bubble ("•••", "!", "?")
-            let (text, alpha, lift) = match &self.bubble {
-                Some(b) => {
-                    let t_in = ((now - b.since).as_secs_f64() / 0.18).min(1.0);
-                    let t_out = if now > b.until { 1.0 - ((now - b.until).as_secs_f64() / 0.22).min(1.0) } else { 1.0 };
-                    let a = smoothstep(t_in) * smoothstep(t_out);
-                    (Some(b.text.clone()), (a * 255.0) as u8, ((1.0 - smoothstep(t_in)) * 6.0 * self.dpi) as i32)
+            // What appears above her head: something she says, a hover hint, or her status.
+            let dpi = self.dpi;
+            let status = view.status.map(|(st, _)| st);
+            let hover_ok = self.brain.hovering && !self.dragging && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
+            let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
+            let agent = if agent.is_empty() { "your agent".to_string() } else { agent };
+            enum Over {
+                Speech { text: String, scale: f64, opacity: f64 },
+                Label { text: String, scale: f64, opacity: f64 },
+                Dots,
+                Pill { text: &'static str, color: [u8; 3] },
+            }
+            let over = if let Some(b) = &self.bubble {
+                let t = (now - b.since).as_secs_f64();
+                let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
+                let (scale, fade_in) = if self.reduced_motion { (1.0, 1.0) } else { (0.82 + 0.18 * spring(t), smoothstep(t / 0.14)) };
+                Some(Over::Speech { text: b.text.clone(), scale: scale * (1.0 - 0.05 * e), opacity: fade_in * (1.0 - e) })
+            } else if hover_ok {
+                let text = match status {
+                    Some(Status::Dots) => format!("{agent} is working…"),
+                    Some(Status::Alert) => "Reply ready · click to read".to_string(),
+                    Some(Status::Ask) => format!("{agent} needs your OK · click"),
+                    None => format!("Chat with {agent}"),
+                };
+                if self.label.as_ref().map(|(t, _)| t != &text).unwrap_or(true) {
+                    self.label = Some((text.clone(), now));
                 }
-                // Hovering turns the status glyph into a few plain words.
-                None if self.brain.hovering && !self.dragging => match view.status {
-                    Some((Status::Dots, _)) => (Some("Working…".to_string()), 255, 0),
-                    Some((Status::Alert, _)) => (Some("Reply ready · click to read".to_string()), 255, 0),
-                    Some((Status::Ask, _)) => (Some("Needs your OK · click".to_string()), 255, 0),
-                    None => (None, 0, 0),
-                },
-                None => match view.status {
-                    Some((Status::Dots, f)) => (Some(["•", "••", "•••"][f].to_string()), 255, 0),
-                    Some((Status::Alert, _)) => (Some("!".to_string()), 255, 0),
-                    Some((Status::Ask, _)) => (Some("?".to_string()), 255, 0),
-                    None => (None, 0, 0),
-                },
+                let t = self.label.as_ref().map(|(_, since)| (now - *since).as_secs_f64()).unwrap_or(1.0);
+                let (scale, opacity) = if self.reduced_motion { (1.0, 1.0) } else { (0.9 + 0.1 * spring(t), smoothstep(t / 0.12)) };
+                Some(Over::Label { text, scale, opacity })
+            } else {
+                self.label = None;
+                match status {
+                    Some(Status::Dots) => Some(Over::Dots),
+                    Some(Status::Alert) => Some(Over::Pill { text: "Reply", color: [10, 132, 255] }),
+                    Some(Status::Ask) => Some(Over::Pill { text: "Needs OK", color: [232, 150, 22] }),
+                    None => None,
+                }
             };
-            let key = (view.clone(), text.clone(), cx, cy, alpha);
+            let phase = (now - self.epoch).as_secs_f64();
+            let sig = match &over {
+                Some(Over::Speech { text, scale, opacity }) | Some(Over::Label { text, scale, opacity }) => {
+                    format!("{text}|{}|{}", (scale * 1000.0) as i32, (opacity * 255.0) as i32)
+                }
+                Some(Over::Dots) => format!("dots|{}", (phase * 25.0) as i64),
+                Some(Over::Pill { text, .. }) => text.to_string(),
+                None => String::new(),
+            };
+            let key = (view.clone(), format!("{sig}|{}", self.dark), cx, cy);
             if self.last_key.as_ref() == Some(&key) {
                 return;
             }
-            // status dots keep a constant bubble width so it doesn't wobble
-            let measure = match (&self.bubble, view.status) {
-                (None, Some((Status::Dots, _))) => Some("•••".to_string()),
-                _ => text.clone(),
-            };
-            let glyphs = text.as_ref().and_then(|t| self.glyphs(t));
-            let measured = measure.as_ref().and_then(|m| if Some(m) == text.as_ref() { glyphs.clone() } else { self.glyphs(m).map(|g| g) });
-            // re-render the actual text after measuring
-            let glyphs = if measure != text { text.as_ref().and_then(|t| self.glyphs(t)) } else { glyphs };
+            let theme = BubbleTheme::new(self.dark);
 
-            // layout in screen coordinates
-            let head_x = if view.left { cx + (SPRITE_W as i32 - 14) * k } else { cx + 13 * k };
+            // her head, where the tail points
+            let head_x = if view.left { cx + (SPRITE_W as i32 - 9) * k } else { cx + 9 * k } as f64;
+            let tip_y = cy as f64 - 2.0 * dpi;
+            // content: text mask and padding, or the dots
+            let mut text_mask = None;
+            let (cw_, ch_, pad_x, pad_y) = match &over {
+                Some(Over::Speech { text, .. }) => {
+                    text_mask = self.glyphs(text, 13.0, 400);
+                    let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
+                    (w_ as f64, h_ as f64, 12.0 * dpi, 7.0 * dpi)
+                }
+                Some(Over::Label { text, .. }) => {
+                    text_mask = self.glyphs(text, 12.0, 600);
+                    let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
+                    (w_ as f64, h_ as f64, 10.0 * dpi, 5.0 * dpi)
+                }
+                Some(Over::Pill { text, .. }) => {
+                    text_mask = self.glyphs(text, 11.5, 600);
+                    let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
+                    // room for the coloured dot in front of the word
+                    (w_ as f64 + 12.0 * dpi, h_ as f64, 9.0 * dpi, 4.0 * dpi)
+                }
+                Some(Over::Dots) => (24.0 * dpi, 8.0 * dpi, 9.0 * dpi, 6.0 * dpi),
+                None => (0.0, 0.0, 0.0, 0.0),
+            };
+            let shape = over.as_ref().map(|o| {
+                let (bw, bh) = (cw_ + 2.0 * pad_x, ch_ + 2.0 * pad_y);
+                let tail_h = 6.0 * dpi;
+                let a = self.area;
+                let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x));
+                let by = tip_y - tail_h - bh;
+                let one_line = !matches!(o, Over::Speech { .. }) || ch_ < 22.0 * dpi;
+                let (scale, opacity) = match o {
+                    Over::Speech { scale, opacity, .. } | Over::Label { scale, opacity, .. } => (*scale, *opacity),
+                    _ => (1.0, 1.0),
+                };
+                BubbleShape {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: bh,
+                    r: if one_line { bh / 2.0 } else { 13.0 * dpi },
+                    tip: (head_x.clamp(bx + 14.0 * dpi, bx + bw - 14.0 * dpi), tip_y),
+                    tail_w: 12.0 * dpi,
+                    scale,
+                    opacity,
+                    dpi,
+                }
+            });
+
+            // window bounds: Luna, plus the bubble and room for its shadow
+            let u = (k / 2).max(1);
             let headroom = 12 * u;
-            let mut left = cx;
+            let mut left = cx - 6 * u;
             let mut top = cy - headroom;
-            let mut right = cx + cw;
+            let mut right = cx + cw + 6 * u;
             let bottom = cy + ch + 2 * u;
-            let mut bubble_rect = None;
-            if let (Some((_, tw, th)), Some((_, mw, mh))) = (&glyphs, &measured) {
-                let pad_x = 4 * u.max(2);
-                let pad_y = 2 * u.max(2);
-                let bw = (*mw).max(*tw) + pad_x * 2;
-                let bh = (*mh).max(*th) + pad_y * 2;
-                let bx = (head_x - bw / 2).clamp(self.area.x as i32, ((self.area.x + self.area.w) as i32 - bw).max(self.area.x as i32));
-                let by = cy - bh - 2 * u - lift;
-                bubble_rect = Some((bx, by, bw, bh));
-                left = left.min(bx);
-                right = right.max(bx + bw);
-                top = top.min(by);
+            if let Some(sh) = &shape {
+                let m = 14.0 * dpi;
+                left = left.min((sh.x - m).floor() as i32);
+                right = right.max((sh.x + sh.w + m).ceil() as i32);
+                top = top.min((sh.y - m).floor() as i32);
             }
-            left -= 6 * u;
-            right += 6 * u;
             let (ww, wh) = (right - left, bottom - top);
             if !self.ensure_surface(ww, wh) {
                 return;
@@ -1628,32 +1916,35 @@ mod win {
                 let hy = oy + 2 * k - (*rise as f64 / 1000.0 * 10.0 * u as f64) as i32;
                 cv.pattern(&HEART, hx, hy, (u / 2).max(1), PINK, *a);
             }
-            if let (Some((bx, by, bw, bh)), Some((cov, tw, th))) = (bubble_rect, &glyphs) {
-                let (x, y) = (bx - left, by - top);
-                let op = alpha;
-                // pixel-style bubble: chamfered corners, 1-block outline, little tail
-                let paper = pm(PAPER, op);
-                let ink = pm(INK, op);
-                cv.fill(x + u, y, bw - 2 * u, bh, ink);
-                cv.fill(x, y + u, bw, bh - 2 * u, ink);
-                cv.fill(x + 2 * u, y + u, bw - 4 * u, bh - 2 * u, paper);
-                cv.fill(x + u, y + 2 * u, bw - 2 * u, bh - 4 * u, paper);
-                let tail_x = (head_x - left - u).clamp(x + 3 * u, x + bw - 4 * u);
-                cv.fill(tail_x - u, y + bh - u, 3 * u, u, paper);
-                cv.fill(tail_x, y + bh, u, u, paper);
-                cv.fill(tail_x - 2 * u, y + bh - u, u, u, ink);
-                cv.fill(tail_x + 2 * u, y + bh - u, u, u, ink);
-                cv.fill(tail_x - u, y + bh, u, u, ink);
-                cv.fill(tail_x + u, y + bh, u, u, ink);
-                cv.fill(tail_x, y + bh + u, u, u, ink);
-                let (tx0, ty0) = (x + (bw - tw) / 2, y + (bh - th) / 2);
-                for ty in 0..*th {
-                    for tx in 0..*tw {
-                        let c = cov[(ty * tw + tx) as usize];
-                        let (px, py) = (tx0 + tx, ty0 + ty);
-                        if c > 0 && px >= 0 && py >= 0 && px < ww && py < wh {
-                            let a = (c as u32 * op as u32 / 255) as u8;
-                            over(&mut cv.px[(py * ww + px) as usize], pm(INK, a));
+
+            // the bubble, in canvas coordinates
+            if let (Some(mut sh), Some(o)) = (shape, over) {
+                let (dx, dy) = (left as f64, top as f64);
+                sh.x -= dx;
+                sh.y -= dy;
+                sh.tip = (sh.tip.0 - dx, sh.tip.1 - dy);
+                sh.paint(&mut cv, &theme);
+                let (tx, ty) = (sh.x + pad_x, sh.y + pad_y);
+                match o {
+                    Over::Speech { .. } | Over::Label { .. } => {
+                        if let Some((cov, tw, th)) = &text_mask {
+                            paint_text(&mut cv, &sh, cov, *tw, *th, tx, ty, theme.ink, !self.dark);
+                        }
+                    }
+                    Over::Pill { color, .. } => {
+                        let (dxc, dyc) = sh.map(tx + 3.5 * dpi, sh.y + sh.h / 2.0);
+                        paint_dot(&mut cv, dxc, dyc, 3.5 * dpi, color, 1.0);
+                        if let Some((cov, tw, th)) = &text_mask {
+                            paint_text(&mut cv, &sh, cov, *tw, *th, tx + 12.0 * dpi, ty, theme.ink, !self.dark);
+                        }
+                    }
+                    Over::Dots => {
+                        // three dots breathing in sequence
+                        for i in 0..3 {
+                            let wave = 0.5 + 0.5 * (std::f64::consts::TAU * (phase / 1.2) - i as f64 * 0.9).sin();
+                            let r = 2.6 * dpi * (0.85 + 0.15 * wave);
+                            let (px, py) = (tx + 4.0 * dpi + i as f64 * 8.0 * dpi, sh.y + sh.h / 2.0);
+                            paint_dot(&mut cv, px, py, r, theme.muted, 0.35 + 0.65 * wave);
                         }
                     }
                 }
@@ -1824,6 +2115,7 @@ mod win {
             rect: Mutex::new(CatRect::default()),
             home: Mutex::new(false),
             speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
+            agent: Mutex::new(String::new()),
         });
         let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment) });
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
@@ -1883,7 +2175,7 @@ mod win {
                     frames,
                     surface: None,
                     bubble: None,
-                    glyph_cache: None,
+                    glyph_cache: Vec::new(),
                     speech_seq: 0,
                     last_key: None,
                     pressed: None,
@@ -1901,6 +2193,9 @@ mod win {
                     cursor: None,
                     drag_trail: vec![],
                     reduced_motion: false,
+                    dark: theme_is_dark(),
+                    label: None,
+                    epoch: now,
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
@@ -2051,8 +2346,10 @@ mod tests {
         }
         // she goes up and down the screen, not just along the bottom
         assert!(max_y - min_y > 400.0, "only moved between y={min_y} and y={max_y}");
-        // and she's busy: walking a good part of the time (16 minutes simulated)
-        assert!(walking_frames > 60_000 / 4, "walked only {walking_frames} frames");
+        // mostly resting, but she does get around (16 minutes simulated): walking roughly
+        // 3-20% of the time
+        assert!(walking_frames > 60_000 * 3 / 100, "walked only {walking_frames} frames");
+        assert!(walking_frames < 60_000 / 5, "walked {walking_frames} frames: too restless");
         assert!(napped, "never took a nap");
     }
 
@@ -2281,6 +2578,90 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod bubble_preview {
+    use super::*;
+
+    /// Renders the speech-bubble styles to a PNG for eyeballing (needs LUNA_PREVIEW_DIR with
+    /// text masks made by tools/bubble_masks.py). `cargo test bubble_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn render_bubble_preview() {
+        let dir = std::env::var("LUNA_PREVIEW_DIR").expect("LUNA_PREVIEW_DIR");
+        let load = |name: &str| -> (Vec<u8>, i32, i32) {
+            let raw = std::fs::read(format!("{dir}/{name}.mask")).unwrap();
+            let w = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as i32;
+            let h = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as i32;
+            (raw[8..].to_vec(), w, h)
+        };
+        let dpi = 2.0;
+        let (w, h) = (1800, 260);
+        for dark in [false, true] {
+            let mut px = vec![0u32; (w * h) as usize];
+            // a desktop-like backdrop
+            for y in 0..h {
+                for x in 0..w {
+                    let t = x as f64 / w as f64;
+                    let (r, g, b) = if dark { (30.0 + 20.0 * t, 36.0, 52.0 + 10.0 * t) } else { (122.0 + 60.0 * t, 160.0, 200.0 + 17.0 * t) };
+                    px[(y * w + x) as usize] = 0xff00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
+                }
+            }
+            let theme = BubbleTheme::new(dark);
+            let mut cv = Canvas { px: &mut px, w, h };
+            let mut x0 = 30.0;
+            for (name, kind) in [("speech1", 0), ("speech2", 0), ("label", 1), ("pill", 2), ("dots", 3)] {
+                let (cov, tw, th) = if kind == 3 { (vec![], 48, 16) } else { load(name) };
+                let (pad_x, pad_y, extra) = match kind {
+                    0 => (12.0 * dpi, 7.0 * dpi, 0.0),
+                    1 => (10.0 * dpi, 5.0 * dpi, 0.0),
+                    2 => (9.0 * dpi, 4.0 * dpi, 12.0 * dpi),
+                    _ => (9.0 * dpi, 6.0 * dpi, 0.0),
+                };
+                let (bw, bh) = (tw as f64 + extra + 2.0 * pad_x, th as f64 + 2.0 * pad_y);
+                let tip = (x0 + bw / 2.0, 220.0);
+                let sh = BubbleShape {
+                    x: x0,
+                    y: tip.1 - 6.0 * dpi - bh,
+                    w: bw,
+                    h: bh,
+                    r: if th < 44 { bh / 2.0 } else { 13.0 * dpi },
+                    tip,
+                    tail_w: 12.0 * dpi,
+                    scale: 1.0,
+                    opacity: 1.0,
+                    dpi,
+                };
+                sh.paint(&mut cv, &theme);
+                let (tx, ty) = (sh.x + pad_x, sh.y + pad_y);
+                match kind {
+                    2 => {
+                        paint_dot(&mut cv, tx + 3.5 * dpi, sh.y + sh.h / 2.0, 3.5 * dpi, [10, 132, 255], 1.0);
+                        paint_text(&mut cv, &sh, &cov, tw, th, tx + 12.0 * dpi, ty, theme.ink, !dark);
+                    }
+                    3 => {
+                        for i in 0..3 {
+                            let wave = [1.0, 0.55, 0.15][i];
+                            paint_dot(&mut cv, tx + 4.0 * dpi + i as f64 * 8.0 * dpi, sh.y + sh.h / 2.0, 2.6 * dpi * (0.85 + 0.15 * wave), theme.muted, 0.35 + 0.65 * wave);
+                        }
+                    }
+                    _ => paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, theme.ink, !dark),
+                }
+                x0 += bw + 40.0;
+            }
+            // un-premultiply onto the opaque backdrop and save
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for p in cv.px.iter() {
+                rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+            }
+            let f = std::fs::File::create(format!("{dir}/bubbles-{}.png", if dark { "dark" } else { "light" })).unwrap();
+            let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+            e.set_color(png::ColorType::Rgba);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header().unwrap().write_image_data(&rgba).unwrap();
         }
     }
 }

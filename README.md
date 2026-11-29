@@ -21,7 +21,7 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Claude Code's approval requests appear as **Allow / Always allow / Deny** buttons.
 - The agent only runs while you chat; after a few idle minutes it's closed to free memory.
 
-Above Luna: `•••` working · `!` reply ready · `?` needs your OK (hover her for the words).
+Above Luna: breathing dots while your agent works, then a small "Reply" or "Needs OK" pill. Hover her and she says it in words ("Chat with Pi" when idle). Her speech bubbles follow Windows light/dark mode.
 When a reply lands while the chat is closed, she says its first sentence, e.g. "Pi: The build passes now."
 
 ## Light on your PC
