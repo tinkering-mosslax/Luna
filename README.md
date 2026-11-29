@@ -1,4 +1,4 @@
-# Luna 🐈‍⬛
+# Luna
 
 A tiny pixel black cat with blue eyes who lives on your Windows desktop and lets you chat
 with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is closed.

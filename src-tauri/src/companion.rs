@@ -49,6 +49,8 @@ struct State {
     recap_day: u32,
     /// When you last came back after a while away (she says hello on hover for a bit).
     back_at: Option<Instant>,
+    /// When she last piped up on her own (about every 8 minutes, never back to back).
+    last_ambient: Instant,
 }
 
 pub struct Companion {
@@ -137,6 +139,7 @@ impl Companion {
                 done_while_away: false,
                 recap_day: 0,
                 back_at: None,
+                last_ambient: now,
             }),
             say,
             prefs,
@@ -335,6 +338,7 @@ impl Companion {
         let (hour, _, day) = now_local();
         let mut to_say = None;
         let mut news: Option<String> = None;
+        let mut ambient: Option<String> = None;
         {
             let Ok(mut s) = self.st.lock() else { return };
             if idle > 600.0 {
@@ -375,13 +379,32 @@ impl Companion {
                 } else if (19..=22).contains(&hour) && s.done_today >= 2 && s.recap_day != day && s.done_day == day {
                     // once an evening: what you got done together
                     s.recap_day = day;
-                    news = Some(format!("Nice work today: {} things done together. 🐾", s.done_today));
-                } else if s.talk.chance(0.02) {
-                    to_say = Some(Moment::Chatter);
+                    news = Some(format!("Nice work today: {} things done together.", s.done_today));
+                } else if !s.chat_open
+                    && now.duration_since(s.last_ambient) > Duration::from_secs(5 * 60)
+                    && (now.duration_since(s.last_ambient) > Duration::from_secs(12 * 60) || s.talk.chance(20.0 / (8.0 * 60.0)))
+                {
+                    // now and then she says something on her own (about every 8 minutes):
+                    // the same kind of thing she says when you rest the pointer on her
+                    s.last_ambient = now;
+                    let active = now.duration_since(s.active_since).as_secs() / 60;
+                    let mut lines = hover_lines(hour, active, s.done_today, &s.agent, false);
+                    lines.extend(["*stretches*".to_string(), "*yawns*".into(), "Need anything?".into()]);
+                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() / 1000).unwrap_or(0);
+                    let n = seed as usize % lines.len();
+                    ambient = Some(lines[n].clone());
                 }
             }
         }
         self.refresh_hover();
+        if let Some(text) = ambient {
+            if self.allowed(Moment::Chatter) && !(self.quiet)() {
+                (self.hop)();
+                let d = show_for(&text).max(Duration::from_millis(3500));
+                (self.say)(text, d);
+            }
+            return;
+        }
         if let Some(text) = news {
             if self.allowed(Moment::AgentDone) && !(self.quiet)() {
                 let d = show_for(&text).max(Duration::from_secs(5));

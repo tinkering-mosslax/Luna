@@ -118,6 +118,12 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] { --enter-y: -8px; }
 .bubble.closing { animation: pop-out 0.17s var(--ease-in) both; }
 @keyframes pop-out { to { opacity: 0; transform: translateY(var(--enter-y, 8px)) scale(0.9); } }
+/* Back: the bubble sinks into Luna along one smooth curve while her bubbles come out */
+.bubble.settle { animation: settle 0.3s cubic-bezier(0.45, 0, 0.25, 1) both; }
+@keyframes settle {
+  55% { opacity: 0.85; }
+  to { opacity: 0; transform: translateY(var(--enter-y, 8px)) scale(0.62); }
+}
 .bubble.handoff { animation: handoff 0.32s var(--ease) both; }
 @keyframes handoff {
   35% { opacity: 1; transform: translateY(-3px) scale(1.015); }
@@ -462,15 +468,16 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   -webkit-backdrop-filter: blur(22px) saturate(1.5);
   box-shadow: inset 0 1px 0 var(--rim);
   z-index: 10;
-  transform: translateY(14px) scale(0.98);
+  transform: translateY(12px) scale(0.985);
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.4s var(--spring-soft), opacity 0.18s var(--ease);
+  transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.18s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .sheet.open, #settings:not([hidden]) {
   transform: none;
   opacity: 1;
   pointer-events: auto;
+  transition: transform 0.42s var(--spring-soft), opacity 0.2s var(--ease);
 }
 #settings[hidden] { display: flex !important; }
 /* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */
@@ -489,7 +496,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   gap: 1px;
   border: 0;
   background: transparent;
-  color: var(--accent-text);
+  color: var(--text); /* white on dark glass, ink on light */
   font-size: 12.5px;
   font-weight: 600;
   padding: 4px 9px 4px 3px;
@@ -499,6 +506,8 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 }
 .back-btn svg { width: 16px; height: 16px; stroke-width: 2.2; }
 .back-btn:hover { background: var(--well); }
+.back-btn svg { transition: transform 0.3s var(--spring-soft); }
+.back-btn:hover svg { transform: translateX(-1.5px); }
 .back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
 .icon-btn.back { margin-right: -2px; }
 .sheet-body, .context .picker {

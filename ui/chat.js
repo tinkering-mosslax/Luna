@@ -210,7 +210,7 @@
         } else {
           const r = document.createElement("div");
           r.className = `perm-result ${status}`;
-          r.textContent = { allowed: "✓ Allowed", denied: "✕ Denied", expired: "No longer needed" }[status] || status;
+          r.textContent = { allowed: "Allowed", denied: "Denied", expired: "No longer needed" }[status] || status;
           el.append(r);
         }
         break;
@@ -362,7 +362,7 @@
 
   function renderConversations() {
     els.conversation.innerHTML = "";
-    els.conversation.append(option("", "✨ New conversation"));
+    els.conversation.append(option("", "New conversation"));
     for (const c of conversations) {
       els.conversation.append(option(c.id, `${c.title}  ·  ${rel(c.updatedMs)}${c.recent ? "  ● active" : ""}`));
     }
@@ -1012,11 +1012,19 @@
     if (closing || !shown) return;
     closing = true;
     closeList();
-    bubbleEl.classList.add("closing");
+    if (reduced.matches) {
+      shown = false;
+      invoke("back_to_menu").catch(() => win.close());
+      return;
+    }
+    // one continuous motion: the bubble sinks into Luna, and halfway through her three
+    // bubbles start popping out, so there's never a gap with nothing on screen
+    bubbleEl.classList.add("settle");
+    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 130);
     setTimeout(() => {
       shown = false;
       invoke("back_to_menu").catch(() => win.close());
-    }, reduced.matches ? 0 : 170);
+    }, 300);
   };
   // Shown again (from Luna's menu): pop out of her like the first time.
   listen("bubble-show", async (e) => {
@@ -1024,7 +1032,7 @@
     closing = false;
     shown = true;
     caption.classList.remove("more");
-    bubbleEl.classList.remove("closing", "handoff", "waiting", "pop");
+    bubbleEl.classList.remove("closing", "handoff", "waiting", "pop", "settle");
     if (p.anchor) setAnchor(p.anchor);
     if (p.mode === "settings") {
       settingsFromMenu = true;

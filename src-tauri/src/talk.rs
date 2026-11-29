@@ -61,13 +61,13 @@ fn lines(m: Moment, part: DayPart, weekday: u32) -> Vec<&'static str> {
     use Moment::*;
     let mut v: Vec<&'static str> = match (m, part) {
         (Startup | NewDay, EarlyMorning) => vec![
-            "Up early! Good morning ☀",
+            "Up early! Good morning",
             "Morning! The sun's barely up.",
             "Good morning~ early bird today.",
             "*yawns* Morning already?",
         ],
         (Startup | NewDay, Morning) => vec![
-            "Good morning! ☀",
+            "Good morning!",
             "Morning! Ready when you are.",
             "Good morning~ let's have a nice day.",
             "Mrrp! Good morning.",
@@ -75,7 +75,7 @@ fn lines(m: Moment, part: DayPart, weekday: u32) -> Vec<&'static str> {
         ],
         (Startup | NewDay, Midday) => vec![
             "Good afternoon! Had lunch yet?",
-            "Hi! It's lunchtime-ish 🍙",
+            "Hi! It's lunchtime-ish",
             "Afternoon! Don't skip lunch.",
         ],
         (Startup | NewDay, Afternoon) => vec![
@@ -86,24 +86,24 @@ fn lines(m: Moment, part: DayPart, weekday: u32) -> Vec<&'static str> {
         (Startup | NewDay, Evening) => vec![
             "Good evening!",
             "Evening! How was your day?",
-            "Hi! Cosy evening mode 🌆",
+            "Hi! Cosy evening mode",
         ],
         (Startup | NewDay, Night) => vec![
             "Good evening~ it's getting late.",
             "Night owl session? I'm here.",
-            "Hi! Don't stay up too late 🌙",
+            "Hi! Don't stay up too late",
         ],
         (Startup | NewDay, SmallHours) => vec![
-            "Still up? 🌙",
+            "Still up?",
             "It's really late… hi though.",
             "Midnight coding? I'll keep you company.",
         ],
         (Returned, EarlyMorning | Morning) => vec!["Welcome back!", "Oh, you're back! Morning~", "Hi again!"],
         (Returned, Midday) => vec!["Welcome back! Good lunch?", "Back already? Hi!", "Hi again~"],
         (Returned, Afternoon | Evening) => vec!["Welcome back!", "There you are!", "Hi again~ missed you.", "Oh! Hi!"],
-        (Returned, Night | SmallHours) => vec!["Welcome back~ it's late!", "Oh, you're back. Hi 🌙"],
+        (Returned, Night | SmallHours) => vec!["Welcome back~ it's late!", "Oh, you're back. Hi"],
         (AgentDone, _) => vec![
-            "{agent} finished! ✨",
+            "{agent} finished!",
             "Done! {agent} has an answer for you.",
             "{agent}'s reply is ready~",
             "All done! Come see.",
@@ -115,22 +115,22 @@ fn lines(m: Moment, part: DayPart, weekday: u32) -> Vec<&'static str> {
         ],
         (AgentError, _) => vec!["Uh oh, {agent} hit a snag.", "Hmm, something went wrong.", "{agent} got stuck. Take a look?"],
         (Stretch, _) => vec![
-            "Time for a stretch? 🐾",
+            "Time for a stretch?",
             "You've been at it a while. Stretch with me?",
             "*stretches* Your turn!",
             "Shoulders down, deep breath~",
         ],
-        (Water, _) => vec!["Sip of water? 💧", "Remember to drink some water~", "Hydration check! 💧"],
+        (Water, _) => vec!["Sip of water?", "Remember to drink some water~", "Hydration check!"],
         (LateNight, _) => vec![
-            "It's late… maybe wrap up soon? 🌙",
+            "It's late… maybe wrap up soon?",
             "Sleep is good for brains too~",
-            "Past bedtime! Just saying 🌙",
+            "Past bedtime! Just saying",
         ],
         (Chatter, EarlyMorning | Morning) => vec!["*purrs*", "Mrrp.", "Nice morning~", "*watches the cursor*"],
         (Chatter, _) => vec!["*purrs*", "Mrrp.", "*tail swish*", "Just keeping you company~", "*watches the cursor*", "Meow."],
         (PickedUp, _) => vec!["Hey!", "Wheee~", "Where are we going?", "Mrrrp?!"],
         (Startled, _) => vec!["Whoa!", "Hey, my perch!", "Eep!", "Mrow!"],
-        (Purr, _) => vec!["*purrs*", "*purrrr*", "Mrrp~ ♥"],
+        (Purr, _) => vec!["*purrs*", "*purrrr*", "Mrrp~"],
         (Landed, _) => vec!["Nailed it.", "*lands gracefully*", "Ta-da!"],
     };
     // A few day-specific extras.

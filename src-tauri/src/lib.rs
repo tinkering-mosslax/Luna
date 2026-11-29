@@ -688,6 +688,17 @@ fn back_to_menu(app: AppHandle) {
     }
 }
 
+/// Bring Luna's three bubbles out (the chat is on its way back into her).
+#[tauri::command]
+fn show_luna_menu(app: AppHandle) {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(&app) {
+        n.show_menu();
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 /// One of the bubbles that pop out of Luna was clicked.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn menu_action(app: &AppHandle, i: usize) {
@@ -908,7 +919,7 @@ fn open_in_orca(app: AppHandle) -> R<()> {
     agent.select(sel);
     close_chat_window(&app);
     let slot = app.state::<NativeSlot>().0.clone();
-    say(&app, &slot, "See you in Orca! 🐾".into(), Duration::from_millis(2600));
+    say(&app, &slot, "See you in Orca!".into(), Duration::from_millis(2600));
     Ok(())
 }
 
@@ -978,14 +989,15 @@ fn finish_quit(app: &AppHandle) {
 }
 
 /// What she says as she leaves, for the time of day.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn farewell_line() -> String {
     use chrono::Timelike;
     let h = chrono::Local::now().hour();
     let n = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) / 1000) as usize;
     let lines: &[&str] = match h {
-        22..=23 | 0..=4 => &["Good night! 🌙", "Sleep well. Bye!", "Night night! 🐾"],
-        18..=21 => &["Have a lovely evening! 🐾", "Bye! See you tomorrow?", "Off I go. Bye!"],
-        _ => &["Bye! See you soon 🐾", "Off for a nap. Bye!", "See you later! 👋"],
+        22..=23 | 0..=4 => &["Good night!", "Sleep well. Bye!", "Night night!"],
+        18..=21 => &["Have a lovely evening!", "Bye! See you tomorrow?", "Off I go. Bye!"],
+        _ => &["Bye! See you soon", "Off for a nap. Bye!", "See you later!"],
     };
     lines[n % lines.len()].to_string()
 }
@@ -1183,6 +1195,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bubble_region,
             back_to_menu,
+            show_luna_menu,
             screen_info,
             walk_to,
             walk_stop,

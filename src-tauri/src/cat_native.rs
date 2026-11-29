@@ -2169,7 +2169,9 @@ mod win {
             let out = unsafe {
                 let dc = CreateCompatibleDC(std::ptr::null_mut());
                 let mut lf: LOGFONTW = std::mem::zeroed();
-                lf.lfHeight = -((size * dpi).round() as i32);
+                // drawn at 3x and scaled down: smooth, even letter shapes at any size
+                const SS: i32 = 3;
+                lf.lfHeight = -((size * dpi * SS as f64).round() as i32);
                 lf.lfWeight = weight;
                 lf.lfQuality = 4; // ANTIALIASED_QUALITY: grayscale edges suit a transparent window
                 // Windows quietly substitutes missing fonts, so check what we actually got.
@@ -2202,7 +2204,7 @@ mod win {
                     DeleteDC(dc);
                     return None;
                 }
-                let max_w = (230.0 * dpi) as i32;
+                let max_w = (230.0 * dpi) as i32 * SS;
                 let mut one = RECT { left: 0, top: 0, right: 10_000, bottom: 0 };
                 DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut one, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
                 let wraps = one.right - one.left > max_w;
@@ -2231,8 +2233,25 @@ mod win {
                     let mut r2 = RECT { left: 0, top: 0, right: tw, bottom: th };
                     DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r2, flags);
                     let px = std::slice::from_raw_parts(bits as *const u32, (tw * th) as usize);
-                    let cov: Vec<u8> = px.iter().map(|p| ((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff) as u8).collect();
-                    out = Some((cov, tw, th));
+                    let big: Vec<u8> = px.iter().map(|p| ((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff) as u8).collect();
+                    // box-filter down to the real size
+                    let (ow, oh) = ((tw + SS - 1) / SS, (th + SS - 1) / SS);
+                    let mut cov = vec![0u8; (ow * oh) as usize];
+                    for y in 0..oh {
+                        for x in 0..ow {
+                            let mut sum = 0u32;
+                            for sy in 0..SS {
+                                for sx in 0..SS {
+                                    let (bx, by) = (x * SS + sx, y * SS + sy);
+                                    if bx < tw && by < th {
+                                        sum += big[(by * tw + bx) as usize] as u32;
+                                    }
+                                }
+                            }
+                            cov[(y * ow + x) as usize] = (sum / (SS * SS) as u32) as u8;
+                        }
+                    }
+                    out = Some((cov, ow, oh));
                     SelectObject(dc, old);
                     DeleteObject(bmp as HGDIOBJ);
                 }
@@ -2583,9 +2602,15 @@ mod win {
                 let glyph: &[&str] = if p == 2 { &Z_GLYPH_FULL } else { &Z_GLYPH };
                 cv.pattern(glyph, zx, zy, (u / 2).max(1), ZZZ, (a.clamp(0.0, 1.0) * 230.0) as u8);
             }
+            let something_above = shape.is_some();
             for (fx, rise, a) in &view.hearts {
-                let hx = ox + (*fx as f64 / 1000.0 * cw as f64) as i32;
-                let hy = oy + 2 * k - (*rise as f64 / 1000.0 * 10.0 * u as f64) as i32;
+                let (hx, hy) = if something_above {
+                    // beside her, so they don't float into the bubble above her head
+                    let side = if view.left { 0.06 } else { 0.78 };
+                    (ox + ((side + *fx as f64 / 1000.0 * 0.16) * cw as f64) as i32, oy + ch / 3 - (*rise as f64 / 1000.0 * 6.0 * u as f64) as i32)
+                } else {
+                    (ox + (*fx as f64 / 1000.0 * cw as f64) as i32, oy + 2 * k - (*rise as f64 / 1000.0 * 10.0 * u as f64) as i32)
+                };
                 cv.pattern(&HEART, hx, hy, (u / 2).max(1), PINK, *a);
             }
 
