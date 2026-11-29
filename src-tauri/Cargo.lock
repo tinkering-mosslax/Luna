@@ -2689,12 +2689,14 @@ name = "purrca"
 version = "0.1.0"
 dependencies = [
  "dirs 5.0.1",
+ "png",
  "rusqlite",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "windows-sys 0.61.2",
  "winreg 0.52.0",
 ]
 

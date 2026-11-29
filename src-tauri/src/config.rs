@@ -46,6 +46,8 @@ pub struct Config {
     /// Set once Purrca has turned on "Start with Windows" for the first time. After that
     /// the user's own choice is respected.
     pub autostart_initialized: bool,
+    /// Use the browser-drawn cat instead of the lightweight native one (Windows).
+    pub classic_cat: bool,
 }
 
 impl Default for Config {
@@ -64,6 +66,7 @@ impl Default for Config {
             cat_x: None,
             cat_y: None,
             autostart_initialized: false,
+            classic_cat: false,
         }
     }
 }

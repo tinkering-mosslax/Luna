@@ -1,7 +1,11 @@
 mod agent;
+#[cfg(any(windows, test))]
+mod cat_native;
 mod config;
 mod projects;
 mod sessions;
+#[cfg(any(windows, test))]
+mod sprites;
 mod util;
 
 #[cfg(test)]
@@ -11,7 +15,7 @@ use agent::{lock, Agent, SharedAgent, Snapshot};
 use config::{Config, Selection};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -22,6 +26,126 @@ use tauri::{
 
 const CAT_W: f64 = 150.0;
 const CAT_H: f64 = 130.0;
+
+/// WebView2 switches shared by every Purrca window (they must match, since all windows
+/// share one WebView2 instance). Beyond Tauri's defaults they turn off background
+/// services a local UI doesn't need: updates, sync, extensions, telemetry pings.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+--disable-background-networking --disable-component-update --disable-sync --disable-extensions \
+--disable-default-apps --no-first-run --no-pings --disable-domain-reliability";
+
+// ---------- which cat is on screen ----------
+
+/// The native cat (Windows only); empty when the webview cat is used instead.
+#[cfg(windows)]
+type NativeCat = Arc<cat_native::Shared>;
+#[cfg(not(windows))]
+type NativeCat = std::convert::Infallible;
+
+struct NativeSlot(Arc<OnceLock<NativeCat>>);
+
+fn native_cat(app: &AppHandle) -> Option<NativeCat> {
+    app.try_state::<NativeSlot>().and_then(|s| s.0.get().cloned())
+}
+
+#[cfg(windows)]
+fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
+    cat_native::Inputs {
+        busy: false,
+        unread: false,
+        waiting: false,
+        chat_open: false,
+        wander: cfg.wander,
+        floor: cfg.stay_on_floor,
+        speed: cfg.speed,
+        cat_scale: cfg.cat_scale,
+    }
+}
+
+/// Pass the latest settings to the native cat.
+fn sync_cat_settings(app: &AppHandle) {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(app) {
+        let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+        n.update(|i| {
+            i.wander = cfg.wander;
+            i.floor = cfg.stay_on_floor;
+            i.speed = cfg.speed;
+            i.cat_scale = cfg.cat_scale;
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = native_cat(app);
+}
+
+fn sync_cat_chat_open(app: &AppHandle, open: bool) {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(app) {
+        n.update(|i| i.chat_open = open);
+    }
+    #[cfg(not(windows))]
+    let _ = (native_cat(app), open);
+}
+
+/// Agent status → native cat (busy dots, "!" and "?" bubbles).
+#[cfg(windows)]
+fn sync_cat_status(n: &NativeCat, payload: &Value) {
+    let (busy, unread, waiting) = match payload["kind"].as_str() {
+        Some("status") => (
+            payload["busy"].as_bool().unwrap_or(false),
+            payload["unread"].as_bool().unwrap_or(false),
+            payload["waitingForYou"].as_bool().unwrap_or(false),
+        ),
+        Some("reset") => {
+            let snap = &payload["snapshot"];
+            let waiting = snap["items"]
+                .as_array()
+                .map(|a| a.iter().any(|i| i["role"] == "permission" && i["meta"]["status"] == "pending"))
+                .unwrap_or(false);
+            (snap["busy"].as_bool().unwrap_or(false), snap["unread"].as_bool().unwrap_or(false), waiting)
+        }
+        _ => return,
+    };
+    n.update(|i| {
+        i.busy = busy;
+        i.unread = unread;
+        i.waiting = waiting;
+    });
+}
+
+/// Where the cat is: (x, y, w, h, work area (x, y, w, h), scale), physical pixels.
+type CatGeometry = (i32, i32, i32, i32, (i32, i32, i32, i32), f64);
+
+fn cat_geometry(app: &AppHandle) -> Option<CatGeometry> {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(app) {
+        let r = n.rect();
+        if r.w > 0 {
+            return Some((r.x, r.y, r.w, r.h, r.work, r.scale));
+        }
+    }
+    let cat = app.get_webview_window("cat")?;
+    let p = cat.outer_position().ok()?;
+    let s = cat.outer_size().ok()?;
+    let (wx, wy, ww, wh, scale) = work_area_for(&cat)?;
+    Some((p.x, p.y, s.width as i32, s.height as i32, (wx, wy, ww, wh), scale))
+}
+
+fn create_webview_cat(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    WebviewWindowBuilder::new(app, "cat", WebviewUrl::App("cat.html".into()))
+        .title("Purrca")
+        .inner_size(CAT_W, CAT_H)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .visible(false)
+        .additional_browser_args(BROWSER_ARGS)
+        .build()
+}
 
 // ---------- the cat's walking engine ----------
 
@@ -181,13 +305,19 @@ fn bring_cat_home(win: &WebviewWindow) {
 }
 
 fn save_cat_position(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("cat") else { return };
-    let Ok(p) = win.outer_position() else { return };
-    let agent = app.state::<SharedAgent>();
+    if let Some((x, y, ..)) = cat_geometry(app) {
+        save_cat_xy(app, x, y);
+    }
+}
+
+fn save_cat_xy(app: &AppHandle, x: i32, y: i32) {
+    let Some(agent) = app.try_state::<SharedAgent>() else { return };
     let mut g = lock(&agent.inner);
-    g.cfg.cat_x = Some(p.x);
-    g.cfg.cat_y = Some(p.y);
-    config::save(&g.cfg);
+    if g.cfg.cat_x != Some(x) || g.cfg.cat_y != Some(y) {
+        g.cfg.cat_x = Some(x);
+        g.cfg.cat_y = Some(y);
+        config::save(&g.cfg);
+    }
 }
 
 fn open_chat_window(app: &AppHandle) -> Result<(), String> {
@@ -204,15 +334,13 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
     // Put the chat next to the cat, on whichever side has room.
     let (chat_w, chat_h) = (410.0, 620.0);
     let mut pos: Option<(f64, f64)> = None;
-    if let Some(cat) = app.get_webview_window("cat") {
-        if let (Ok(p), Ok(s), Some((wx, wy, ww, wh, scale))) = (cat.outer_position(), cat.outer_size(), work_area_for(&cat)) {
-            let (cw, ch) = (chat_w * scale, chat_h * scale);
-            let left = p.x as f64 - cw - 8.0;
-            let right = p.x as f64 + s.width as f64 + 8.0;
-            let x = if left >= wx as f64 { left } else { right.min((wx + ww) as f64 - cw) };
-            let y = (p.y as f64 + s.height as f64 - ch).clamp(wy as f64, ((wy + wh) as f64 - ch).max(wy as f64));
-            pos = Some((x / scale, y / scale));
-        }
+    if let Some((cx, cy, cw_, ch_, (wx, wy, ww, wh), scale)) = cat_geometry(app) {
+        let (cw, ch) = (chat_w * scale, chat_h * scale);
+        let left = cx as f64 - cw - 8.0;
+        let right = (cx + cw_) as f64 + 8.0;
+        let x = if left >= wx as f64 { left } else { right.min((wx + ww) as f64 - cw) };
+        let y = ((cy + ch_) as f64 - ch).clamp(wy as f64, ((wy + wh) as f64 - ch).max(wy as f64));
+        pos = Some((x / scale, y / scale));
     }
 
     let mut b = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("chat.html".into()))
@@ -223,7 +351,8 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
         .shadow(true)
         .resizable(true)
         .visible(true)
-        .focused(true);
+        .focused(true)
+        .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y)) = pos {
         b = b.position(x, y);
     }
@@ -235,6 +364,7 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
         g.unread = false;
         agent.emit_status(&g);
     }
+    sync_cat_chat_open(app, true);
     let app2 = app.clone();
     win.on_window_event(move |e| {
         if let WindowEvent::Destroyed = e {
@@ -242,6 +372,8 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
             let mut g = lock(&agent.inner);
             g.chat_open = false;
             agent.emit_status(&g);
+            drop(g);
+            sync_cat_chat_open(&app2, false);
             let _ = app2.emit_to("cat", "chat-closed", ());
         }
     });
@@ -426,11 +558,17 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         let _ = cat.set_size(Size::Logical(tauri::LogicalSize::new(w, h)));
     }
     let _ = app.emit("settings-changed", get_settings(agent));
+    sync_cat_settings(&app);
     Ok(())
 }
 
 #[tauri::command]
 fn bring_cat_back(app: AppHandle) {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(&app) {
+        n.go_home();
+        return;
+    }
     if let Some(w) = app.get_webview_window("cat") {
         bring_cat_home(&w);
         save_cat_position(&app);
@@ -441,6 +579,10 @@ fn bring_cat_back(app: AppHandle) {
 fn quit_app(app: AppHandle) {
     save_cat_position(&app);
     app.state::<SharedAgent>().shutdown();
+    #[cfg(windows)]
+    if let Some(n) = native_cat(&app) {
+        n.close();
+    }
     app.exit(0);
 }
 
@@ -476,6 +618,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 };
                 let _ = roam2.set_checked(on);
                 let _ = app.emit("settings-changed", get_settings(agent));
+                sync_cat_settings(app);
             }
             "home" => bring_cat_back(app.clone()),
             "autostart" => {
@@ -512,19 +655,54 @@ pub fn run() {
             let handle = app.handle().clone();
             let mut cfg = config::load();
             config::ensure_autostart(&mut cfg);
+            let slot: Arc<OnceLock<NativeCat>> = Arc::new(OnceLock::new());
+            app.manage(NativeSlot(slot.clone()));
             let emitter = handle.clone();
+            #[cfg(windows)]
+            let cat_slot = slot.clone();
             let agent = Agent::new(
                 Box::new(move |event, payload| {
+                    #[cfg(windows)]
+                    if event == "chat" {
+                        if let Some(n) = cat_slot.get() {
+                            sync_cat_status(n, &payload);
+                        }
+                    }
                     let _ = emitter.emit(event, payload);
                 }),
                 cfg.clone(),
             );
             app.manage(agent);
-            place_cat_initially(&handle, &cfg);
-            if let Some(cat) = handle.get_webview_window("cat") {
-                let _ = cat.show();
+
+            // On Windows the cat is drawn natively (a few MB). The webview cat is the
+            // fallback, and the only option elsewhere.
+            #[allow(unused_mut)]
+            let mut native_started = false;
+            #[cfg(windows)]
+            if !cfg.classic_cat {
+                let (h1, h2) = (handle.clone(), handle.clone());
+                let start = cfg.cat_x.zip(cfg.cat_y);
+                match cat_native::start(
+                    start,
+                    cat_inputs(&cfg),
+                    move || toggle_chat_window(&h1),
+                    move |x, y| save_cat_xy(&h2, x, y),
+                ) {
+                    Ok(n) => {
+                        let _ = slot.set(n);
+                        native_started = true;
+                    }
+                    Err(e) => eprintln!("Purrca: native cat unavailable ({e}); using the classic cat"),
+                }
             }
-            start_walker(handle.clone(), walk_for_setup.clone());
+            if !native_started {
+                create_webview_cat(&handle)?;
+                place_cat_initially(&handle, &cfg);
+                if let Some(cat) = handle.get_webview_window("cat") {
+                    let _ = cat.show();
+                }
+                start_walker(handle.clone(), walk_for_setup.clone());
+            }
             build_tray(&handle)?;
             Ok(())
         })
@@ -561,6 +739,10 @@ pub fn run() {
             }
             if let tauri::RunEvent::Exit = event {
                 save_cat_position(app);
+                #[cfg(windows)]
+                if let Some(n) = native_cat(app) {
+                    n.close();
+                }
                 if let Some(a) = app.try_state::<SharedAgent>() {
                     a.shutdown();
                 }
