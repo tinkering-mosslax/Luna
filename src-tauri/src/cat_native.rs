@@ -1029,7 +1029,8 @@ impl BubbleShape {
         if self.tail_w <= 0.0 {
             return body;
         }
-        let base = self.y + self.h - 1.5 * self.dpi;
+        // the tail points from whichever side of the bubble she is on
+        let base = if self.tip.1 < self.y { self.y + 1.5 * self.dpi } else { self.y + self.h - 1.5 * self.dpi };
         let tail = sd_triangle((px, py), (self.tip.0 - self.tail_w / 2.0, base), (self.tip.0 + self.tail_w / 2.0, base), self.tip);
         smin(body, tail - 0.6 * self.dpi, 3.0 * self.dpi)
     }
@@ -1039,7 +1040,7 @@ impl BubbleShape {
         let m = 12.0 * self.dpi;
         let (o, sc) = (self.tip, self.scale.max(0.05));
         let to_canvas = |x: f64, y: f64| (o.0 + (x - o.0) * sc, o.1 + (y - o.1) * sc);
-        let (x0, y0) = to_canvas(self.x - m, self.y - m);
+        let (x0, y0) = to_canvas(self.x - m, self.tip.1.min(self.y) - m);
         let (x1, y1) = to_canvas(self.x + self.w + m, self.tip.1.max(self.y + self.h) + m);
         let shadow_dy = (3.0 + 3.0 * self.lift) * self.dpi;
         let blur = (7.0 + 5.0 * self.lift) * self.dpi;
@@ -1254,6 +1255,7 @@ pub fn paint_image(cv: &mut Canvas, img: &[[u8; 4]], iw: usize, ih: usize, cx: f
 }
 
 /// Mix two colours (t = 0 gives `a`).
+#[allow(dead_code)]
 pub fn mix(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
@@ -1359,7 +1361,9 @@ mod win {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::HiDpi::{
+        GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetLastInputInfo, RegisterHotKey, VK_LBUTTON, VK_RBUTTON, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
         MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
@@ -1595,6 +1599,18 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// Luna's own typeface (Nunito, SIL Open Font License; see fonts/Nunito-OFL.txt), made
+    /// available to this process only.
+    static NUNITO_SEMIBOLD: &[u8] = include_bytes!("../fonts/LunaNunitoSemiBold.ttf");
+    static NUNITO_BOLD: &[u8] = include_bytes!("../fonts/LunaNunitoBold.ttf");
+    fn load_fonts() {
+        use windows_sys::Win32::Graphics::Gdi::AddFontMemResourceEx;
+        for f in [NUNITO_SEMIBOLD, NUNITO_BOLD] {
+            let mut n = 0u32;
+            unsafe { AddFontMemResourceEx(f.as_ptr() as *const _, f.len() as u32, std::ptr::null(), &mut n) };
+        }
+    }
+
     /// The icon Windows shows for a program, as straight RGBA (64 px).
     fn app_icon(exe: &std::path::Path) -> Option<(Vec<[u8; 4]>, usize, usize)> {
         use windows_sys::Win32::Graphics::Gdi::{GetDIBits, GetObjectW, BITMAP};
@@ -1747,14 +1763,28 @@ mod win {
 
     impl State {
         fn refresh_metrics(&mut self) {
-            let dpi = unsafe { GetDpiForWindow(self.hwnd) };
-            self.dpi = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+            self.dpi = self.screen_dpi();
             // Whole-number pixel scale keeps the art crisp. Medium: 3x at 100%, 4x at 125%,
             // 5x at 150-175%, 6x at 200% (Large gives the previous, bigger size).
             self.k = (3.4 * self.dpi * self.inputs.size.clamp(0.5, 2.0)).floor().clamp(2.0, 16.0) as i32;
             self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
             self.glyph_cache.clear();
             self.last_key = None;
+        }
+
+        /// The display scale of the screen she's on (125% = 1.25). Read from the monitor itself,
+        /// so it's right whichever screen she started on and wherever she's been since.
+        fn screen_dpi(&self) -> f64 {
+            let (w, h) = self.cat_size();
+            let mon = unsafe { MonitorFromPoint(POINT { x: (self.brain.pos.0 + w / 2.0) as i32, y: (self.brain.pos.1 + h / 2.0) as i32 }, MONITOR_DEFAULTTONEAREST) };
+            let (mut x, mut y) = (0u32, 0u32);
+            let ok = unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y) } == 0 && x > 0;
+            if ok {
+                x as f64 / 96.0
+            } else {
+                let d = unsafe { GetDpiForWindow(self.hwnd) };
+                if d == 0 { 1.0 } else { d as f64 / 96.0 }
+            }
         }
 
         fn cat_size(&self) -> (f64, f64) {
@@ -1803,6 +1833,10 @@ mod win {
                 }
             }
             self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
+            // moved onto a screen with different scaling: re-size everything for it
+            if (self.screen_dpi() - self.dpi).abs() > 0.01 && !self.dragging {
+                self.refresh_metrics();
+            }
             if now - self.last_quiet > Duration::from_secs(2) {
                 self.last_quiet = now;
                 // monitors can be plugged in or out at any time
@@ -2020,7 +2054,8 @@ mod win {
         /// Render text with GDI once, as a coverage mask (a few recent ones are cached).
         /// Short text is centred on one line; longer text wraps, left-aligned.
         fn glyphs(&mut self, text: &str, size: f64, weight: i32) -> Option<(Vec<u8>, i32, i32)> {
-            self.glyphs_in(text, size, weight, &["Segoe UI Variable Text", "Segoe UI"])
+            let luna = if weight >= 600 { "Luna Nunito Bold" } else { "Luna Nunito SemiBold" };
+            self.glyphs_in(text, size, weight, &[luna, "Segoe UI Variable Text", "Segoe UI"])
         }
 
         /// Like `glyphs`, in the first of `faces` that's installed.
@@ -2045,6 +2080,8 @@ mod win {
                 let mut old_font = std::ptr::null_mut();
                 for (n, f) in faces.iter().enumerate() {
                     let face = wide(f);
+                    // Luna's own fonts carry their weight in their name
+                    lf.lfWeight = if f.starts_with("Luna ") { 400 } else { weight };
                     lf.lfFaceName = [0; 32];
                     let len = face.len().min(31);
                     lf.lfFaceName[..len].copy_from_slice(&face[..len]);
@@ -2164,7 +2201,10 @@ mod win {
             let k = self.k;
             let (cw, ch) = (SPRITE_W as i32 * k, SPRITE_H as i32 * k);
             let cx = self.brain.pos.0.round() as i32;
-            let cy = self.brain.pos.1.round() as i32 + view.dy;
+            // where she stands; her little hops and squishes are drawn on top of this, so
+            // the things attached to her (words, chat) stay still while she moves
+            let base_y = self.brain.pos.1.round() as i32;
+            let cy = base_y + view.dy;
 
             // What appears above her head: something she says, a hover hint, or her status.
             let dpi = self.dpi;
@@ -2196,6 +2236,9 @@ mod win {
                 let t = self.label.as_ref().map(|(_, since)| (now - *since).as_secs_f64()).unwrap_or(1.0);
                 let (scale, opacity) = if self.reduced_motion { (1.0, 1.0) } else { (0.9 + 0.1 * spring(t), smoothstep(t / 0.12)) };
                 Some(Over::Label { text, scale, opacity })
+            } else if self.menu.is_some() {
+                self.label = None;
+                None
             } else {
                 self.label = None;
                 match status {
@@ -2232,8 +2275,9 @@ mod win {
             let theme = BubbleTheme::new(self.dark);
 
             // her head, where the tail points
-            let head_x = if view.left { cx + (SPRITE_W as i32 - 9) * k } else { cx + 9 * k } as f64;
-            let tip_y = cy as f64 - 2.0 * dpi;
+            // anchored to the middle of her, not her head: turning to look around
+            // shouldn't make her words jump from side to side
+            let head_x = (cx + cw / 2) as f64;
             // content: text mask and padding, or the dots
             let mut text_mask = None;
             let (cw_, ch_, pad_x, pad_y) = match &over {
@@ -2261,7 +2305,15 @@ mod win {
                 let tail_h = 6.0 * dpi;
                 let a = self.area;
                 let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x));
-                let by = tip_y - tail_h - bh;
+                // above her head, or under her paws when she's at the top of the screen
+                let above_tip = base_y as f64 - 2.0 * dpi;
+                let fits_above = above_tip - tail_h - bh >= a.y + 2.0 * dpi;
+                let (tip_y, by) = if fits_above {
+                    (above_tip, above_tip - tail_h - bh)
+                } else {
+                    let t = (base_y + ch) as f64 + 2.0 * dpi;
+                    (t, t + tail_h)
+                };
                 let one_line = !matches!(o, Over::Speech { .. }) || ch_ < 22.0 * dpi;
                 let (scale, opacity) = match o {
                     Over::Speech { scale, opacity, .. } | Over::Label { scale, opacity, .. } => (*scale, *opacity),
@@ -2386,6 +2438,7 @@ mod win {
                 left = left.min((sh.x - m).floor() as i32);
                 right = right.max((sh.x + sh.w + m).ceil() as i32);
                 top = top.min((sh.y - m).floor() as i32);
+                bottom = bottom.max((sh.y + sh.h + m).ceil() as i32);
             }
             let (ww, wh) = (right - left, bottom - top);
             if !self.ensure_surface(ww, wh) {
@@ -2481,10 +2534,9 @@ mod win {
                         dpi,
                     };
                     sh.lift = b.hov;
-                    sh.ring = b.hov;
                     sh.paint(&mut cv, &theme);
                     let icon = [Icon::Chat, Icon::Orca, Icon::Settings][i];
-                    let color = mix(theme.ink, theme.accent, b.hov);
+                    let color = theme.ink;
                     match (icon, self.orca_icon.as_ref().and_then(|o| o.as_ref())) {
                         // Orca's own app icon, straight from your Orca install
                         (Icon::Orca, Some((img, iw, ih))) => {
@@ -2499,8 +2551,8 @@ mod win {
                         paint_dot(&mut cv, bx, by, 3.4 * dpi * b.scale, col, b.opacity);
                     }
                 }
-                // what the hovered bubble does, in a small label beside the row
-                if let Some((i, op)) = menu_label {
+                // (no labels: the icons say it, and the bubbles just swell under the pointer)
+                if let Some((i, op)) = menu_label.filter(|_| false) {
                     let above = self.menu.as_ref().map(|m| m.above).unwrap_or(false);
                     let label = if i == 0 { format!("Chat with {agent}") } else { MENU_LABELS[i].to_string() };
                     if let Some((cov, tw, th)) = self.glyphs(&label, 11.5, 600) {
@@ -2545,7 +2597,7 @@ mod win {
                 let (bw_, bh_) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0));
                 if bw_ > 0 {
                     let a = self.area;
-                    let (x, y, _, _) = crate::util::bubble_spot((cx, cy, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
+                    let (x, y, _, _) = crate::util::bubble_spot((cx, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
                     if (x, y, bh) != self.bubble_last {
                         self.bubble_last = (x, y, bh);
                         unsafe {
@@ -2556,7 +2608,7 @@ mod win {
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
-                *r = CatRect { x: cx, y: cy, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
+                *r = CatRect { x: cx, y: base_y, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
             }
             self.last_key = Some(key);
         }
@@ -2779,6 +2831,9 @@ mod win {
         std::thread::Builder::new()
             .name("luna-cat".into())
             .spawn(move || unsafe {
+                // this thread works in real pixels on every screen, whatever their scaling
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                load_fonts();
                 let hinst = GetModuleHandleW(std::ptr::null());
                 let class = wide("LunaCat");
                 let wc = WNDCLASSW {
@@ -3345,6 +3400,15 @@ mod bubble_preview {
                     _ => paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, theme.ink, !dark),
                 }
                 x0 += bw + 40.0;
+            }
+            // a bubble below her (at the top of the screen): its tail points up
+            {
+                let (cov, tw, th) = load("label");
+                let (bw, bh) = (tw as f64 + 20.0 * dpi, th as f64 + 10.0 * dpi);
+                let tip = (1650.0, 140.0);
+                let sh = BubbleShape { lift: 0.0, ring: 0.0, x: tip.0 - bw / 2.0, y: tip.1 + 6.0 * dpi, w: bw, h: bh, r: bh / 2.0, tip, tail_w: 12.0 * dpi, scale: 1.0, opacity: 1.0, dpi };
+                sh.paint(&mut cv, &theme);
+                paint_text(&mut cv, &sh, &cov, tw, th, sh.x + 10.0 * dpi, sh.y + 5.0 * dpi, theme.ink, !dark);
             }
             // the three menu bubbles, the middle one hovered, with an unread badge on Chat
             let (cov_l, lw, lh) = load("label");
