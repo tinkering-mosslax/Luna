@@ -26,7 +26,7 @@ Bubbles above Luna: `•••` working · `!` reply ready · `?` needs your OK.
   freed when you close it.
 - Motion is synced to the display refresh while she moves; when she's still, her
   thread sleeps until the next blink.
-- She hides during full-screen games, videos and presentations.
+- She stays visible over full-screen videos and games, but keeps quiet (no chatter) while one is running.
 
 ## Install (Windows 10/11)
 

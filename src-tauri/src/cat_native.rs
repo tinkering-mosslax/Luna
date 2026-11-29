@@ -207,6 +207,8 @@ pub struct Brain {
     pub pressed: bool,
     /// She only sometimes follows the cursor with her gaze.
     gaze: bool,
+    /// The pointer was near her at the last tick (so it's worth glancing more often).
+    pointer_near: bool,
     last_turn: Instant,
 }
 
@@ -249,6 +251,7 @@ impl Brain {
             last_ride: None,
             pressed: false,
             gaze: true,
+            pointer_near: false,
             last_turn: now,
         }
     }
@@ -300,23 +303,29 @@ impl Brain {
     /// Where to cross from monitor `a` to monitor `b` without walking through a gap:
     /// a point on their shared edge at a height (or x) that exists on both.
     fn crossing(a: &Area, b: &Area, from: (f64, f64), w: &World) -> Option<(f64, f64)> {
-        let near = |u: f64, v: f64| (u - v).abs() < 3.0;
+        // These are work areas, so a taskbar between two monitors leaves a gap: allow for it.
+        let tol = 140.0 * w.dpi;
+        let near = |u: f64, v: f64| v - u > -3.0 && v - u < tol;
         // side by side
-        if near(a.x + a.w, b.x) || near(b.x + b.w, a.x) {
-            let lo = a.y.max(b.y);
-            let hi = (a.y + a.h).min(b.y + b.h) - w.size.1;
-            if hi >= lo {
-                let edge = if near(a.x + a.w, b.x) { b.x } else { a.x };
-                return Some((edge - w.size.0 / 2.0, from.1.clamp(lo, hi)));
+        for (l, r) in [(a, b), (b, a)] {
+            if near(l.x + l.w, r.x) {
+                let lo = a.y.max(b.y);
+                let hi = (a.y + a.h).min(b.y + b.h) - w.size.1;
+                if hi >= lo {
+                    let edge = (l.x + l.w + r.x) / 2.0;
+                    return Some((edge - w.size.0 / 2.0, from.1.clamp(lo, hi)));
+                }
             }
         }
         // stacked
-        if near(a.y + a.h, b.y) || near(b.y + b.h, a.y) {
-            let lo = a.x.max(b.x);
-            let hi = (a.x + a.w).min(b.x + b.w) - w.size.0;
-            if hi >= lo {
-                let edge = if near(a.y + a.h, b.y) { b.y } else { a.y };
-                return Some((from.0.clamp(lo, hi), edge - w.size.1 / 2.0));
+        for (t, u) in [(a, b), (b, a)] {
+            if near(t.y + t.h, u.y) {
+                let lo = a.x.max(b.x);
+                let hi = (a.x + a.w).min(b.x + b.w) - w.size.0;
+                if hi >= lo {
+                    let edge = (t.y + t.h + u.y) / 2.0;
+                    return Some((from.0.clamp(lo, hi), edge - w.size.1 / 2.0));
+                }
             }
         }
         None
@@ -503,7 +512,7 @@ impl Brain {
                 self.on = None;
                 let here = Self::screen_of((x, y), w);
                 let others: Vec<Area> = w.screens().iter().copied().filter(|a| *a != here).collect();
-                if !others.is_empty() && self.rand() < 0.3 {
+                if !others.is_empty() && self.rand() < 0.45 {
                     // a trip to another monitor
                     let b = others[((self.rand() * others.len() as f64) as usize).min(others.len() - 1)];
                     let goal = Self::clamp_to(&b, (b.x + self.rand() * (b.w - w.size.0), b.y + self.rand() * (b.h - w.size.1)), w);
@@ -675,6 +684,7 @@ impl Brain {
         if let (Some((cx, cy)), Motion::Still, Rest::Sit, true) = (w.cursor, self.motion, self.rest, self.gaze) {
             let (mx, my) = (self.pos.0 + w.size.0 / 2.0, self.pos.1 + w.size.1 / 2.0);
             let d = (cx - mx).hypot(cy - my);
+            self.pointer_near = d < 450.0 * w.dpi;
             if d < 300.0 * w.dpi && (cx - mx).abs() > 40.0 * w.dpi && now - self.last_turn > Duration::from_millis(900) {
                 let look_left = cx < mx;
                 if look_left != self.left {
@@ -857,7 +867,7 @@ impl Brain {
             next = next.min(self.next_heart);
         }
         // while sitting with a wandering eye, glance at the pointer a few times a second
-        if self.gaze && self.motion == Motion::Still && self.rest == Rest::Sit {
+        if self.gaze && self.pointer_near && self.motion == Motion::Still && self.rest == Rest::Sit {
             next = next.min(now + ms(250));
         }
         next.saturating_duration_since(now).clamp(ms(15), ms(1000))
@@ -1240,8 +1250,9 @@ mod win {
         fn refresh_metrics(&mut self) {
             let dpi = unsafe { GetDpiForWindow(self.hwnd) };
             self.dpi = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-            // Whole-number pixel scale keeps the art crisp: 4x at 100%, 5x at 125%, 6x at 150%…
-            self.k = (4.0 * self.dpi * self.inputs.size.clamp(0.5, 2.0)).round().clamp(2.0, 16.0) as i32;
+            // Whole-number pixel scale keeps the art crisp. Medium: 3x at 100%, 4x at 125%,
+            // 5x at 150-175%, 6x at 200% (Large gives the previous, bigger size).
+            self.k = (3.4 * self.dpi * self.inputs.size.clamp(0.5, 2.0)).floor().clamp(2.0, 16.0) as i32;
             self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
             self.glyph_cache = None;
             self.last_key = None;
@@ -1301,15 +1312,9 @@ mod win {
                     self.screens = screens;
                     self.n_screens = n;
                 }
-                // Step aside only for a real full-screen game/video or a presentation, and only
-                // once it has lasted a few seconds (screenshots and app launches are brief).
-                if quiet_mode() {
-                    let since = *self.quiet_since.get_or_insert(now);
-                    if !self.hidden && now - since >= Duration::from_secs(3) {
-                        self.hidden = true;
-                        self.fade_from = (self.fade_value(now), now);
-                    }
-                } else {
+                // She stays visible over full-screen shows and games too (you asked for that);
+                // only her chatter goes quiet then (see the companion). Nothing hides her.
+                {
                     self.quiet_since = None;
                     if self.hidden {
                         self.hidden = false;

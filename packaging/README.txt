@@ -34,7 +34,7 @@ USE
   Bubbles above Luna:  ...  working,   !  reply ready,   ?  needs your OK
   She also greets you, tells you when your agent is done, and gently
   reminds you to stretch now and then. Switch any of that off in Settings.
-  She hides during full-screen games, videos and presentations.
+  She stays visible over full-screen videos and games, but keeps quiet then.
 
 UNINSTALL
   Run %LOCALAPPDATA%\Programs\Luna\Uninstall-Luna.ps1
