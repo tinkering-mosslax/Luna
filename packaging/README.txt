@@ -26,8 +26,8 @@ USE
   - Rest the mouse on her -> she purrs; her status shows in words
   - "Pi . Project" under the text box -> pick Project > Worktree > Agent >
                                     Conversation (Pi is the default)
-  - "..." in the bubble  -> New chat, Orca (continue in Orca on the same
-                            worktree), Settings, Close
+  - Type / in the chat   -> your agent's skills and commands (e.g. /skill:review)
+  - Pencil (top right)   -> new chat
   - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.
   - Closing the bubble keeps Luna running. Quit from the tray.

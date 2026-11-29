@@ -63,6 +63,8 @@ pub struct Inner {
     pub chat_open: bool,
     last_activity: Instant,
     req_counter: u64,
+    /// What Pi says it can run (skills, prompt templates, extension commands), once asked.
+    pi_commands: Option<Vec<Value>>,
 }
 
 /// Sends an event to the UI windows (a closure so the logic can be tested without a window).
@@ -98,6 +100,7 @@ impl Agent {
                 chat_open: false,
                 last_activity: Instant::now(),
                 req_counter: 0,
+                pi_commands: None,
             }),
             emit,
         });
@@ -411,6 +414,7 @@ impl Agent {
         }
 
         g.proc = Some(Proc { kind: sel.agent.clone(), child, stdin, stderr_tail });
+        g.pi_commands = None;
         if sel.agent == "pi" {
             // Ask Pi which session file it is using, so we can resume it later.
             let _ = write_line(g, &json!({ "id": "luna-state", "type": "get_state" }));
@@ -465,6 +469,39 @@ impl Agent {
         g.last_activity = Instant::now();
         self.emit_status(&g);
         Ok(())
+    }
+
+    /// The skills and commands you can run here by typing "/" (what the agent itself
+    /// reports for Pi; Claude Code's skill and command folders for Claude).
+    pub fn commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
+        let (agent, cwd) = {
+            let g = lock(&self.inner);
+            (g.sel.agent.clone(), g.sel.worktree.clone())
+        };
+        match agent.as_str() {
+            "pi" => {
+                {
+                    let mut g = lock(&self.inner);
+                    if let Some(c) = &g.pi_commands {
+                        return Ok(c.clone());
+                    }
+                    if g.proc.is_none() {
+                        self.spawn(&mut g)?;
+                    }
+                    write_line(&mut g, &json!({ "id": "luna-commands", "type": "get_commands" }))?;
+                }
+                // Pi answers within a moment (a little longer if it was just started)
+                for _ in 0..120 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if let Some(c) = &lock(&self.inner).pi_commands {
+                        return Ok(c.clone());
+                    }
+                }
+                Err("Pi didn't list its skills in time.".into())
+            }
+            "claude" => Ok(claude_commands(std::path::Path::new(&cwd), dirs::home_dir().as_deref())),
+            _ => Ok(vec![]),
+        }
     }
 
     pub fn interrupt(&self) {
@@ -845,7 +882,9 @@ impl Agent {
             "response" => {
                 let cmd = v["command"].as_str().unwrap_or("");
                 let ok = v["success"].as_bool().unwrap_or(false);
-                if cmd == "get_state" && ok {
+                if cmd == "get_commands" && ok {
+                    g.pi_commands = Some(v["data"]["commands"].as_array().cloned().unwrap_or_default());
+                } else if cmd == "get_state" && ok {
                     if let Some(f) = v["data"]["sessionFile"].as_str() {
                         self.remember_conversation(g, f.to_string());
                     }
@@ -971,4 +1010,77 @@ fn kill_tree(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Claude Code's skills (`skills/<name>/SKILL.md`) and custom commands (`commands/**.md`),
+/// from the project and from your home folder, as `/name` entries.
+pub fn claude_commands(cwd: &std::path::Path, home: Option<&std::path::Path>) -> Vec<Value> {
+    let mut out: Vec<Value> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let roots: Vec<(std::path::PathBuf, &str)> =
+        [Some((cwd.join(".claude"), "project")), home.map(|h| (h.join(".claude"), "user"))].into_iter().flatten().collect();
+    for (root, location) in &roots {
+        if let Ok(rd) = std::fs::read_dir(root.join("skills")) {
+            let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.join("SKILL.md").is_file()).collect();
+            dirs.sort();
+            for d in dirs {
+                let (name, desc) = frontmatter(&d.join("SKILL.md"));
+                let name = name.unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().to_string());
+                if seen.insert(name.clone()) {
+                    out.push(json!({ "name": name, "description": desc.unwrap_or_default(), "source": "skill", "location": location }));
+                }
+            }
+        }
+        let cmds = root.join("commands");
+        let mut stack = vec![cmds.clone()];
+        let mut files = vec![];
+        while let Some(dir) = stack.pop() {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().map(|x| x == "md").unwrap_or(false) {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+        files.sort();
+        for f in files {
+            // commands/frontend/test.md is /frontend:test
+            let rel = f.strip_prefix(&cmds).unwrap_or(&f).with_extension("");
+            let name = rel.to_string_lossy().replace(['\\', '/'], ":");
+            if seen.insert(name.clone()) {
+                let (_, desc) = frontmatter(&f);
+                out.push(json!({ "name": name, "description": desc.unwrap_or_default(), "source": "command", "location": location }));
+            }
+        }
+    }
+    out
+}
+
+/// `name:` and `description:` from a Markdown file's front matter (or its first line).
+fn frontmatter(path: &std::path::Path) -> (Option<String>, Option<String>) {
+    let Ok(text) = std::fs::read_to_string(path) else { return (None, None) };
+    let mut name = None;
+    let mut desc = None;
+    let mut lines = text.lines();
+    if lines.next().map(|l| l.trim() == "---").unwrap_or(false) {
+        for l in lines.by_ref() {
+            let l = l.trim();
+            if l == "---" {
+                break;
+            }
+            if let Some(v) = l.strip_prefix("name:") {
+                name = Some(v.trim().trim_matches('"').to_string());
+            } else if let Some(v) = l.strip_prefix("description:") {
+                desc = Some(v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    if desc.is_none() {
+        desc = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty() && *l != "---").map(|l| l.to_string());
+    }
+    (name.filter(|n| !n.is_empty()), desc.map(|d| d.chars().take(140).collect()))
 }

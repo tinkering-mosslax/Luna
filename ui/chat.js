@@ -131,7 +131,8 @@
     const p = projects.find((x) => x.path === sel.project);
     // always the project's name: worktree names are often just a branch ("main")
     const where = p ? p.name : w ? w.name : "";
-    els.input.placeholder = where ? `Ask ${shortName(sel.agent)} about ${where}…` : `Ask ${shortName(sel.agent)}…`;
+    const skills = isCustom(sel.agent) ? "" : " · / for skills";
+    els.input.placeholder = where ? `Ask ${shortName(sel.agent)} about ${where}${skills}` : `Ask ${shortName(sel.agent)}${skills}`;
     let how;
     if (isCustom(sel.agent)) how = "one message at a time";
     else if (sel.agent === "pi") how = "runs commands without asking";
@@ -455,6 +456,119 @@
     retarget();
   });
 
+  // ---------- "/" skills and commands ----------
+  // Type "/" to see what your agent can run: Pi's skills, prompt templates and extension
+  // commands (from Pi itself), or Claude Code's skills and commands. Picking one fills in
+  // the command; Pi and Claude expand it exactly as they do in Orca.
+  const cmdList = $("cmd-list");
+  let commands = null; // for the current selection
+  let commandsKey = "";
+  let cmdActive = 0;
+  let cmdShown = [];
+  const commandText = (c) => `/${c.name}`;
+  async function loadCommands() {
+    const key = `${sel.agent}|${sel.worktree}`;
+    if (commands && commandsKey === key) return commands;
+    commandsKey = key;
+    commands = null;
+    try {
+      commands = await invoke("list_commands");
+    } catch (e) {
+      commands = [];
+      cmdList.dataset.error = String(e);
+    }
+    return commands;
+  }
+  function cmdQuery() {
+    const v = els.input.value;
+    const m = v.match(/^\/(\S*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }
+  async function updateCommands() {
+    const q = cmdQuery();
+    if (q === null || isCustom(sel.agent)) return hideCommands();
+    if (!commands || commandsKey !== `${sel.agent}|${sel.worktree}`) {
+      showCommandNote(`Looking up ${shortName(sel.agent)}'s skills…`);
+      await loadCommands();
+      if (cmdQuery() === null) return hideCommands();
+    }
+    const qq = cmdQuery() || "";
+    const list = commands
+      .filter((c) => c.name.toLowerCase().includes(qq))
+      .sort((a, b) => (b.name.toLowerCase().startsWith(qq) - a.name.toLowerCase().startsWith(qq)) || a.name.localeCompare(b.name));
+    cmdShown = list;
+    cmdActive = 0;
+    cmdList.innerHTML = "";
+    if (!list.length) {
+      const where = sel.agent === "pi" ? "~/.pi/agent/skills or .pi/skills" : "~/.claude/skills or .claude/commands";
+      return showCommandNote(commands.length ? "No skill by that name." : cmdList.dataset.error || `No skills yet. ${shortName(sel.agent)} looks in ${where}.`);
+    }
+    list.forEach((c, i) => {
+      const d = document.createElement("div");
+      d.className = "opt" + (i === 0 ? " active" : "");
+      d.setAttribute("role", "option");
+      d.innerHTML = "<b></b><span></span>";
+      d.querySelector("b").textContent = commandText(c);
+      d.querySelector("span").textContent = c.description || "";
+      d.addEventListener("pointermove", () => setCmdActive(i));
+      d.addEventListener("mousedown", (e) => {
+        e.preventDefault(); // keep the text box focused
+        chooseCommand(i);
+      });
+      cmdList.append(d);
+    });
+    cmdList.hidden = false;
+  }
+  function showCommandNote(text) {
+    cmdList.innerHTML = "";
+    const n = document.createElement("div");
+    n.className = "note";
+    n.textContent = text;
+    cmdList.append(n);
+    cmdShown = [];
+    cmdList.hidden = false;
+  }
+  function hideCommands() {
+    if (!cmdList.hidden) cmdList.hidden = true;
+    cmdShown = [];
+  }
+  function setCmdActive(i) {
+    const opts = cmdList.querySelectorAll(".opt");
+    if (!opts.length) return;
+    cmdActive = (i + opts.length) % opts.length;
+    opts.forEach((o, j) => o.classList.toggle("active", j === cmdActive));
+    opts[cmdActive].scrollIntoView({ block: "nearest" });
+  }
+  function chooseCommand(i) {
+    const c = cmdShown[i];
+    if (!c) return;
+    els.input.value = commandText(c) + " ";
+    hideCommands();
+    autosize();
+    els.input.focus({ preventScroll: true });
+  }
+  els.input.addEventListener("input", updateCommands);
+  els.input.addEventListener(
+    "keydown",
+    (e) => {
+      if (cmdList.hidden || !cmdShown.length) {
+        if (e.key === "Escape" && !cmdList.hidden) {
+          hideCommands();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") setCmdActive(cmdActive + (e.key === "ArrowDown" ? 1 : -1));
+      else if (e.key === "Enter" || e.key === "Tab") chooseCommand(cmdActive);
+      else if (e.key === "Escape") hideCommands();
+      else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },
+    true
+  );
+
   // ---------- sending ----------
   function autosize() {
     els.input.style.height = "auto";
@@ -680,24 +794,7 @@
     }, 160);
   });
 
-  // "⋯" turns the caption into a row of actions, in place.
-  const caption = $("caption");
-  function setMore(on) {
-    caption.classList.toggle("more", on);
-    $("btn-more").setAttribute("aria-expanded", String(on));
-    caption.querySelector(".action-row").setAttribute("aria-hidden", String(!on));
-    caption.querySelector(".info-row").setAttribute("aria-hidden", String(on));
-    for (const b of caption.querySelectorAll(".action-row button")) b.tabIndex = on ? 0 : -1;
-    for (const b of caption.querySelectorAll(".info-row button")) b.tabIndex = on ? -1 : 0;
-    if (on) $("btn-new").focus({ preventScroll: true });
-  }
-  $("btn-more").addEventListener("click", () => setMore(true));
-  $("btn-more-done").addEventListener("click", () => {
-    setMore(false);
-    els.input.focus({ preventScroll: true });
-  });
   $("btn-new").addEventListener("click", async () => {
-    setMore(false);
     if (!sel.conversation && !items.size) return els.input.focus();
     sel.conversation = "";
     sel.fork = false;
@@ -710,20 +807,6 @@
     els.context.classList.remove("open");
     els.summary.setAttribute("aria-expanded", "false");
     retarget();
-  });
-  $("btn-close").addEventListener("click", closeBubble);
-
-  // Hand over to Orca: the bubble lifts away as Orca opens on the same worktree.
-  $("btn-orca").addEventListener("click", async () => {
-    if (closing) return;
-    try {
-      await invoke("open_in_orca");
-      closing = true;
-      bubbleEl.classList.add("handoff");
-      setTimeout(() => win.close(), 340);
-    } catch (e) {
-      showNote(String(e), 6000);
-    }
   });
 
   // ---------- settings ----------
@@ -836,14 +919,9 @@
     renderShortcuts();
     renderCustomAgents();
     renderExtra();
-    setMore(false);
     els.settings.hidden = false;
     retarget();
   }
-  $("btn-settings").addEventListener("click", () => {
-    settingsFromMenu = false;
-    openSettings();
-  });
   function closeSettings() {
     // opened from Luna's bubbles: Settings has nothing to do with the chat, so the whole
     // Settings bubble tucks straight back into her (the chat never shows)
@@ -852,11 +930,10 @@
     retarget();
   }
   $("btn-settings-close").addEventListener("click", closeSettings);
-  // Esc peels back one layer at a time: settings → picker → the bubble itself.
+  // Esc is Back, everywhere: one step at a time toward Luna.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (caption.classList.contains("more")) setMore(false);
-    else if (!els.settings.hidden) return closeSettings();
+    if (!els.settings.hidden) return closeSettings();
     else if (els.context.classList.contains("open")) {
       els.context.classList.remove("open");
       els.summary.setAttribute("aria-expanded", "false");
@@ -1067,7 +1144,6 @@
     const p = e.payload || {};
     closing = false;
     shown = true;
-    caption.classList.remove("more");
     bubbleEl.classList.remove("closing", "handoff", "waiting", "pop", "settle");
     if (p.anchor) setAnchor(p.anchor);
     if (p.mode === "settings") {

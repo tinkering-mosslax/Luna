@@ -7,8 +7,12 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
   or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
 - The chat is a speech bubble on her head: just a text box at first, growing as the
-  conversation does, and carried along with her. **‹ Back** (or Esc) always goes one step
-  back, ending at her three bubbles.
+  conversation does, and carried along with her. Every panel has the same top bar:
+  **‹ Back** on the left (Esc does the same, one step at a time toward Luna), what it is in
+  the middle, and one action on the right.
+- **Skills:** type `/` in the chat to list your agent's skills, prompt templates and
+  commands (Pi reports its own; for Claude Code, its skill and command folders). Pick one
+  and it's filled in; it runs just as it does in Orca (`/skill:name …`).
 - Drag her anywhere, on any monitor, or give her a flick and she glides to a soft stop.
   She glances toward the pointer when it comes near.
 - She roams the whole screen and across monitors, naps after bursts of activity, hops

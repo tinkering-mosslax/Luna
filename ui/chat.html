@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Luna</title>
+  <link rel="stylesheet" href="fonts.css" />
   <link rel="stylesheet" href="chat.css" />
 </head>
 <body>
@@ -12,7 +13,23 @@
   <svg class="tail" id="tail" viewBox="0 0 24 11" aria-hidden="true"><path d="M0 0h24c-4.2 0-6.6 2.2-8.6 6.1C14.3 8.7 13.3 10.5 12 10.5S9.7 8.7 8.6 6.1C6.6 2.2 4.2 0 0 0Z"/></svg>
   <div class="clip">
   <div class="content" id="content">
+    <!-- the same top bar as every panel: Back · who you're talking to · one action -->
+    <header class="sheet-head chat-head">
+      <button class="back-btn" id="btn-back" aria-label="Back" title="Back to Luna (Esc)"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
+      <button class="chip" id="context-summary" aria-expanded="false" title="Change project, agent or conversation">
+        <span id="summary-text">Choose a project</span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div class="head-end">
+        <span class="status" id="status" role="status"></span>
+        <button class="icon-btn" id="btn-new" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 20h8"/><path d="M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
+      </div>
+    </header>
+
     <main class="messages" id="messages" aria-live="polite"></main>
+
+    <!-- "/" lists your skills and commands, right above where you type -->
+    <div class="cmd-list" id="cmd-list" role="listbox" aria-label="Skills and commands" hidden></div>
 
     <footer class="composer">
       <div class="composer-box">
@@ -23,27 +40,6 @@
       </div>
       <div class="composer-note" id="composer-note" aria-live="polite"></div>
     </footer>
-
-    <div class="caption" id="caption">
-      <div class="caption-row info-row">
-        <button class="icon-btn back" id="btn-back" title="Back to Luna (Esc)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
-        <button class="chip" id="context-summary" aria-expanded="false" title="Project, agent and conversation">
-          <span id="summary-text">Choose a project</span>
-          <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
-        <span class="status" id="status" role="status"></span>
-        <button class="icon-btn" id="btn-more" title="More" aria-label="More" aria-expanded="false">
-          <svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg>
-        </button>
-      </div>
-      <div class="caption-row action-row" aria-hidden="true">
-        <button class="icon-btn" id="btn-more-done" tabindex="-1" title="Back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
-        <button class="act" id="btn-new" tabindex="-1"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
-        <button class="act" id="btn-orca" tabindex="-1" title="Continue this in Orca, on the same worktree"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>Orca</button>
-        <button class="act" id="btn-settings" tabindex="-1"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>
-        <button class="icon-btn" id="btn-close" tabindex="-1" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-      </div>
-    </div>
   </div>
 
   <section class="sheet context" id="context" aria-label="Chat with">

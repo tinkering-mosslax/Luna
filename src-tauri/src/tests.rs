@@ -232,6 +232,63 @@ for line in sys.stdin:
 }
 
 #[test]
+fn pi_skills_are_listed_and_run_like_in_orca() {
+    use std::os::unix::fs::PermissionsExt;
+    isolate_config();
+    let work = temp_dir("fakepi-skills");
+    let cwd = work.to_string_lossy().to_string();
+    let script = work.join("fake-pi");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+def out(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] == "get_commands":
+        out({"id": c.get("id"), "type": "response", "command": "get_commands", "success": True, "data": {"commands": [
+            {"name": "skill:review", "description": "Review the changes", "source": "skill", "location": "user"},
+            {"name": "standup", "description": "Write my standup", "source": "prompt", "location": "project"}]}})
+    elif c["type"] == "prompt":
+        out({"id": c.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_start", "contentIndex": 0}})
+        # echo what Pi was given, so the test can see the skill command arrived intact
+        out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "got: " + c["message"]}})
+        out({"type": "agent_settled", "aborted": False})
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() };
+    let a = new_agent(cfg);
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    // the "/" list comes from Pi itself (it starts Pi if needed)
+    let cmds = a.commands().unwrap();
+    let names: Vec<&str> = cmds.iter().filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(names, vec!["skill:review", "standup"]);
+    // and a skill command goes to Pi exactly as typed, for Pi to expand (as in Orca)
+    a.send("/skill:review the auth module".into()).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert!(s.items.iter().any(|i| i.role == "assistant" && i.text == "got: /skill:review the auth module"), "{:?}", s.items);
+    a.shutdown();
+}
+
+#[test]
+fn claude_skills_and_commands_are_found() {
+    let home = temp_dir("claude-home");
+    let proj = temp_dir("claude-proj");
+    std::fs::create_dir_all(home.join(".claude/skills/pdf")).unwrap();
+    std::fs::write(home.join(".claude/skills/pdf/SKILL.md"), "---\nname: pdf\ndescription: Work with PDFs\n---\n# PDF").unwrap();
+    std::fs::create_dir_all(proj.join(".claude/commands/frontend")).unwrap();
+    std::fs::write(proj.join(".claude/commands/frontend/test.md"), "Run the frontend tests").unwrap();
+    let list = crate::agent::claude_commands(&proj, Some(&home));
+    let got: Vec<(String, String)> = list.iter().map(|c| (c["name"].as_str().unwrap().to_string(), c["description"].as_str().unwrap().to_string())).collect();
+    assert!(got.contains(&("pdf".into(), "Work with PDFs".into())), "{got:?}");
+    assert!(got.contains(&("frontend:test".into(), "Run the frontend tests".into())), "{got:?}");
+}
+
+#[test]
 fn pi_session_files_are_listed_and_read() {
     let root = temp_dir("pisessions");
     std::env::set_var("PI_CODING_AGENT_SESSION_DIR", &root);

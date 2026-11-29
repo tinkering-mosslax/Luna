@@ -663,6 +663,13 @@ fn toggle_chat_window(app: &AppHandle) {
 
 type R<T> = Result<T, String>;
 
+/// Skills and commands for the "/" list in the chat.
+#[tauri::command]
+async fn list_commands(agent: State<'_, SharedAgent>) -> R<Vec<Value>> {
+    let a = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || a.commands()).await.map_err(|e| e.to_string())?
+}
+
 /// "Back" from the chat or Settings: the bubble (which has already tucked itself away)
 /// is hidden, kept warm for coming back, and Luna's three bubbles return.
 #[tauri::command]
@@ -1301,6 +1308,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bubble_region,
+            list_commands,
             back_to_menu,
             show_luna_menu,
             screen_info,
