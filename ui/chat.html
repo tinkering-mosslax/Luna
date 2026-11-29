@@ -7,36 +7,43 @@
   <link rel="stylesheet" href="chat.css" />
 </head>
 <body>
+<div class="stage" id="stage">
 <div class="bubble" id="bubble">
-  <header class="bar" data-tauri-drag-region>
-    <button class="chip" id="context-summary" aria-expanded="false" title="Project, agent and conversation">
-      <img src="luna-face.png" alt="" class="face pixel" />
-      <span id="summary-text">Choose a project</span>
-      <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-    </button>
-    <div class="bar-actions" data-tauri-drag-region>
-      <span class="status" id="status" data-tauri-drag-region></span>
-      <button class="icon-btn" id="btn-orca" title="Open this in Orca" aria-label="Open in Orca">
-        <svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>
-      </button>
-      <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
-        <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
-      </button>
-      <button class="icon-btn" id="btn-close" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-    </div>
-  </header>
+  <svg class="tail" id="tail" viewBox="0 0 24 11" aria-hidden="true"><path d="M0 0h24c-4.2 0-6.6 2.2-8.6 6.1C14.3 8.7 13.3 10.5 12 10.5S9.7 8.7 8.6 6.1C6.6 2.2 4.2 0 0 0Z"/></svg>
+  <div class="clip">
+  <div class="content" id="content">
+    <main class="messages" id="messages" aria-live="polite"></main>
 
-  <main class="messages" id="messages" aria-live="polite"></main>
+    <footer class="composer">
+      <div class="composer-box">
+        <textarea id="input" rows="1" placeholder="Ask Pi…" aria-label="Message"></textarea>
+        <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </div>
+      <div class="composer-note" id="composer-note" aria-live="polite"></div>
+    </footer>
 
-  <footer class="composer">
-    <div class="composer-box">
-      <textarea id="input" rows="1" placeholder="Message Pi…"></textarea>
-      <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
-        <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-      </button>
+    <div class="caption" id="caption">
+      <div class="caption-row info-row">
+        <button class="chip" id="context-summary" aria-expanded="false" title="Project, agent and conversation">
+          <span id="summary-text">Choose a project</span>
+          <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <span class="status" id="status" role="status"></span>
+        <button class="icon-btn" id="btn-more" title="More" aria-label="More" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg>
+        </button>
+      </div>
+      <div class="caption-row action-row" aria-hidden="true">
+        <button class="icon-btn" id="btn-more-done" tabindex="-1" title="Back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+        <button class="act" id="btn-new" tabindex="-1"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
+        <button class="act" id="btn-orca" tabindex="-1" title="Continue this in Orca, on the same worktree"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>Orca</button>
+        <button class="act" id="btn-settings" tabindex="-1"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>
+        <button class="icon-btn" id="btn-close" tabindex="-1" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
     </div>
-    <div class="composer-note" id="composer-note"></div>
-  </footer>
+  </div>
 
   <section class="sheet context" id="context" aria-label="Chat with">
     <div class="sheet-head">
@@ -154,6 +161,8 @@
     </div>
   </div>
 
+</div>
+</div>
 </div>
   <script src="chat.js"></script>
 </body>

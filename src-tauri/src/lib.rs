@@ -348,41 +348,65 @@ fn save_cat_xy(app: &AppHandle, x: i32, y: i32) {
     }
 }
 
-/// Luna's chat bubble size (logical pixels).
-const BUBBLE_W: f64 = 360.0;
-const BUBBLE_H: f64 = 440.0;
+/// The chat bubble's window (logical pixels). It's a transparent stage a little larger
+/// than the bubble; only the bubble itself takes clicks (see `bubble_region`).
+const BUBBLE_W: f64 = 380.0;
+const BUBBLE_H: f64 = 520.0;
 
-/// Where the chat bubble goes: just above Luna (or below her if there's no room),
-/// kept on her monitor. Returns a logical position.
-fn bubble_position(app: &AppHandle) -> Option<(f64, f64)> {
+/// Which side of Luna the bubble is on, and where her head is (x in the window, logical).
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+struct Anchor {
+    side: &'static str,
+    tail: f64,
+}
+
+static LAST_ANCHOR: Mutex<Option<(&'static str, i64)>> = Mutex::new(None);
+
+/// Where the bubble window goes: its bottom edge on Luna's head so the tail touches her
+/// (or hanging below her if there's no room above), kept on her monitor.
+fn bubble_placement(app: &AppHandle) -> Option<(f64, f64, Anchor)> {
     let (cx, cy, cw, ch, (wx, wy, ww, wh), scale) = cat_geometry(app)?;
     let (bw, bh) = (BUBBLE_W * scale, BUBBLE_H * scale);
-    let gap = 6.0 * scale;
-    let centre = cx as f64 + cw as f64 / 2.0;
-    let x = (centre - bw / 2.0).clamp(wx as f64 + gap, ((wx + ww) as f64 - bw - gap).max(wx as f64));
-    let above = cy as f64 - bh - gap;
-    let y = if above >= wy as f64 { above } else { ((cy + ch) as f64 + gap).min(((wy + wh) as f64 - bh).max(wy as f64)) };
-    Some((x / scale, y / scale))
+    let head = cx as f64 + cw as f64 / 2.0;
+    let x = (head - bw / 2.0).clamp(wx as f64, ((wx + ww) as f64 - bw).max(wx as f64));
+    // the window's bottom 12 px are the tail and its gap; sit them just over her ears
+    let above = cy as f64 + 2.0 * scale - bh;
+    let (y, side) = if above >= wy as f64 - 20.0 * scale {
+        (above.max(wy as f64 - 20.0 * scale), "above")
+    } else {
+        (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), "below")
+    };
+    Some((x / scale, y / scale, Anchor { side, tail: (head - x) / scale }))
 }
 
-/// Keep the bubble with Luna when she's carried somewhere.
+/// Keep the bubble with Luna when she moves (carried, flicked, or riding a window).
 fn follow_cat(app: &AppHandle) {
-    if let (Some(w), Some((x, y))) = (app.get_webview_window("chat"), bubble_position(app)) {
-        let _ = w.set_position(Position::Logical(tauri::LogicalPosition::new(x, y)));
+    let (Some(w), Some((x, y, a))) = (app.get_webview_window("chat"), bubble_placement(app)) else { return };
+    let _ = w.set_position(Position::Logical(tauri::LogicalPosition::new(x, y)));
+    let key = (a.side, (a.tail * 2.0).round() as i64);
+    let mut last = LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(key) {
+        *last = Some(key);
+        let _ = app.emit_to("chat", "bubble-anchor", a);
     }
 }
 
-/// Rounded Windows 11 corners for the frameless bubble.
-#[cfg(windows)]
-fn round_corners(win: &WebviewWindow) {
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-    const DWMWCP_ROUND: u32 = 2;
-    if let Ok(h) = win.hwnd() {
-        unsafe {
-            DwmSetWindowAttribute(h.0 as _, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const u32 as *const _, 4);
+/// While the bubble is open, watch where Luna is and bring the bubble along.
+fn start_follower(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut last = None;
+        while app.get_webview_window("chat").is_some() {
+            let now = cat_geometry(&app).map(|g| (g.0, g.1, g.2, g.3));
+            if now != last {
+                if last.is_some() {
+                    follow_cat(&app);
+                }
+                last = now;
+            }
+            std::thread::sleep(Duration::from_millis(16));
         }
-    }
+    });
 }
 
 fn open_chat_window(app: &AppHandle) -> Result<(), String> {
@@ -392,35 +416,34 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
         let _ = w.set_focus();
         return Ok(());
     }
+    let place = bubble_placement(app);
+    *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| (p.2.side, (p.2.tail * 2.0).round() as i64));
+    let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: BUBBLE_W / 2.0 });
+    let init = format!("window.__LUNA_ANCHOR = {};", serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()));
     if let Some(walk) = app.try_state::<Walker>() {
         walk.0.set_target(None, None);
     }
 
-    // The chat lives in a glass bubble attached to Luna: no title bar, no taskbar button.
+    // The chat is Luna's speech bubble: a transparent stage with the bubble drawn in it,
+    // no frame, no title bar, no taskbar button.
     let mut b = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("chat.html".into()))
         .title("Luna")
         .inner_size(BUBBLE_W, BUBBLE_H)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
+        .initialization_script(&init)
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(true)
         .focused(true)
         .additional_browser_args(BROWSER_ARGS);
-    #[cfg(windows)]
-    {
-        use tauri::window::{Effect, EffectsBuilder};
-        // Real frosted glass (Windows 11 acrylic): whatever is behind the bubble shows through, blurred.
-        b = b.effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
-    }
-    if let Some((x, y)) = bubble_position(app) {
+    if let Some((x, y, _)) = place {
         b = b.position(x, y);
     }
     let win = b.build().map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    round_corners(&win);
+    start_follower(app);
     {
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
@@ -457,9 +480,14 @@ fn close_chat_window(app: &AppHandle) {
     }
 }
 
-/// Clicking Luna opens the bubble, or closes it if it's open.
+/// Clicking Luna (or Ctrl+Alt+L) opens the bubble; if it's open but you were working
+/// elsewhere it comes back into focus; otherwise it closes.
 fn toggle_chat_window(app: &AppHandle) {
-    if app.get_webview_window("chat").is_some() {
+    if let Some(w) = app.get_webview_window("chat") {
+        if !w.is_focused().unwrap_or(true) {
+            let _ = w.set_focus();
+            return;
+        }
         close_chat_window(app);
     } else {
         let _ = open_chat_window(app);
@@ -469,6 +497,29 @@ fn toggle_chat_window(app: &AppHandle) {
 // ---------- commands called from the UI ----------
 
 type R<T> = Result<T, String>;
+
+/// Only this rectangle of the bubble window takes clicks (and paints); everything else is
+/// click-through. Logical pixels, relative to the window.
+#[tauri::command]
+fn bubble_region(app: AppHandle, x: f64, y: f64, w: f64, h: f64) -> R<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+        let win = app.get_webview_window("chat").ok_or("no bubble")?;
+        let s = win.scale_factor().unwrap_or(1.0);
+        let hwnd = win.hwnd().map_err(|e| e.to_string())?;
+        let (l, t) = ((x * s).floor() as i32, (y * s).floor() as i32);
+        let (r, b) = (((x + w) * s).ceil() as i32, ((y + h) * s).ceil() as i32);
+        unsafe {
+            let rgn = CreateRectRgn(l, t, r, b);
+            // the window takes ownership of the region
+            SetWindowRgn(hwnd.0 as _, rgn, 1);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, x, y, w, h);
+    Ok(())
+}
 
 #[tauri::command]
 fn screen_info(app: AppHandle) -> R<ScreenInfo> {
@@ -861,6 +912,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bubble_region,
             screen_info,
             walk_to,
             walk_stop,

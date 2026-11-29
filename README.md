@@ -3,8 +3,12 @@
 A tiny pixel black cat with blue eyes who lives on your Windows desktop and lets you chat
 with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is closed.
 
-- Click Luna and a glass chat bubble opens right above her (Windows 11 acrylic);
-  click her again or press Esc to close it. Drag her anywhere, on any monitor.
+- Click Luna (or press **Ctrl+Alt+L**) and a speech bubble springs out of her head: just a
+  text box at first, growing as the conversation does. It follows her if she's moved; only
+  the bubble itself takes clicks. Esc, clicking her again, or clicking away from an empty
+  bubble tucks it back in. "⋯" turns the bottom row into New chat · Orca · Settings.
+- Drag her anywhere, on any monitor, or give her a flick and she glides to a soft stop.
+  She glances toward the pointer when it comes near.
 - She roams the whole screen and across monitors, naps after bursts of activity, hops
   onto the window you're using and rides along when you move it.
 - She greets you by time of day, tells you when your agent is done or needs you, and
@@ -17,7 +21,8 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Claude Code's approval requests appear as **Allow / Always allow / Deny** buttons.
 - The agent only runs while you chat; after a few idle minutes it's closed to free memory.
 
-Bubbles above Luna: `•••` working · `!` reply ready · `?` needs your OK.
+Above Luna: `•••` working · `!` reply ready · `?` needs your OK (hover her for the words).
+When a reply lands while the chat is closed, she says its first sentence, e.g. "Pi: The build passes now."
 
 ## Light on your PC
 

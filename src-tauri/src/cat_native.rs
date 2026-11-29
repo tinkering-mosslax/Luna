@@ -1031,8 +1031,6 @@ mod win {
         pub h: i32,
         pub work: (i32, i32, i32, i32),
         pub scale: f64,
-        /// Facing left (her head is on the left side of the sprite).
-        pub left: bool,
     }
 
     struct Speech {
@@ -1674,7 +1672,7 @@ mod win {
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
-                *r = CatRect { x: cx, y: cy, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi, left: view.left };
+                *r = CatRect { x: cx, y: cy, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
             }
             self.last_key = Some(key);
         }

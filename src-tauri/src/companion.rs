@@ -32,6 +32,8 @@ struct State {
     last_day: u32,
     last_stretch: Option<Instant>,
     last_water: Option<Instant>,
+    /// The agent's latest reply (id, text), for a one-line preview when it's done.
+    reply: Option<(String, String)>,
 }
 
 pub struct Companion {
@@ -72,6 +74,7 @@ impl Companion {
                 last_day: day,
                 last_stretch: None,
                 last_water: None,
+                reply: None,
             }),
             say,
             prefs,
@@ -151,6 +154,7 @@ impl Companion {
     /// that needs the agent (like reading settings) — happens on another thread.
     pub fn on_chat_event(self: &Arc<Self>, payload: &Value) {
         let mut to_say = None;
+        let mut preview: Option<String> = None;
         {
             let Ok(mut s) = self.st.lock() else { return };
             match payload["kind"].as_str() {
@@ -165,18 +169,36 @@ impl Companion {
                             to_say = Some(Moment::AgentNeedsYou);
                         } else if s.busy && !busy && !waiting {
                             to_say = Some(Moment::AgentDone);
+                            preview = s.reply.as_ref().and_then(|(_, t)| reply_preview(t)).map(|p| format!("{}: {p}", s.agent));
                         }
                     }
                     s.busy = busy;
                     s.waiting = waiting;
                 }
                 Some("item") => {
+                    match payload["item"]["role"].as_str() {
+                        Some("assistant") => {
+                            let id = payload["item"]["id"].as_str().unwrap_or("").to_string();
+                            s.reply = Some((id, payload["item"]["text"].as_str().unwrap_or("").to_string()));
+                        }
+                        Some("user") => s.reply = None,
+                        _ => {}
+                    }
                     if payload["item"]["role"] == "error" && !s.chat_open {
                         to_say = Some(Moment::AgentError);
                         s.busy = false; // the "done" line would be wrong now
                     }
                 }
+                Some("delta") => {
+                    let id = payload["id"].as_str().unwrap_or("");
+                    if let Some((rid, text)) = s.reply.as_mut() {
+                        if rid == id && text.len() < 4000 {
+                            text.push_str(payload["text"].as_str().unwrap_or(""));
+                        }
+                    }
+                }
                 Some("reset") => {
+                    s.reply = None;
                     s.busy = payload["snapshot"]["busy"].as_bool().unwrap_or(false);
                     if let Some(a) = payload["snapshot"]["selection"]["agent"].as_str() {
                         s.agent = agent_name(a);
@@ -187,7 +209,14 @@ impl Companion {
         }
         if let Some(m) = to_say {
             let me = self.clone();
-            std::thread::spawn(move || me.speak(m));
+            std::thread::spawn(move || match preview {
+                // the gist of the reply, so you know whether it's worth opening the chat
+                Some(p) if me.allowed(m) && !(me.quiet)() => {
+                    let d = show_for(&p).max(Duration::from_secs(6));
+                    (me.say)(p, d);
+                }
+                _ => me.speak(m),
+            });
         }
     }
 
@@ -238,5 +267,69 @@ impl Companion {
         if let Some(m) = to_say {
             self.speak(m);
         }
+    }
+}
+
+/// The first sentence of a reply, as plain text, short enough for Luna's speech bubble.
+/// Code and markdown are left out; None if there's nothing readable to say.
+pub fn reply_preview(text: &str) -> Option<String> {
+    let mut prose = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code || t.is_empty() || t.starts_with('|') {
+            continue;
+        }
+        let t = t.trim_start_matches(|c: char| c == '#' || c == '>' || c == '-' || c == '*' || c == '•' || c.is_whitespace());
+        let clean: String = t.chars().filter(|c| !matches!(c, '`' | '*' | '_')).collect();
+        if clean.trim().is_empty() {
+            continue;
+        }
+        prose = clean.trim().to_string();
+        break;
+    }
+    if prose.is_empty() {
+        return None;
+    }
+    // first sentence
+    let mut end = prose.len();
+    for (i, c) in prose.char_indices() {
+        if matches!(c, '.' | '!' | '?') && prose[i + 1..].starts_with(' ') {
+            end = i + 1;
+            break;
+        }
+    }
+    let mut out = prose[..end].to_string();
+    const MAX: usize = 70;
+    if out.chars().count() > MAX {
+        let cut: String = out.chars().take(MAX).collect();
+        let cut = match cut.rfind(' ') {
+            Some(i) if i > 30 => cut[..i].to_string(),
+            _ => cut,
+        };
+        out = format!("{}…", cut.trim_end_matches(|c: char| c == ',' || c == ';' || c == ':' || c == ' '));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::reply_preview;
+
+    #[test]
+    fn previews_the_first_sentence_without_markdown_or_code() {
+        assert_eq!(reply_preview("**Done.** I fixed the build.").as_deref(), Some("Done."));
+        assert_eq!(
+            reply_preview("```rust\nfn main() {}\n```\nThe linker needs `WebView2Loader.dll` next to the exe. Then rebuild.").as_deref(),
+            Some("The linker needs WebView2Loader.dll next to the exe.")
+        );
+        assert_eq!(reply_preview("## Summary\n- Added tests").as_deref(), Some("Summary"));
+        assert_eq!(reply_preview("```\nonly code\n```"), None);
+        let long = reply_preview("I looked through every file in the project and the problem is that the configuration loader reads the wrong path").unwrap();
+        assert!(long.ends_with('…') && long.chars().count() <= 71, "{long}");
     }
 }

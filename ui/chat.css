@@ -1,53 +1,53 @@
-/* Luna's chat bubble — "liquid glass".
-   On Windows 11 the window itself is real acrylic (frosted blur of whatever is behind);
-   these layers add the tint, the bright rim and highlights that make it read as glass.
-   Without acrylic (class .no-glass) the tint is simply more opaque. */
+/* Luna's speech bubble.
+   The window is a transparent stage; the bubble is one shape with a tail that points at
+   Luna's head. It springs out of her, grows with the conversation, and tucks back into her.
+   Clicks outside the bubble go straight through to whatever is underneath (window region). */
 
 :root {
-  --tint: rgba(250, 250, 252, 0.42);
-  --tint-strong: rgba(250, 250, 252, 0.78);
-  --rim: rgba(255, 255, 255, 0.75);
-  --rim-soft: rgba(255, 255, 255, 0.28);
-  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.08) 38%, rgba(255, 255, 255, 0) 60%);
-  --text: #1d1d22;
-  --muted: rgba(29, 29, 34, 0.56);
-  --hair: rgba(29, 29, 34, 0.1);
-  --well: rgba(255, 255, 255, 0.55);
-  --well-strong: rgba(255, 255, 255, 0.8);
+  --surface: rgba(251, 251, 252, 0.97);
+  --tint-strong: rgba(251, 251, 252, 0.985);
+  --edge: rgba(0, 0, 0, 0.22);
+  --rim: rgba(255, 255, 255, 0.9);
+  --rim-soft: rgba(0, 0, 0, 0.06);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 40%);
+  --text: #1c1c21;
+  --muted: rgba(28, 28, 33, 0.54);
+  --hair: rgba(28, 28, 33, 0.075);
+  --well: rgba(28, 28, 33, 0.045);
+  --well-strong: rgba(255, 255, 255, 0.95);
   --accent: #0a84ff;
-  --accent-2: #5e5ce6;
+  --accent-2: #4f6bff;
   --accent-ink: #fff;
   --accent-text: #0a6fe0;
   --danger: #e5484d;
   --ok: #30a46c;
-  --shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 6px 18px rgba(0, 0, 0, 0.08);
-  --spring: cubic-bezier(0.2, 1.25, 0.35, 1);
+  --shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.05);
+  --drop: drop-shadow(0 0 0.6px rgba(0, 0, 0, 0.28)) drop-shadow(0 8px 14px rgba(0, 0, 0, 0.14)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.08));
+  /* springs, sampled from a damped spring (response ~0.4 s); interruptible as transitions */
+  --spring: linear(0, 0.0341, 0.1162, 0.2274, 0.3456, 0.4629, 0.575, 0.672, 0.7552, 0.8259, 0.8813, 0.9245, 0.9579, 0.9815, 0.9979, 1.009, 1.0153, 1.0184, 1.0193, 1.0187, 1.0171, 1.015, 1.0127, 1.0104, 1.0082, 1.0064, 1.0047, 1.0034, 1.0023, 1.0015, 1.0008, 1.0004, 1.0, 0.9998, 0.9997, 0.9996, 1);
+  --spring-soft: linear(0, 0.0342, 0.1139, 0.2129, 0.3259, 0.4333, 0.5298, 0.6213, 0.6978, 0.7624, 0.8159, 0.8594, 0.8933, 0.9217, 0.9431, 0.959, 0.9717, 0.9809, 0.9876, 0.9924, 0.9957, 0.998, 0.9995, 1.0005, 1.001, 1.0012, 1.0013, 1.0013, 1.0012, 1.0011, 1.0009, 1.0008, 1.0006, 1.0005, 1.0004, 1.0003, 1);
   --ease: cubic-bezier(0.25, 0.8, 0.3, 1);
+  --ease-in: cubic-bezier(0.45, 0, 0.9, 0.5);
+  --tail-x: 50%;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --tint: rgba(22, 22, 26, 0.5);
-    --tint-strong: rgba(28, 28, 33, 0.86);
-    --rim: rgba(255, 255, 255, 0.22);
-    --rim-soft: rgba(255, 255, 255, 0.08);
-    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 38%, rgba(255, 255, 255, 0) 60%);
-    --text: #f4f4f6;
-    --muted: rgba(244, 244, 246, 0.58);
-    --hair: rgba(255, 255, 255, 0.1);
-    --well: rgba(255, 255, 255, 0.08);
-    --well-strong: rgba(255, 255, 255, 0.14);
-    --shadow: 0 1px 1px rgba(0, 0, 0, 0.2), 0 6px 18px rgba(0, 0, 0, 0.25);
+    --surface: rgba(34, 34, 38, 0.975);
+    --tint-strong: rgba(38, 38, 43, 0.99);
+    --edge: rgba(255, 255, 255, 0.2);
+    --rim: rgba(255, 255, 255, 0.07);
+    --rim-soft: rgba(255, 255, 255, 0.06);
+    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 40%);
+    --text: #f3f3f5;
+    --muted: rgba(243, 243, 245, 0.56);
+    --hair: rgba(255, 255, 255, 0.09);
+    --well: rgba(255, 255, 255, 0.065);
+    --well-strong: rgba(255, 255, 255, 0.12);
+    --shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
+    --drop: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.28)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.4)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
     --accent-text: #8cc8ff;
     color-scheme: dark;
-  }
-}
-.no-glass {
-  --tint: rgba(250, 250, 252, 0.93);
-}
-@media (prefers-color-scheme: dark) {
-  .no-glass:not([data-theme="light"]) {
-    --tint: rgba(28, 28, 33, 0.95);
   }
 }
 
@@ -61,133 +61,87 @@ html, body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   overflow: clip; /* never scrolled programmatically (e.g. when an input gets focus) */
+  user-select: none;
+  -webkit-user-select: none;
 }
+.messages, textarea, input, .perm-detail { user-select: text; -webkit-user-select: text; }
 button { font: inherit; color: inherit; }
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
 [hidden] { display: none !important; }
 
-/* ---------- the bubble ---------- */
+/* ---------- the stage and the bubble ---------- */
+.stage { position: fixed; inset: 0; pointer-events: none; }
 .bubble {
-  position: fixed;
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 12px;
+  height: 96px; /* driven by a spring in chat.js */
+  pointer-events: auto;
+  filter: var(--drop);
+  transform-origin: var(--tail-x) calc(100% + 11px); /* grows out of the tail, i.e. out of Luna */
+  animation: pop-in 0.62s var(--spring) both, fade-in 0.14s ease-out both;
+  will-change: transform;
+}
+[data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
+.clip {
+  position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--sheen), var(--tint);
-  border-radius: 8px; /* matches Windows 11's rounded window corners */
-  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft);
+  border-radius: 24px;
   overflow: hidden;
   overflow: clip;
-  transform-origin: 50% 100%;
-  animation: bubble-in 0.34s var(--spring) both;
+  background: var(--sheen), var(--surface);
+  box-shadow: inset 0 1px 0 var(--rim);
 }
-.no-glass .bubble { border-radius: 16px; }
-.bubble.closing { animation: bubble-out 0.16s var(--ease) both; }
-.bubble.handoff { animation: handoff 0.3s var(--ease) both; }
+.tail {
+  position: absolute;
+  width: 24px;
+  height: 11px;
+  left: calc(var(--tail-x) - 12px);
+  top: calc(100% - 0.5px);
+  fill: var(--surface);
+  stroke: none;
+  transition: left 0.3s var(--spring-soft);
+}
+[data-side="below"] .tail { top: auto; bottom: calc(100% - 0.5px); transform: scaleY(-1); }
+/* the content keeps its natural height and is revealed as the bubble grows toward Luna's far side */
+.content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+[data-side="below"] .content { bottom: auto; top: 0; }
+
+@keyframes pop-in { from { transform: translateY(var(--enter-y, 8px)) scale(0.82); } }
+@keyframes fade-in { from { opacity: 0; } }
+[data-side="below"] { --enter-y: -8px; }
+.bubble.closing { animation: pop-out 0.17s var(--ease-in) both; }
+@keyframes pop-out { to { opacity: 0; transform: translateY(var(--enter-y, 8px)) scale(0.9); } }
+.bubble.handoff { animation: handoff 0.32s var(--ease) both; }
 @keyframes handoff {
-  40% { opacity: 1; transform: translateY(-4px) scale(1.02); }
-  to { opacity: 0; transform: translateY(-18px) scale(1.06); }
+  35% { opacity: 1; transform: translateY(-3px) scale(1.015); }
+  to { opacity: 0; transform: translateY(-16px) scale(1.04); }
 }
-@keyframes bubble-in {
-  from { opacity: 0; transform: translateY(10px) scale(0.94); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes bubble-out {
-  to { opacity: 0; transform: translateY(8px) scale(0.96); }
-}
+.bubble.flip { animation: fade-out-in 0.24s var(--ease) both; }
+@keyframes fade-out-in { 45% { opacity: 0; transform: scale(0.96); } }
+/* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
+.bubble.nudge { animation: nudge 0.5s var(--spring-soft); }
+@keyframes nudge { 30% { transform: scale(1.025); } }
 
-/* When a sheet slides up, the chat behind it softly recedes (blur + dim), like iOS. */
-.bar, .messages, .composer {
-  transition: filter 0.3s var(--ease), opacity 0.3s var(--ease), transform 0.36s var(--spring);
-}
-.bubble:has(.sheet.open, #settings:not([hidden])) > :is(.bar, .messages, .composer) {
-  filter: blur(7px);
-  opacity: 0.25;
-  transform: scale(0.97);
-}
-
-/* ---------- header ---------- */
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 8px 6px 8px;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.chip {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px 4px 5px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--well);
-  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft), var(--shadow);
-  cursor: pointer;
-  font-size: 12.5px;
-  font-weight: 600;
-  transition: transform 0.18s var(--spring), background 0.2s;
-}
-.chip:hover { background: var(--well-strong); }
-.chip:active { transform: scale(0.97); }
-.chip .face { width: 22px; height: 18px; flex: none; }
-#summary-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#summary-text b { font-weight: 650; }
-.chip .chev { width: 14px; height: 14px; flex: none; opacity: 0.6; }
-.bar-actions { display: flex; align-items: center; gap: 2px; }
-.status {
-  font-size: 0; /* just the dot; the words are in the tooltip */
-  color: var(--muted);
-  margin: 0 5px 0 2px;
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.status::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.6;
-}
-.status.working { color: var(--accent-text); }
-.status.working::before { animation: pulse 1.2s ease-in-out infinite; opacity: 1; }
-@keyframes pulse { 50% { transform: scale(0.6); opacity: 0.4; } }
-.icon-btn {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background 0.2s, color 0.2s, transform 0.18s var(--spring);
-}
-.icon-btn:hover { background: var(--well); color: var(--text); }
-.icon-btn:active { transform: scale(0.9); }
-button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
+/* When a sheet slides up, the chat behind it softly recedes (blur + dim). */
+.content > * { transition: filter 0.3s var(--ease), opacity 0.3s var(--ease); }
+.bubble:has(.sheet.open, #settings:not([hidden])) .content > * { filter: blur(6px); opacity: 0.2; }
 
 /* ---------- messages ---------- */
 .messages {
-  flex: 1;
+  max-height: 320px;
   overflow-y: auto;
-  padding: 6px 12px 8px;
+  padding: 12px 12px 2px;
   display: flex;
   flex-direction: column;
   gap: 7px;
   scroll-behavior: smooth;
-  mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 6px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 4px), transparent 100%);
+  overscroll-behavior: contain;
 }
+.bubble.compact .messages { display: none; }
 .empty {
   margin: auto;
   text-align: center;
@@ -332,18 +286,18 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 .link-btn { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font-size: 12.5px; text-align: left; }
 
 /* ---------- composer ---------- */
-.composer { padding: 4px 10px 9px; }
+.composer { padding: 8px 8px 2px; }
 .composer-box {
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  padding: 4px 4px 4px 13px;
-  border-radius: 20px;
+  padding: 3px 3px 3px 13px;
+  border-radius: 16px; /* concentric with the bubble: 24 - 8 */
   background: var(--well);
-  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft), var(--shadow);
-  transition: box-shadow 0.2s;
+  box-shadow: inset 0 0 0 1px var(--rim-soft);
+  transition: box-shadow 0.2s, background 0.2s;
 }
-.composer-box:focus-within { box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1.5px var(--accent), var(--shadow); }
+.composer-box:focus-within { background: var(--well-strong); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 3px rgba(0, 0, 0, 0.06); }
 textarea {
   flex: 1;
   resize: none;
@@ -352,7 +306,7 @@ textarea {
   background: transparent;
   color: var(--text);
   font: inherit;
-  max-height: 110px;
+  max-height: 120px;
   padding: 6px 0;
 }
 textarea::placeholder { color: var(--muted); }
@@ -366,14 +320,129 @@ textarea::placeholder { color: var(--muted); }
   place-items: center;
   color: var(--accent-ink);
   background: linear-gradient(160deg, var(--accent), var(--accent-2));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 8px rgba(10, 132, 255, 0.28);
   cursor: pointer;
-  transition: transform 0.2s var(--spring), opacity 0.2s;
+  transition: transform 0.25s var(--spring-soft), opacity 0.2s, filter 0.2s, background 0.2s;
 }
-.send:active { transform: scale(0.88); }
+/* nothing to send: the arrow waits quietly */
+.send.idle { opacity: 0.35; filter: saturate(0.4); box-shadow: none; }
+.send:active { transform: scale(0.88); transition-duration: 0.08s; }
 .send svg { width: 16px; height: 16px; stroke-width: 2.3; }
-.send.stop { background: var(--text); color: var(--tint-strong); box-shadow: none; }
-.composer-note { font-size: 10.5px; color: var(--muted); margin: 4px 6px 0; min-height: 1em; }
+.send.stop { background: var(--text); color: var(--surface); box-shadow: none; opacity: 1; filter: none; }
+.composer-note {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 0 8px;
+  max-height: 0;
+  opacity: 0;
+  transition: max-height 0.3s var(--spring-soft), opacity 0.2s, margin 0.3s var(--spring-soft);
+}
+.composer-note.show { max-height: 3em; opacity: 1; margin: 5px 8px 0; }
+
+/* ---------- caption: context + status + more; "more" morphs it into actions ---------- */
+.caption { display: grid; padding: 3px 6px 5px 6px; }
+.caption-row {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 28px;
+  transition: opacity 0.18s var(--ease), transform 0.34s var(--spring-soft);
+}
+.action-row { opacity: 0; transform: translateX(10px); pointer-events: none; }
+.caption.more .info-row { opacity: 0; transform: translateX(-10px); pointer-events: none; }
+.caption.more .action-row { opacity: 1; transform: none; pointer-events: auto; }
+.chip {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px 3px 7px;
+  margin-right: auto;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 550;
+  transition: background 0.2s, color 0.2s, transform 0.25s var(--spring-soft);
+}
+.chip:hover { background: var(--well); color: var(--text); }
+.chip:active { transform: scale(0.96); transition-duration: 0.08s; }
+#summary-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#summary-text b { font-weight: 650; color: var(--text); }
+.chip .chev { width: 12px; height: 12px; flex: none; opacity: 0.7; transition: transform 0.3s var(--spring-soft); }
+.chip[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+  white-space: nowrap;
+  margin: 0 4px;
+}
+.status:empty { display: none; }
+.status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.status.ask { color: #d97706; }
+@keyframes pulse { 50% { transform: scale(0.6); opacity: 0.45; } }
+.icon-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, transform 0.25s var(--spring-soft);
+}
+.icon-btn svg { width: 16px; height: 16px; }
+#btn-more svg { stroke-width: 2.6; }
+.icon-btn:hover { background: var(--well); color: var(--text); }
+.icon-btn:active { transform: scale(0.88); transition-duration: 0.08s; }
+.act {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 10px 4px 8px;
+  background: var(--well);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.25s var(--spring-soft);
+}
+.act svg { width: 14px; height: 14px; }
+.act:hover { background: var(--hair); }
+.act:active { transform: scale(0.95); transition-duration: 0.08s; }
+.action-row #btn-close { margin-left: auto; }
+/* a tiny stagger so the actions arrive as a sequence, not a block */
+.caption.more .action-row > * { animation: act-in 0.36s var(--spring-soft) both; }
+.caption.more .action-row > :nth-child(2) { animation-delay: 0.02s; }
+.caption.more .action-row > :nth-child(3) { animation-delay: 0.04s; }
+.caption.more .action-row > :nth-child(4) { animation-delay: 0.06s; }
+.caption.more .action-row > :nth-child(5) { animation-delay: 0.08s; }
+@keyframes act-in { from { opacity: 0; transform: translateX(6px); } }
+
+button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 
 /* ---------- sheets (picker, settings) ---------- */
 .sheet {
@@ -388,10 +457,10 @@ textarea::placeholder { color: var(--muted); }
   -webkit-backdrop-filter: blur(22px) saturate(1.5);
   box-shadow: inset 0 1px 0 var(--rim);
   z-index: 10;
-  transform: translateY(102%);
+  transform: translateY(14px) scale(0.98);
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.36s var(--spring), opacity 0.2s var(--ease);
+  transition: transform 0.4s var(--spring-soft), opacity 0.18s var(--ease);
 }
 .sheet.open, #settings:not([hidden]) {
   transform: none;

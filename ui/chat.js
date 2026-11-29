@@ -24,6 +24,9 @@
     note: $("composer-note"),
     settings: $("settings"),
   };
+  const bubbleEl = $("bubble");
+  const contentEl = $("content");
+  const stageEl = $("stage");
 
   let sel = { project: "", worktree: "", agent: "pi", conversation: "", fork: false };
   let projects = [];
@@ -114,22 +117,23 @@
     return html;
   }
 
+  // A short note slides out under the input for a moment, then tucks away again.
   function showNote(text, ms = 4000) {
     clearTimeout(noteTimer);
     els.note.textContent = text;
-    noteTimer = setTimeout(updateNote, ms);
+    els.note.classList.add("show");
+    noteTimer = setTimeout(() => els.note.classList.remove("show"), ms);
   }
 
+  const shortName = (id) => (id === "claude" ? "Claude" : agentName(id));
   function updateNote() {
-    els.input.placeholder = `Message ${sel.agent === "claude" ? "Claude" : agentName(sel.agent)}…`;
-    if (isCustom(sel.agent)) {
-      els.note.textContent = `${agentName(sel.agent)} · one message at a time`;
-    } else if (sel.agent === "pi") {
-      els.note.textContent = "Pi · runs commands without asking";
-    } else {
-      const mode = { ask: "asks before commands & edits", acceptEdits: "auto-approves edits", bypass: "allowed to do everything" }[settings.claudePermissionMode] || "";
-      els.note.textContent = `Claude Code · ${mode}`;
-    }
+    const w = worktrees.find((x) => x.path === sel.worktree);
+    els.input.placeholder = w ? `Ask ${shortName(sel.agent)} about ${w.name}…` : `Ask ${shortName(sel.agent)}…`;
+    let how;
+    if (isCustom(sel.agent)) how = "one message at a time";
+    else if (sel.agent === "pi") how = "runs commands without asking";
+    else how = { ask: "asks before commands & edits", acceptEdits: "auto-approves edits", bypass: "allowed to do everything" }[settings.claudePermissionMode] || "";
+    els.input.title = `${agentName(sel.agent)} · ${how}`;
   }
 
   function nearBottom() {
@@ -220,15 +224,18 @@
     return el;
   }
 
+  // Nothing said yet: the bubble is just the input, a small thought balloon above Luna.
+  function setCompact() {
+    const has = els.messages.querySelector(":scope > :not(.empty)");
+    bubbleEl.classList.toggle("compact", !has);
+  }
+
   function renderAll(list) {
     items = new Map(list.map((i) => [i.id, i]));
     els.messages.innerHTML = "";
-    if (list.length === 0) {
-      els.messages.append(emptyState());
-    } else {
-      for (const item of list) els.messages.append(renderItem(item));
-    }
+    for (const item of list) els.messages.append(renderItem(item));
     renderTyping();
+    setCompact();
     scrollDown(true);
   }
 
@@ -246,6 +253,7 @@
       else els.messages.append(el);
     }
     renderTyping();
+    setCompact();
     if (stick) scrollDown(true);
   }
 
@@ -263,16 +271,16 @@
     } else if (!show && existing) {
       existing.remove();
     }
+    setCompact();
   }
 
   function renderStatus() {
-    let text = "Napping";
+    // Only say something when there's something to know.
+    let text = "";
     let cls = "";
-    if (waiting) { text = "Needs you"; cls = "working"; }
-    else if (busy) { text = "Working"; cls = "working"; }
-    else if (running) text = "Ready";
+    if (waiting) { text = "Needs your OK"; cls = "ask"; }
+    else if (busy) text = "Working";
     els.status.textContent = text;
-    els.status.title = text;
     els.status.className = "status " + cls;
     els.send.classList.toggle("stop", busy);
     els.send.title = busy ? "Stop" : "Send (Enter)";
@@ -280,6 +288,7 @@
     els.send.innerHTML = busy
       ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>'
       : '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    els.send.classList.toggle("idle", !busy && !els.input.value.trim());
     renderTyping();
   }
 
@@ -299,9 +308,10 @@
       els.summaryText.innerHTML = "Choose a project";
       return;
     }
-    const name = sel.agent === "claude" ? "Claude" : agentName(sel.agent);
+    const name = shortName(sel.agent);
     const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
-    els.summaryText.innerHTML = `<b>${esc(p.name)}</b> · ${esc(w ? w.name : "")} · ${esc(name)}`;
+    const wt = w && !w.isMain && w.name !== p.name ? ` · ${esc(w.name)}` : "";
+    els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
     els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}${sel.fork ? " (copy)" : ""}`;
   }
 
@@ -439,12 +449,14 @@
     els.context.classList.toggle("open", open);
     els.summary.setAttribute("aria-expanded", String(open));
     if (open) loadConversations();
+    retarget();
   });
 
   // ---------- sending ----------
   function autosize() {
     els.input.style.height = "auto";
-    els.input.style.height = Math.min(160, els.input.scrollHeight) + "px";
+    els.input.style.height = Math.min(120, els.input.scrollHeight) + "px";
+    els.send.classList.toggle("idle", !busy && !els.input.value.trim());
   }
   els.input.addEventListener("input", autosize);
   els.input.addEventListener("keydown", (e) => {
@@ -464,6 +476,7 @@
     }
     if (!sel.worktree) {
       els.context.classList.add("open");
+      retarget();
       showNote("Pick a project first.");
       return;
     }
@@ -472,6 +485,7 @@
     if (els.context.classList.contains("open") && projects.length) {
       els.context.classList.remove("open");
       els.summary.setAttribute("aria-expanded", "false");
+      retarget();
     }
     try {
       await invoke("send_message", { text });
@@ -520,6 +534,8 @@
       renderStatus();
     }
     if (p.kind === "status") {
+      // a reply landed while you were looking elsewhere: a small nudge, not a pop-up
+      if (busy && !p.busy && !document.hasFocus()) nudge();
       busy = p.busy;
       running = p.running;
       waiting = p.waitingForYou;
@@ -540,19 +556,155 @@
   });
   window.addEventListener("focus", () => invoke("mark_read").catch(() => {}));
 
-  // ---------- window buttons ----------
-  const bubbleEl = document.getElementById("bubble");
+  // ---------- the bubble: size, shape, where Luna is ----------
   let closing = false;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
+  const TAIL = 11, GAP = 12, TOP = 20, SHADOW = 24;
+  const maxH = () => window.innerHeight - GAP - TOP;
+
+  // The bubble's height follows its content with a spring (interruptible: a new target
+  // mid-flight just bends the motion). The content keeps its natural height and is
+  // revealed from Luna's side, so it reads as the bubble growing out of her.
+  let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
+  function want() {
+    return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
+  }
+  function retarget() {
+    target = want();
+    if (!H || reduced.matches) {
+      H = target;
+      V = 0;
+      applyH();
+      return;
+    }
+    if (!raf) {
+      lastT = performance.now();
+      raf = requestAnimationFrame(step);
+    }
+  }
+  function step(t) {
+    const dt = Math.min(0.032, Math.max(0.001, (t - lastT) / 1000));
+    lastT = t;
+    const w = (2 * Math.PI) / 0.38, zeta = 0.86;
+    V += (w * w * (target - H) - 2 * zeta * w * V) * dt;
+    H += V * dt;
+    if (Math.abs(target - H) < 0.25 && Math.abs(V) < 4) {
+      H = target;
+      V = 0;
+      raf = 0;
+      applyH();
+      return;
+    }
+    applyH();
+    raf = requestAnimationFrame(step);
+  }
+  function applyH() {
+    bubbleEl.style.height = `${H.toFixed(2)}px`;
+    scheduleRegion();
+  }
+  new ResizeObserver(retarget).observe(contentEl);
+
+  // Only the bubble (plus room for its shadow) takes clicks; the rest of the window is
+  // see-through *and* click-through.
+  let regionQueued = false, lastRegion = "";
+  function scheduleRegion() {
+    if (regionQueued) return;
+    regionQueued = true;
+    requestAnimationFrame(() => {
+      regionQueued = false;
+      const below = stageEl.dataset.side === "below";
+      const h = Math.max(H, target); // lead the growth so nothing is ever clipped
+      const x = bubbleEl.offsetLeft - SHADOW;
+      const w = bubbleEl.offsetWidth + SHADOW * 2;
+      // the bubble, its tail down to Luna, and room for the soft shadow
+      const rh = GAP + h + SHADOW;
+      const y = below ? 0 : window.innerHeight - rh;
+      const key = [x, y, w, rh].map(Math.round).join(",");
+      if (key === lastRegion) return;
+      lastRegion = key;
+      invoke("bubble_region", { x, y, w, h: rh }).catch(() => {});
+    });
+  }
+
+  // Which side of Luna the bubble sits on, and where her head is (the tail points there).
+  function setAnchor(a) {
+    if (!a) return;
+    const place = () => {
+      stageEl.dataset.side = a.side;
+      const bw = bubbleEl.offsetWidth || window.innerWidth - 40;
+      const tx = Math.max(28, Math.min(bw - 28, a.tail - bubbleEl.offsetLeft));
+      bubbleEl.style.setProperty("--tail-x", `${tx}px`);
+      lastRegion = "";
+      scheduleRegion();
+    };
+    if (stageEl.dataset.side && stageEl.dataset.side !== a.side && !reduced.matches) {
+      // she was carried near a screen edge: the bubble fades across to her other side
+      bubbleEl.classList.remove("flip");
+      void bubbleEl.offsetWidth;
+      bubbleEl.classList.add("flip");
+      setTimeout(place, 110);
+    } else place();
+  }
+  setAnchor(window.__LUNA_ANCHOR || { side: "above", tail: window.innerWidth / 2 });
+  listen("bubble-anchor", (e) => setAnchor(e.payload));
+
+  function nudge() {
+    if (reduced.matches) return;
+    bubbleEl.classList.remove("nudge");
+    void bubbleEl.offsetWidth;
+    bubbleEl.classList.add("nudge");
+  }
+  bubbleEl.addEventListener("animationend", (e) => {
+    if (e.target === bubbleEl && (e.animationName === "nudge" || e.animationName === "fade-out-in")) bubbleEl.classList.remove("nudge", "flip");
+  });
+
   function closeBubble() {
     if (closing) return;
     closing = true;
     bubbleEl.classList.add("closing");
-    setTimeout(() => win.close(), 150);
+    setTimeout(() => win.close(), reduced.matches ? 0 : 170);
   }
   listen("bubble-close", closeBubble);
+
+  // Clicking away from an empty bubble tucks it back into Luna. Once you've started a
+  // conversation (or typed something) it stays until you close it, so you can read along.
+  window.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (!document.hasFocus() && bubbleEl.classList.contains("compact") && !els.input.value.trim() && !sheetOpen()) closeBubble();
+    }, 160);
+  });
+
+  // "⋯" turns the caption into a row of actions, in place.
+  const caption = $("caption");
+  function setMore(on) {
+    caption.classList.toggle("more", on);
+    $("btn-more").setAttribute("aria-expanded", String(on));
+    caption.querySelector(".action-row").setAttribute("aria-hidden", String(!on));
+    caption.querySelector(".info-row").setAttribute("aria-hidden", String(on));
+    for (const b of caption.querySelectorAll(".action-row button")) b.tabIndex = on ? 0 : -1;
+    for (const b of caption.querySelectorAll(".info-row button")) b.tabIndex = on ? -1 : 0;
+    if (on) $("btn-new").focus({ preventScroll: true });
+  }
+  $("btn-more").addEventListener("click", () => setMore(true));
+  $("btn-more-done").addEventListener("click", () => {
+    setMore(false);
+    els.input.focus({ preventScroll: true });
+  });
+  $("btn-new").addEventListener("click", async () => {
+    setMore(false);
+    if (!sel.conversation && !items.size) return els.input.focus();
+    sel.conversation = "";
+    sel.fork = false;
+    renderConversations();
+    await applySelection();
+    els.input.focus({ preventScroll: true });
+  });
+
   $("btn-picker-close").addEventListener("click", () => {
     els.context.classList.remove("open");
     els.summary.setAttribute("aria-expanded", "false");
+    retarget();
   });
   $("btn-close").addEventListener("click", closeBubble);
 
@@ -563,6 +715,7 @@
       await invoke("open_in_orca");
       closing = true;
       bubbleEl.classList.add("handoff");
+      setTimeout(() => win.close(), 340);
     } catch (e) {
       showNote(String(e), 6000);
     }
@@ -645,18 +798,25 @@
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     renderCustomAgents();
     renderExtra();
+    setMore(false);
     els.settings.hidden = false;
+    retarget();
   }
   $("btn-settings").addEventListener("click", openSettings);
-  $("btn-settings-close").addEventListener("click", () => (els.settings.hidden = true));
+  $("btn-settings-close").addEventListener("click", () => {
+    els.settings.hidden = true;
+    retarget();
+  });
   // Esc peels back one layer at a time: settings → picker → the bubble itself.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (!els.settings.hidden) els.settings.hidden = true;
+    if (caption.classList.contains("more")) setMore(false);
+    else if (!els.settings.hidden) els.settings.hidden = true;
     else if (els.context.classList.contains("open")) {
       els.context.classList.remove("open");
       els.summary.setAttribute("aria-expanded", "false");
-    } else closeBubble();
+    } else return closeBubble();
+    retarget();
   });
   $("btn-add-folder").addEventListener("click", () => {
     const v = $("extra-input").value.trim().replace(/^"|"$/g, "");
@@ -699,6 +859,7 @@
       await invoke("save_settings", { settings: next });
       settings = await invoke("get_settings");
       els.settings.hidden = true;
+      retarget();
       agents = await invoke("get_agents");
       renderAgents();
       await loadProjects();
@@ -712,7 +873,6 @@
   // ---------- start ----------
   (async () => {
     try { settings = await invoke("get_settings"); } catch (_) {}
-    if (!settings.glass) document.documentElement.classList.add("no-glass");
     try { agents = await invoke("get_agents"); } catch (_) {}
     await loadProjects();
     const snap = await invoke("get_snapshot");
@@ -753,7 +913,8 @@
       updateNote();
     }
     if (!sel.project) els.context.classList.add("open");
+    retarget();
     invoke("mark_read").catch(() => {});
-    els.input.focus();
+    els.input.focus({ preventScroll: true });
   })();
 })();
