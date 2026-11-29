@@ -159,3 +159,27 @@ fn check_orca_process() -> bool {
             .unwrap_or(false)
     }
 }
+
+/// Seconds since your last keyboard/mouse input (0 where unknown).
+pub fn user_idle_secs() -> f64 {
+    #[cfg(windows)]
+    {
+        crate::cat_native::user_idle_secs()
+    }
+    #[cfg(not(windows))]
+    {
+        0.0
+    }
+}
+
+/// A full-screen app, game or presentation is running: Luna keeps quiet.
+pub fn quiet_mode() -> bool {
+    #[cfg(windows)]
+    {
+        crate::cat_native::quiet_mode()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}

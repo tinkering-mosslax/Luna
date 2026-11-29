@@ -1,3 +1,4 @@
 /src-tauri/target
 /dist
 /src-tauri/gen
+__pycache__/

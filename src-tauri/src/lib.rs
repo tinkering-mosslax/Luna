@@ -1,9 +1,11 @@
 mod agent;
+mod companion;
 #[cfg(any(windows, test))]
 mod cat_native;
 mod config;
 mod projects;
 mod sessions;
+mod talk;
 #[cfg(any(windows, test))]
 mod sprites;
 mod util;
@@ -27,7 +29,7 @@ use tauri::{
 const CAT_W: f64 = 150.0;
 const CAT_H: f64 = 130.0;
 
-/// WebView2 switches shared by every Purrca window (they must match, since all windows
+/// WebView2 switches shared by every Luna window (they must match, since all windows
 /// share one WebView2 instance). Beyond Tauri's defaults they turn off background
 /// services a local UI doesn't need: updates, sync, extensions, telemetry pings.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -44,6 +46,20 @@ type NativeCat = std::convert::Infallible;
 
 struct NativeSlot(Arc<OnceLock<NativeCat>>);
 
+/// Luna's voice: greetings, agent updates, gentle nudges.
+struct CompanionState(Arc<companion::Companion>);
+
+/// Show a speech bubble over whichever cat is on screen.
+fn say(app: &AppHandle, slot: &OnceLock<NativeCat>, text: String, dur: Duration) {
+    #[cfg(windows)]
+    if let Some(n) = slot.get() {
+        n.say(text, dur);
+        return;
+    }
+    let _ = slot;
+    let _ = app.emit_to("cat", "say", json!({ "text": text, "ms": dur.as_millis() as u64 }));
+}
+
 fn native_cat(app: &AppHandle) -> Option<NativeCat> {
     app.try_state::<NativeSlot>().and_then(|s| s.0.get().cloned())
 }
@@ -56,9 +72,9 @@ fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
         waiting: false,
         chat_open: false,
         wander: cfg.wander,
-        floor: cfg.stay_on_floor,
+        perch: cfg.perch,
         speed: cfg.speed,
-        cat_scale: cfg.cat_scale,
+        size: cfg.cat_scale,
     }
 }
 
@@ -69,9 +85,9 @@ fn sync_cat_settings(app: &AppHandle) {
         let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
         n.update(|i| {
             i.wander = cfg.wander;
-            i.floor = cfg.stay_on_floor;
+            i.perch = cfg.perch;
             i.speed = cfg.speed;
-            i.cat_scale = cfg.cat_scale;
+            i.size = cfg.cat_scale;
         });
     }
     #[cfg(not(windows))]
@@ -79,6 +95,9 @@ fn sync_cat_settings(app: &AppHandle) {
 }
 
 fn sync_cat_chat_open(app: &AppHandle, open: bool) {
+    if let Some(c) = app.try_state::<CompanionState>() {
+        c.0.set_chat_open(open);
+    }
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
         n.update(|i| i.chat_open = open);
@@ -133,7 +152,7 @@ fn cat_geometry(app: &AppHandle) -> Option<CatGeometry> {
 
 fn create_webview_cat(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, "cat", WebviewUrl::App("cat.html".into()))
-        .title("Purrca")
+        .title("Luna")
         .inner_size(CAT_W, CAT_H)
         .transparent(true)
         .decorations(false)
@@ -344,7 +363,7 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
     }
 
     let mut b = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("chat.html".into()))
-        .title("Purrca")
+        .title("Luna")
         .inner_size(chat_w, chat_h)
         .min_inner_size(330.0, 420.0)
         .decorations(false)
@@ -562,6 +581,20 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     Ok(())
 }
 
+/// The webview cat reports its little moments (picked up, petted, landed).
+#[tauri::command]
+fn cat_moment(app: AppHandle, name: String) {
+    let m = match name.as_str() {
+        "picked" => talk::Moment::PickedUp,
+        "purr" => talk::Moment::Purr,
+        "landed" => talk::Moment::Landed,
+        _ => return,
+    };
+    if let Some(c) = app.try_state::<CompanionState>() {
+        c.0.moment(m);
+    }
+}
+
 #[tauri::command]
 fn bring_cat_back(app: AppHandle) {
     #[cfg(windows)]
@@ -595,13 +628,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let home = MenuItem::with_id(app, "home", "Bring the cat back", true, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", cfg!(windows), config::autostart_enabled(), None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Purrca", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Luna", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &roam, &home, &auto, &sep, &quit])?;
 
     let roam2 = roam.clone();
     let auto2 = auto.clone();
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("Purrca")
+        .tooltip("Luna")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, e| match e.id.as_ref() {
@@ -657,16 +690,34 @@ pub fn run() {
             config::ensure_autostart(&mut cfg);
             let slot: Arc<OnceLock<NativeCat>> = Arc::new(OnceLock::new());
             app.manage(NativeSlot(slot.clone()));
+            // Luna's voice
+            let (say_app, say_slot, prefs_app) = (handle.clone(), slot.clone(), handle.clone());
+            let companion = companion::Companion::new(
+                Box::new(move |text, dur| say(&say_app, &say_slot, text, dur)),
+                Box::new(move || {
+                    let cfg = prefs_app
+                        .try_state::<SharedAgent>()
+                        .map(|a| lock(&a.inner).cfg.clone())
+                        .unwrap_or_default();
+                    companion::Prefs { greetings: cfg.talk_greetings, agent: cfg.talk_agent, wellbeing: cfg.talk_wellbeing }
+                }),
+                Box::new(util::user_idle_secs),
+                Box::new(util::quiet_mode),
+            );
+            app.manage(CompanionState(companion.clone()));
+
             let emitter = handle.clone();
             #[cfg(windows)]
             let cat_slot = slot.clone();
+            let voice = companion.clone();
             let agent = Agent::new(
                 Box::new(move |event, payload| {
-                    #[cfg(windows)]
                     if event == "chat" {
+                        #[cfg(windows)]
                         if let Some(n) = cat_slot.get() {
                             sync_cat_status(n, &payload);
                         }
+                        voice.on_chat_event(&payload);
                     }
                     let _ = emitter.emit(event, payload);
                 }),
@@ -682,17 +733,19 @@ pub fn run() {
             if !cfg.classic_cat {
                 let (h1, h2) = (handle.clone(), handle.clone());
                 let start = cfg.cat_x.zip(cfg.cat_y);
+                let voice = companion.clone();
                 match cat_native::start(
                     start,
                     cat_inputs(&cfg),
                     move || toggle_chat_window(&h1),
                     move |x, y| save_cat_xy(&h2, x, y),
+                    move |m| voice.moment(m),
                 ) {
                     Ok(n) => {
                         let _ = slot.set(n);
                         native_started = true;
                     }
-                    Err(e) => eprintln!("Purrca: native cat unavailable ({e}); using the classic cat"),
+                    Err(e) => eprintln!("Luna: native cat unavailable ({e}); using the classic cat"),
                 }
             }
             if !native_started {
@@ -726,10 +779,11 @@ pub fn run() {
             get_settings,
             save_settings,
             bring_cat_back,
+            cat_moment,
             quit_app
         ])
         .build(tauri::generate_context!())
-        .expect("error while starting Purrca")
+        .expect("error while starting Luna")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 // Closing the chat window must not quit the app; only "Quit" does.

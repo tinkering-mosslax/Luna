@@ -1,4 +1,4 @@
-//! User settings, saved as JSON in %APPDATA%\purrca\config.json.
+//! User settings, saved as JSON in %APPDATA%\luna\config.json.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -43,11 +43,19 @@ pub struct Config {
     /// Last cat position (physical pixels).
     pub cat_x: Option<i32>,
     pub cat_y: Option<i32>,
-    /// Set once Purrca has turned on "Start with Windows" for the first time. After that
+    /// Set once Luna has turned on "Start with Windows" for the first time. After that
     /// the user's own choice is respected.
     pub autostart_initialized: bool,
     /// Use the browser-drawn cat instead of the lightweight native one (Windows).
     pub classic_cat: bool,
+    /// Luna may hop onto the top of the window you're using.
+    pub perch: bool,
+    /// Greetings ("Good morning!"), and little reactions.
+    pub talk_greetings: bool,
+    /// "Claude finished!", "Pi needs your OK".
+    pub talk_agent: bool,
+    /// Stretch / water / late-night nudges (at most one per 45 minutes).
+    pub talk_wellbeing: bool,
 }
 
 impl Default for Config {
@@ -67,6 +75,10 @@ impl Default for Config {
             cat_y: None,
             autostart_initialized: false,
             classic_cat: false,
+            perch: true,
+            talk_greetings: true,
+            talk_agent: true,
+            talk_wellbeing: true,
         }
     }
 }
@@ -74,15 +86,24 @@ impl Default for Config {
 fn config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(crate::util::home_dir)
-        .join("purrca")
+        .join("luna")
         .join("config.json")
 }
 
 pub fn load() -> Config {
-    std::fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
+    if let Some(c) = read(config_path()) {
+        return c;
+    }
+    // Coming from the earlier "Purrca" build: carry the settings over once.
+    let old = config_path().parent().and_then(|d| d.parent()).map(|d| d.join("purrca").join("config.json"));
+    if let Some(mut c) = old.and_then(read) {
+        c.cat_x = None; // the new cat is a different size; start in the corner
+        c.cat_y = None;
+        save(&c);
+        return c;
+    }
+    Config::default()
 }
 
 pub fn save(cfg: &Config) {
@@ -100,15 +121,15 @@ pub fn save(cfg: &Config) {
 
 // ---------- Start with Windows ----------
 //
-// HKCU\...\Run\Purrca holds the command. Task Manager's "Startup apps" can switch it off
-// separately, in HKCU\...\Explorer\StartupApproved\Run\Purrca (first byte odd = disabled).
+// HKCU\...\Run\Luna holds the command. Task Manager's "Startup apps" can switch it off
+// separately, in HKCU\...\Explorer\StartupApproved\Run\Luna (first byte odd = disabled).
 
 #[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 #[cfg(windows)]
-const RUN_VALUE: &str = "Purrca";
+const RUN_VALUE: &str = "Luna";
 
 #[cfg(windows)]
 fn run_value_exists() -> bool {
@@ -140,7 +161,20 @@ fn write_run_value() -> Result<(), String> {
     key.set_value(RUN_VALUE, &format!("\"{}\"", exe.display())).map_err(|e| e.to_string())
 }
 
-/// True when Purrca will really start at sign-in.
+/// The app used to be called Purrca; drop its start-up entry so only Luna starts.
+#[cfg(windows)]
+fn remove_old_purrca_entry() {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    for key in [RUN_KEY, APPROVED_KEY] {
+        if let Ok(k) = hkcu.open_subkey_with_flags(key, KEY_SET_VALUE) {
+            let _ = k.delete_value("Purrca");
+        }
+    }
+}
+
+/// True when Luna will really start at sign-in.
 pub fn autostart_enabled() -> bool {
     #[cfg(windows)]
     {
@@ -153,11 +187,12 @@ pub fn autostart_enabled() -> bool {
 }
 
 /// Start with Windows is on by default: switch it on at first launch. On later launches,
-/// keep the entry pointing at the current .exe (in case Purrca was moved), without
-/// overriding a choice made in Purrca or in Task Manager.
+/// keep the entry pointing at the current .exe (in case Luna was moved), without
+/// overriding a choice made in Luna or in Task Manager.
 pub fn ensure_autostart(cfg: &mut Config) {
     #[cfg(windows)]
     {
+        remove_old_purrca_entry();
         if !cfg.autostart_initialized {
             if set_autostart(true).is_ok() {
                 cfg.autostart_initialized = true;

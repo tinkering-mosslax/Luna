@@ -1,4 +1,4 @@
-// Purrca — the cat window: drawing, poses and a small "brain" that decides where to wander.
+// Luna — the cat window: drawing, poses and a small "brain" that decides where to wander.
 (() => {
   const T = window.__TAURI__;
   const invoke = T.core.invoke;

@@ -1,6 +1,6 @@
 //! Where projects come from:
 //! 1. Orca's own saved list (%APPDATA%\orca\profiles\<active>\profile-state.db, `repos` row).
-//! 2. Folders you add by hand in Purrca's settings.
+//! 2. Folders you add by hand in Luna's settings.
 //! 3. If Orca's list can't be read: folders that already have Claude Code / Pi conversations.
 
 use crate::util::{hide_console, native_path, path_key};
@@ -80,7 +80,7 @@ fn read_repos_from_db(db: &Path) -> Result<Value, String> {
     }
 
     // Fallback: copy db (+ WAL) to a temp folder and read the copy.
-    let tmp = std::env::temp_dir().join(format!("purrca-orca-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("luna-orca-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     let copy = tmp.join("profile-state.db");
     std::fs::copy(db, &copy).map_err(|e| e.to_string())?;

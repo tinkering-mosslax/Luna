@@ -370,7 +370,7 @@ fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
     }
 }
 
-/// When the conversation was last written to (by anyone: Purrca, Orca, a terminal).
+/// When the conversation was last written to (by anyone: Luna, Orca, a terminal).
 pub fn conversation_mtime(agent: &str, cwd: &str, id: &str) -> Option<u64> {
     let p = conversation_path(agent, cwd, id)?;
     p.is_file().then(|| mtime_ms(&p))

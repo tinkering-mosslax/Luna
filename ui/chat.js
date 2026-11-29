@@ -1,4 +1,4 @@
-// Purrca — chat window.
+// Luna — chat window.
 (() => {
   const T = window.__TAURI__;
   const invoke = T.core.invoke;

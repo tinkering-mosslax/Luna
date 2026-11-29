@@ -1,4 +1,4 @@
-# Purrca 🐈
+# Luna 🐈
 
 A fluffy desktop cat that wanders around your Windows screen and lets you chat with
 **Claude Code** or **Pi** in your **Orca** projects, even when Orca is closed.
@@ -14,7 +14,7 @@ Bubbles above the cat: `…` working · `!` reply ready · `?` needs your OK.
 
 ## Install (Windows 10/11)
 
-Download `Purrca-windows-x64.zip`, unzip it, then right-click `Install-Purrca.ps1` → **Run with PowerShell**.
+Download `Luna-windows-x64.zip`, unzip it, then right-click `Install-Luna.ps1` → **Run with PowerShell**.
 See `packaging/README.txt` for details and uninstalling.
 
 ## How it finds things
@@ -48,7 +48,7 @@ src-tauri/src/
   agent.rs          runs Claude Code / Pi and turns their output into chat items
   projects.rs       Orca project list + git worktrees
   sessions.rs       finding, titling and reading saved conversations
-  config.rs         settings (%APPDATA%\purrca\config.json) and "start with Windows"
+  config.rs         settings (%APPDATA%\luna\config.json) and "start with Windows"
   tests.rs          tests (some drive the real `claude`/`pi`)
 ```
 
@@ -61,7 +61,7 @@ cd src-tauri
 cargo build --release
 ```
 
-The app is `src-tauri\target\release\purrca.exe`. (`cargo install tauri-cli` then `cargo tauri build` makes an installer instead.)
+The app is `src-tauri\target\release\luna.exe`. (`cargo install tauri-cli` then `cargo tauri build` makes an installer instead.)
 
 Cross-building the Windows app from Linux, which is how the provided zip was made:
 

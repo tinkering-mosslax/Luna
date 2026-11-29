@@ -1,16 +1,20 @@
 #![cfg_attr(not(windows), allow(dead_code))]
-//! The native cat (Windows): a layered, per-pixel-alpha window drawn from pre-rendered
-//! frames (see tools/render-sprites.js). No browser engine is involved, so an idle cat
-//! costs a few MB instead of a WebView2 instance. The webview cat (ui/cat.html) remains
-//! as a fallback and for other platforms.
+//! Luna on Windows: a layered, per-pixel-alpha window that draws the pixel sprite
+//! directly. No browser engine is involved, so an idle Luna costs a few MB.
 //!
-//! `Brain` holds the behaviour (wandering, poses, blinking…) and is plain Rust so it can be
-//! tested anywhere; `win` owns the Win32 window.
+//! `Brain` is the behaviour (walking with easing, jumping onto windows, riding and
+//! falling off them, napping when you're away…) and is plain Rust so it can be tested
+//! anywhere. `win` owns the Win32 window: crisp whole-number pixel scaling, speech
+//! bubbles, vsync-paced motion while moving, and a fully idle thread otherwise.
 
 use crate::sprites::{self, Anim};
+use crate::talk::Moment;
 use std::time::{Duration, Instant};
 
-/// What the rest of the app tells the cat.
+pub const SPRITE_W: usize = 19;
+pub const SPRITE_H: usize = 15;
+
+/// What the rest of the app tells Luna.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inputs {
     pub busy: bool,
@@ -18,56 +22,33 @@ pub struct Inputs {
     pub waiting: bool,
     pub chat_open: bool,
     pub wander: bool,
-    pub floor: bool,
+    pub perch: bool,
     pub speed: f64,
-    pub cat_scale: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Pose {
-    Walk,
-    Sit,
-    Sleep,
-    Held,
+    /// Size multiplier: 0.75 small, 1.0 medium (default), 1.25 large.
+    pub size: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AnimId {
-    Walk,
     Sit,
     Blink,
-    Flick,
+    Ear,
+    Walk,
     Sleep,
     Held,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Bubble {
-    Dots,
-    Alert,
-    Ask,
-}
-
 pub fn anim(id: AnimId) -> &'static Anim {
     match id {
-        AnimId::Walk => &sprites::WALK,
         AnimId::Sit => &sprites::SIT,
         AnimId::Blink => &sprites::BLINK,
-        AnimId::Flick => &sprites::FLICK,
+        AnimId::Ear => &sprites::EAR,
+        AnimId::Walk => &sprites::WALK,
         AnimId::Sleep => &sprites::SLEEP,
         AnimId::Held => &sprites::HELD,
     }
 }
 
-pub fn bubble_anim(b: Bubble) -> &'static Anim {
-    match b {
-        Bubble::Dots => &sprites::DOTS,
-        Bubble::Alert => &sprites::ALERT,
-        Bubble::Ask => &sprites::ASK,
-    }
-}
-
-/// Work area of the monitor the cat is on, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub x: f64,
@@ -76,500 +57,756 @@ pub struct Area {
     pub h: f64,
 }
 
-/// One picture of the cat: which frame, which way, and what's drawn on top.
+/// The top edge of a window Luna can sit on (screen pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    pub id: isize,
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+}
+
+/// What Luna can see this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct World {
+    pub area: Area,
+    /// Cat size in screen pixels.
+    pub size: (f64, f64),
+    /// Screen pixels per sprite pixel.
+    pub px: f64,
+    pub dpi: f64,
+    /// The window you're using, if Luna could sit on it.
+    pub fg: Option<Surface>,
+    /// Where the window she's sitting on is now (None if it's gone, minimised or maximised).
+    pub perch_now: Option<Surface>,
+    /// Seconds since your last keyboard/mouse input.
+    pub user_idle: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Jump {
+    from: (f64, f64),
+    to: (f64, f64),
+    t0: Instant,
+    dur: f64,
+    height: f64,
+    onto: Option<Surface>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Motion {
+    Still,
+    Walk { tx: f64 },
+    Crouch { until: Instant, jump: Jump },
+    Jump(Jump),
+    Fall { vy: f64 },
+    Held,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    Sit,
+    Sleep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Dots,
+    Alert,
+    Ask,
+}
+
+/// One picture of Luna.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub anim: AnimId,
     pub index: usize,
     pub left: bool,
-    pub bubble: Option<(Bubble, usize)>,
-    /// Upward offset for the click hop, in logical pixels.
-    pub hop: i32,
-    /// (x as a fraction of the width, rise in logical px, opacity 0..255)
-    pub hearts: Vec<(f64, i32, u8)>,
+    /// Vertical offset in screen pixels (negative = up), for hops and crouches.
+    pub dy: i32,
+    pub status: Option<(Status, usize)>,
+    /// Sleeping "z"s: phase 0..1 of each rising z.
+    pub zzz: Vec<u16>,
+    /// (x as permille of width, rise permille, opacity)
+    pub hearts: Vec<(u16, u16, u8)>,
+    /// (direction -1/+1, age permille)
+    pub dust: Vec<(i8, u16)>,
 }
 
-const FLICK_LEN: Duration = Duration::from_millis(1800);
 const BLINK_LEN: Duration = Duration::from_millis(140);
-const HOP_LEN: Duration = Duration::from_millis(450);
-const HEART_LEN: Duration = Duration::from_millis(1400);
+const EAR_LEN: Duration = Duration::from_millis(260);
+const HOP_LEN: f64 = 0.5;
+const HEART_LEN: f64 = 1.4;
+const DUST_LEN: f64 = 0.45;
+const AWAY_SECS: f64 = 300.0;
 
 pub struct Brain {
-    pub pose: Pose,
-    pub left: bool,
-    /// Top-left of the window, physical pixels.
     pub pos: (f64, f64),
-    pub target: Option<(f64, f64)>,
-    /// Physical pixels per second.
-    speed: f64,
-    pose_since: Instant,
-    epoch: Instant,
+    pub left: bool,
+    motion: Motion,
+    pub rest: Rest,
+    /// The window she's sitting on.
+    on: Option<Surface>,
+    v: f64,
+    vmax: f64,
+    walked: f64,
     next_decision: Instant,
     sit_streak: u32,
     rng: u64,
     next_blink: Instant,
     blink_until: Option<Instant>,
-    next_flick: Instant,
-    flick_since: Option<Instant>,
+    next_ear: Instant,
+    ear_until: Option<Instant>,
     hop_since: Option<Instant>,
     pub hovering: bool,
+    hover_since: Option<Instant>,
+    purred: bool,
     hearts: Vec<(Instant, f64)>,
     next_heart: Instant,
+    dust: Vec<(Instant, i8)>,
     last_tick: Instant,
+    epoch: Instant,
+    asleep_for_away: bool,
+    last_ride: Option<Instant>,
+}
+
+pub fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl Brain {
     pub fn new(pos: (f64, f64), now: Instant, seed: u64) -> Brain {
         Brain {
-            pose: Pose::Sit,
-            left: true,
             pos,
-            target: None,
-            speed: 60.0,
-            pose_since: now,
-            epoch: now,
-            next_decision: now + Duration::from_millis(1500),
+            left: true,
+            motion: Motion::Still,
+            rest: Rest::Sit,
+            on: None,
+            v: 0.0,
+            vmax: 50.0,
+            walked: 0.0,
+            next_decision: now + Duration::from_millis(2500),
             sit_streak: 0,
             rng: seed | 1,
             next_blink: now + Duration::from_secs(3),
             blink_until: None,
-            next_flick: now + Duration::from_secs(6),
-            flick_since: None,
+            next_ear: now + Duration::from_secs(9),
+            ear_until: None,
             hop_since: None,
             hovering: false,
+            hover_since: None,
+            purred: false,
             hearts: vec![],
             next_heart: now,
+            dust: vec![],
             last_tick: now,
+            epoch: now,
+            asleep_for_away: false,
+            last_ride: None,
         }
     }
 
     fn rand(&mut self) -> f64 {
-        // xorshift64*
         self.rng ^= self.rng >> 12;
         self.rng ^= self.rng << 25;
         self.rng ^= self.rng >> 27;
-        let v = self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        (v >> 11) as f64 / (1u64 << 53) as f64
+        (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     }
-
     fn range(&mut self, a: f64, b: f64) -> f64 {
         a + self.rand() * (b - a)
     }
-
     fn secs(&mut self, a: f64, b: f64) -> Duration {
         Duration::from_secs_f64(self.range(a, b))
     }
 
-    /// The cat stays put (and shows a bubble) while you're chatting or the agent needs you.
     pub fn stays(i: &Inputs) -> bool {
         i.chat_open || i.busy || i.unread || i.waiting
     }
 
-    pub fn set_pose(&mut self, p: Pose, now: Instant) {
-        if self.pose != p {
-            self.pose = p;
-            self.pose_since = now;
-        }
-        if p != Pose::Sit {
-            self.flick_since = None;
-            self.blink_until = None;
+    pub fn perched(&self) -> Option<Surface> {
+        self.on
+    }
+
+    fn floor_y(w: &World) -> f64 {
+        w.area.y + w.area.h - w.size.1
+    }
+
+    fn surface_y(s: &Surface, w: &World) -> f64 {
+        // paws rest on the window's top edge
+        s.top - w.size.1 + w.px
+    }
+
+    fn bounds(&self, w: &World) -> (f64, f64) {
+        match self.on {
+            Some(s) => (s.left, (s.right - w.size.0).max(s.left)),
+            None => (w.area.x, (w.area.x + w.area.w - w.size.0).max(w.area.x)),
         }
     }
+
+    pub fn sitting_target(fg: &Surface, w: &World) -> bool {
+        let floor = Self::floor_y(w);
+        let y = Self::surface_y(fg, w);
+        y >= w.area.y + 4.0 && y < floor - 30.0 * w.dpi && fg.right - fg.left >= w.size.0 * 1.6
+    }
+
+    /// Animating = something on screen changes every frame.
+    pub fn animating(&self, now: Instant) -> bool {
+        !matches!(self.motion, Motion::Still)
+            || self.hop_since.is_some()
+            || !self.hearts.is_empty()
+            || !self.dust.is_empty()
+            || self.last_ride.map(|t| now - t < Duration::from_millis(300)).unwrap_or(false)
+    }
+
+    pub fn is_held(&self) -> bool {
+        matches!(self.motion, Motion::Held)
+    }
+
+    // ---------- input from the mouse ----------
 
     pub fn hop(&mut self, now: Instant) {
-        self.hop_since = Some(now);
+        if matches!(self.motion, Motion::Still) {
+            self.hop_since = Some(now);
+        }
+        if self.rest == Rest::Sleep {
+            self.rest = Rest::Sit;
+            self.ear_until = Some(now + EAR_LEN);
+        }
     }
 
-    pub fn start_drag(&mut self, now: Instant) {
-        self.target = None;
-        self.set_pose(Pose::Held, now);
+    pub fn start_drag(&mut self, now: Instant) -> Option<Moment> {
+        self.motion = Motion::Held;
+        self.on = None;
+        self.rest = Rest::Sit;
+        self.hop_since = None;
+        self.next_decision = now + Duration::from_secs(4);
+        Some(Moment::PickedUp)
     }
 
-    pub fn end_drag(&mut self, now: Instant) {
-        self.set_pose(Pose::Sit, now);
-        self.next_decision = now + self.secs(3.0, 6.0);
+    pub fn drop_at(&mut self, now: Instant, w: &World) {
+        // Let go right above a window's top edge → she sits on it. Otherwise she falls.
+        if let Some(fg) = w.fg {
+            let feet = self.pos.1 + w.size.1 - w.px;
+            let cx = self.pos.0 + w.size.0 / 2.0;
+            if (feet - fg.top).abs() < 28.0 * w.dpi && cx > fg.left && cx < fg.right && Self::sitting_target(&fg, w) {
+                self.on = Some(fg);
+                self.pos.1 = Self::surface_y(&fg, w);
+                self.land(now);
+                return;
+            }
+        }
+        if self.pos.1 < Self::floor_y(w) - 2.0 {
+            self.motion = Motion::Fall { vy: 0.0 };
+        } else {
+            self.pos.1 = Self::floor_y(w);
+            self.motion = Motion::Still;
+            self.next_decision = now + self.secs(2.0, 5.0);
+        }
     }
 
-    pub fn decide_now(&mut self, now: Instant) {
-        self.next_decision = now;
+    pub fn set_hover(&mut self, on: bool, now: Instant) {
+        if on && !self.hovering {
+            self.hover_since = Some(now);
+            self.purred = false;
+        }
+        if !on {
+            self.hover_since = None;
+        }
+        self.hovering = on;
     }
 
     pub fn go_home(&mut self, pos: (f64, f64), now: Instant) {
         self.pos = pos;
-        self.target = None;
-        self.set_pose(Pose::Sit, now);
-        self.next_decision = now + self.secs(3.0, 6.0);
+        self.on = None;
+        self.motion = Motion::Still;
+        self.rest = Rest::Sit;
+        self.next_decision = now + Duration::from_secs(4);
     }
 
-    fn decide(&mut self, now: Instant, i: &Inputs, area: &Area, size: (f64, f64), dpi: f64) {
-        if self.pose == Pose::Held {
+    fn land(&mut self, now: Instant) {
+        self.motion = Motion::Still;
+        self.rest = Rest::Sit;
+        self.v = 0.0;
+        self.hop_since = None;
+        self.dust.push((now, -1));
+        self.dust.push((now, 1));
+        self.next_decision = now + self.secs(2.0, 5.0);
+    }
+
+    // ---------- thinking ----------
+
+    fn decide(&mut self, now: Instant, i: &Inputs, w: &World) {
+        if w.user_idle > AWAY_SECS {
+            self.rest = Rest::Sleep;
+            self.asleep_for_away = true;
+            self.next_decision = now + Duration::from_secs(10);
             return;
         }
-        if Brain::stays(i) {
-            self.target = None;
-            self.set_pose(Pose::Sit, now);
+        if Self::stays(i) {
+            self.rest = Rest::Sit;
             self.next_decision = now + Duration::from_secs(5);
             return;
         }
         if !i.wander {
-            self.target = None;
             self.sit_streak += 1;
-            let sleep = self.sit_streak > 6 && self.rand() < 0.5;
-            self.set_pose(if sleep { Pose::Sleep } else { Pose::Sit }, now);
+            self.rest = if self.sit_streak > 6 && self.rand() < 0.5 { Rest::Sleep } else { Rest::Sit };
             self.next_decision = now + self.secs(8.0, 20.0);
             return;
         }
         let r = self.rand();
-        if r < 0.55 || self.sit_streak > 3 {
+        let x = self.pos.0;
+        // Hop onto the window you're using.
+        if i.perch && self.on.is_none() && r < 0.28 {
+            if let Some(fg) = w.fg.filter(|f| Self::sitting_target(f, w)) {
+                let lo = fg.left + 4.0 * w.dpi;
+                let hi = (fg.right - w.size.0 - 4.0 * w.dpi).max(lo);
+                let near = x.clamp(lo, hi);
+                let tx = (near + self.range(-60.0, 60.0) * w.dpi).clamp(lo, hi);
+                let ty = Self::surface_y(&fg, w);
+                self.start_jump(now, (tx, ty), Some(fg), w);
+                return;
+            }
+        }
+        // Hop back down.
+        if self.on.is_some() && r < 0.22 {
+            let tx = (x + self.range(-160.0, 160.0) * w.dpi).clamp(w.area.x, w.area.x + w.area.w - w.size.0);
+            self.start_jump(now, (tx, Self::floor_y(w)), None, w);
+            return;
+        }
+        if r < 0.62 || self.sit_streak > 3 {
             self.sit_streak = 0;
-            self.walk_somewhere(now, i, area, size, dpi);
-        } else if r < 0.87 {
-            self.sit_streak += 1;
-            self.set_pose(Pose::Sit, now);
+            let (lo, hi) = self.bounds(w);
+            let sign = if self.rand() < 0.5 { -1.0 } else { 1.0 };
+            let dist = self.range(90.0, 420.0) * w.dpi * sign;
+            let mut tx = (x + dist).clamp(lo, hi);
+            if (tx - x).abs() < 30.0 * w.dpi {
+                tx = (x - dist).clamp(lo, hi);
+            }
+            if (tx - x).abs() >= 8.0 {
+                self.left = tx < x;
+                self.vmax = self.range(42.0, 60.0) * i.speed.clamp(0.3, 3.0) * w.dpi;
+                self.v = 0.0;
+                self.rest = Rest::Sit;
+                self.motion = Motion::Walk { tx };
+                return;
+            }
+        }
+        self.sit_streak += 1;
+        if r < 0.9 {
+            self.rest = Rest::Sit;
             self.next_decision = now + self.secs(4.0, 11.0);
         } else {
-            self.sit_streak += 1;
-            self.set_pose(Pose::Sleep, now);
+            self.rest = Rest::Sleep;
             self.next_decision = now + self.secs(15.0, 40.0);
         }
     }
 
-    fn walk_somewhere(&mut self, now: Instant, i: &Inputs, area: &Area, size: (f64, f64), dpi: f64) {
-        let (x, y) = self.pos;
-        let min_x = area.x;
-        let max_x = (area.x + area.w - size.0).max(min_x);
-        let floor_y = area.y + area.h - size.1;
-        let on_floor = (y - floor_y).abs() < 8.0 * dpi;
-        let ty = if i.floor {
-            floor_y
-        } else {
-            let p = if on_floor { 0.35 } else { 0.5 };
-            if self.rand() < p {
-                floor_y
-            } else {
-                self.range(area.y, floor_y.max(area.y))
-            }
-        };
-        let sign = if self.rand() < 0.5 { -1.0 } else { 1.0 };
-        let dist = self.range(140.0, 620.0) * dpi * sign;
-        let mut tx = (x + dist).clamp(min_x, max_x);
-        if (tx - x).abs() < 40.0 * dpi {
-            tx = (x - dist).clamp(min_x, max_x);
+    fn start_jump(&mut self, now: Instant, to: (f64, f64), onto: Option<Surface>, w: &World) {
+        let from = self.pos;
+        let dist = (to.0 - from.0).hypot(to.1 - from.1);
+        let dur = (0.38 + dist / (1400.0 * w.dpi)).clamp(0.45, 0.85);
+        let rise = (from.1 - to.1).max(0.0);
+        let height = rise + 40.0 * w.dpi;
+        if (to.0 - from.0).abs() > 1.0 {
+            self.left = to.0 < from.0;
         }
-        if (tx - x).abs() < 10.0 && (ty - y).abs() < 10.0 {
-            self.set_pose(Pose::Sit, now);
-            self.next_decision = now + Duration::from_secs(4);
-            return;
-        }
-        self.left = tx < x;
-        self.speed = self.range(48.0, 72.0) * i.speed.clamp(0.3, 3.0) * dpi;
-        self.target = Some((tx, ty));
-        self.set_pose(Pose::Walk, now);
-        // Safety net in case the walk can't finish (e.g. the screen changed).
-        let secs = ((tx - x).hypot(ty - y) / self.speed).min(120.0) + 5.0;
-        self.next_decision = now + Duration::from_secs_f64(secs);
+        self.rest = Rest::Sit;
+        // A short crouch first (anticipation), then the leap.
+        self.motion = Motion::Crouch { until: now + Duration::from_millis(140), jump: Jump { from, to, t0: now, dur, height, onto } };
+        self.on = None;
     }
 
-    /// Advance timers and walking. Returns true when the window moved.
-    pub fn tick(&mut self, now: Instant, i: &Inputs, area: &Area, size: (f64, f64), dpi: f64) -> bool {
+    /// Advance one frame. Returns things worth saying.
+    pub fn tick(&mut self, now: Instant, i: &Inputs, w: &World) -> Vec<Moment> {
+        let mut said = vec![];
         let dt = now.saturating_duration_since(self.last_tick).as_secs_f64().min(0.1);
         self.last_tick = now;
-        if self.pose == Pose::Held {
-            return false;
+
+        // Riding the window she's sitting on.
+        if let (Some(on), true) = (self.on, matches!(self.motion, Motion::Still | Motion::Walk { .. })) {
+            match w.perch_now {
+                Some(s) => {
+                    if s != on {
+                        let (dx, dy) = (s.left - on.left, s.top - on.top);
+                        self.pos.0 += dx;
+                        self.pos.1 = Self::surface_y(&s, w);
+                        if let Motion::Walk { tx } = self.motion {
+                            self.motion = Motion::Walk { tx: tx + dx };
+                        }
+                        if dx.hypot(dy) > 30.0 * w.dpi {
+                            said.push(Moment::Startled);
+                        }
+                        self.on = Some(s);
+                        self.last_ride = Some(now);
+                        if s.right - s.left < w.size.0 * 0.8 {
+                            self.on = None;
+                            self.motion = Motion::Fall { vy: 0.0 };
+                        } else {
+                            let (lo, hi) = self.bounds(w);
+                            self.pos.0 = self.pos.0.clamp(lo, hi);
+                        }
+                    }
+                }
+                None => {
+                    // The window closed, minimised or maximised: down she goes.
+                    self.on = None;
+                    self.motion = Motion::Fall { vy: 0.0 };
+                    said.push(Moment::Startled);
+                }
+            }
         }
 
-        // blinking and the occasional tail swish while sitting
+        // You came back: wake up.
+        if self.asleep_for_away && w.user_idle < 3.0 {
+            self.asleep_for_away = false;
+            self.rest = Rest::Sit;
+            self.ear_until = Some(now + EAR_LEN);
+            self.next_decision = now + Duration::from_secs(3);
+        }
+
+        // little life signs
         if self.blink_until.map(|t| now >= t).unwrap_or(false) {
             self.blink_until = None;
         }
         if now >= self.next_blink {
-            if self.pose == Pose::Sit {
-                self.blink_until = Some(now + BLINK_LEN);
-            }
+            self.blink_until = Some(now + BLINK_LEN);
             self.next_blink = now + self.secs(2.5, 6.0);
         }
-        if self.flick_since.map(|t| now - t >= FLICK_LEN).unwrap_or(false) {
-            self.flick_since = None;
+        if self.ear_until.map(|t| now >= t).unwrap_or(false) {
+            self.ear_until = None;
         }
-        if now >= self.next_flick {
-            if self.pose == Pose::Sit {
-                self.flick_since = Some(now);
+        if now >= self.next_ear {
+            if self.rest == Rest::Sit {
+                self.ear_until = Some(now + EAR_LEN);
             }
-            self.next_flick = now + self.secs(5.0, 11.0);
+            self.next_ear = now + self.secs(7.0, 16.0);
         }
-        if self.hop_since.map(|t| now - t >= HOP_LEN).unwrap_or(false) {
+        if self.hop_since.map(|t| (now - t).as_secs_f64() >= HOP_LEN).unwrap_or(false) {
             self.hop_since = None;
         }
-
-        // hearts while the mouse rests on the cat
-        self.hearts.retain(|(t, _)| now - *t < HEART_LEN);
-        if self.hovering && now >= self.next_heart && self.hearts.len() < 3 {
-            let x = self.range(0.40, 0.75);
-            self.hearts.push((now, x));
-            self.next_heart = now + Duration::from_millis(700);
-        }
-
-        // something needs the cat to stop and sit?
-        if Brain::stays(i) && matches!(self.pose, Pose::Walk | Pose::Sleep) {
-            self.next_decision = now;
-        }
-
-        let mut moved = false;
-        if let Some((tx, ty)) = self.target {
-            let (x, y) = self.pos;
-            let step = self.speed * dt;
-            let (dx, dy) = (tx - x, ty - y);
-            let dist = dx.hypot(dy);
-            if dist <= step.max(1.0) {
-                self.pos = (tx, ty);
-                self.target = None;
-                self.set_pose(Pose::Sit, now);
-                self.next_decision = now + self.secs(1.5, 5.0);
-            } else {
-                self.pos = (x + dx / dist * step, y + dy / dist * step);
+        self.hearts.retain(|(t, _)| (now - *t).as_secs_f64() < HEART_LEN);
+        self.dust.retain(|(t, _)| (now - *t).as_secs_f64() < DUST_LEN);
+        if self.hovering && !self.is_held() {
+            if now >= self.next_heart && self.hearts.len() < 3 {
+                let x = self.range(0.45, 0.8);
+                self.hearts.push((now, x));
+                self.next_heart = now + Duration::from_millis(650);
             }
-            moved = true;
+            if !self.purred && self.hover_since.map(|t| now - t > Duration::from_millis(1500)).unwrap_or(false) {
+                self.purred = true;
+                said.push(Moment::Purr);
+            }
         }
 
-        if now >= self.next_decision {
-            self.decide(now, i, area, size, dpi);
+        // something needs her attention: stop and sit
+        if Self::stays(i) {
+            if let Motion::Walk { .. } = self.motion {
+                self.motion = Motion::Still;
+                self.v = 0.0;
+            }
+            if self.rest == Rest::Sleep && !self.asleep_for_away {
+                self.rest = Rest::Sit;
+            }
         }
-        moved
+
+        match self.motion {
+            Motion::Walk { tx } => {
+                let x = self.pos.0;
+                let dist = tx - x;
+                let dir = dist.signum();
+                // ease in, and brake smoothly before the target
+                let decel = 160.0 * w.dpi;
+                let target_v = self.vmax.min((2.0 * decel * dist.abs()).sqrt());
+                self.v += (target_v - self.v) * (dt * 7.0).min(1.0);
+                let step = (self.v * dt).min(dist.abs());
+                self.pos.0 += dir * step;
+                self.walked += step;
+                self.pos.1 = match self.on {
+                    Some(s) => Self::surface_y(&s, w),
+                    None => Self::floor_y(w),
+                };
+                if (tx - self.pos.0).abs() < 0.6 {
+                    self.pos.0 = tx;
+                    self.motion = Motion::Still;
+                    self.v = 0.0;
+                    self.next_decision = now + self.secs(1.5, 5.0);
+                }
+            }
+            Motion::Crouch { until, jump } => {
+                if now >= until {
+                    self.motion = Motion::Jump(Jump { t0: now, ..jump });
+                }
+            }
+            Motion::Jump(j) => {
+                let t = ((now - j.t0).as_secs_f64() / j.dur).min(1.0);
+                let x = j.from.0 + (j.to.0 - j.from.0) * smoothstep(t);
+                let y = j.from.1 + (j.to.1 - j.from.1) * t - j.height * 4.0 * t * (1.0 - t);
+                self.pos = (x, y);
+                if t >= 1.0 {
+                    self.pos = j.to;
+                    self.on = j.onto;
+                    self.land(now);
+                    said.push(Moment::Landed);
+                }
+            }
+            Motion::Fall { vy } => {
+                let g = 2600.0 * w.dpi;
+                let vy = vy + g * dt;
+                self.pos.1 += vy * dt;
+                let floor = Self::floor_y(w);
+                if self.pos.1 >= floor {
+                    self.pos.1 = floor;
+                    self.land(now);
+                } else {
+                    self.motion = Motion::Fall { vy };
+                }
+            }
+            Motion::Held | Motion::Still => {}
+        }
+
+        if matches!(self.motion, Motion::Still) && now >= self.next_decision {
+            self.decide(now, i, w);
+        }
+        said
     }
 
-    pub fn bubble(&self, i: &Inputs) -> Option<Bubble> {
-        if self.pose == Pose::Held {
+    pub fn status(&self, i: &Inputs) -> Option<Status> {
+        if self.is_held() {
             None
         } else if i.waiting {
-            Some(Bubble::Ask)
+            Some(Status::Ask)
         } else if i.unread {
-            Some(Bubble::Alert)
+            Some(Status::Alert)
         } else if i.busy {
-            Some(Bubble::Dots)
+            Some(Status::Dots)
         } else {
             None
         }
     }
 
-    pub fn view(&self, now: Instant, i: &Inputs) -> View {
-        let since = |t: Instant| now.saturating_duration_since(t).as_millis() as u64;
-        let frame = |id: AnimId, from: Instant, looped: bool| -> usize {
-            let a = anim(id);
-            let n = a.frames.len().max(1);
-            if a.frame_ms == 0 {
-                return 0;
-            }
-            let k = (since(from) / a.frame_ms as u64) as usize;
-            if looped {
-                k % n
-            } else {
-                k.min(n - 1)
-            }
-        };
-        let (anim_id, index) = match self.pose {
-            Pose::Walk => (AnimId::Walk, frame(AnimId::Walk, self.pose_since, true)),
-            Pose::Held => (AnimId::Held, frame(AnimId::Held, self.pose_since, true)),
-            Pose::Sleep => (AnimId::Sleep, frame(AnimId::Sleep, self.pose_since, true)),
-            Pose::Sit => {
-                if let Some(t) = self.flick_since {
-                    (AnimId::Flick, frame(AnimId::Flick, t, false))
-                } else if self.blink_until.is_some() {
-                    (AnimId::Blink, 0)
-                } else {
-                    (AnimId::Sit, 0)
+    pub fn view(&self, now: Instant, i: &Inputs, w: &World) -> View {
+        let px = w.px.max(1.0);
+        let (anim_id, index, mut dy) = match self.motion {
+            Motion::Held | Motion::Fall { .. } => (AnimId::Held, 0, 0.0),
+            Motion::Crouch { .. } => (AnimId::Sit, 0, px),
+            Motion::Jump(_) => (AnimId::Walk, 0, 0.0),
+            Motion::Walk { .. } => (AnimId::Walk, ((self.walked / (3.0 * px)) as usize) % anim(AnimId::Walk).frames.len().max(1), 0.0),
+            Motion::Still => match self.rest {
+                Rest::Sleep => (AnimId::Sleep, 0, 0.0),
+                Rest::Sit => {
+                    if self.ear_until.is_some() {
+                        (AnimId::Ear, 0, 0.0)
+                    } else if self.blink_until.is_some() {
+                        (AnimId::Blink, 0, 0.0)
+                    } else {
+                        (AnimId::Sit, 0, 0.0)
+                    }
                 }
-            }
+            },
         };
-        let bubble = self.bubble(i).map(|b| {
-            let a = bubble_anim(b);
-            let n = a.frames.len().max(1);
-            (b, ((since(self.epoch) / a.frame_ms.max(1) as u64) as usize) % n)
-        });
-        let hop = match self.hop_since {
-            Some(t) => {
-                let ms = since(t) as f64;
-                let k = if ms < 180.0 { ms / 180.0 } else { (1.0 - (ms - 180.0) / 270.0).max(0.0) };
-                (14.0 * k).round() as i32
-            }
-            None => 0,
+        if let Some(t) = self.hop_since {
+            let s = (now - t).as_secs_f64();
+            let h = 5.0 * px;
+            dy -= if s < 0.3 {
+                h * (std::f64::consts::PI * s / 0.3).sin()
+            } else if s < HOP_LEN {
+                h * 0.22 * (std::f64::consts::PI * (s - 0.3) / (HOP_LEN - 0.3)).sin()
+            } else {
+                0.0
+            };
+        }
+        let since_epoch = now.saturating_duration_since(self.epoch).as_secs_f64();
+        let status = self.status(i).map(|s| (s, ((since_epoch / 0.33) as usize) % 3));
+        let zzz = if self.rest == Rest::Sleep && matches!(self.motion, Motion::Still) {
+            (0..3).map(|k| (((since_epoch / 2.4) + k as f64 / 3.0).fract() * 1000.0) as u16).collect()
+        } else {
+            vec![]
         };
         let hearts = self
             .hearts
             .iter()
             .map(|(t, x)| {
-                let p = (since(*t) as f64 / HEART_LEN.as_millis() as f64).min(1.0);
-                let alpha = if p < 0.2 { p / 0.2 } else { 1.0 - (p - 0.2) / 0.8 };
-                (*x, (40.0 * p).round() as i32, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+                let p = ((now - *t).as_secs_f64() / HEART_LEN).min(1.0);
+                let a = if p < 0.2 { p / 0.2 } else { 1.0 - (p - 0.2) / 0.8 };
+                ((x * 1000.0) as u16, (p * 1000.0) as u16, (a.clamp(0.0, 1.0) * 255.0) as u8)
             })
             .collect();
-        View { anim: anim_id, index, left: self.left, bubble, hop, hearts }
+        let dust = self
+            .dust
+            .iter()
+            .map(|(t, dir)| (*dir, (((now - *t).as_secs_f64() / DUST_LEN).min(1.0) * 1000.0) as u16))
+            .collect();
+        View { anim: anim_id, index, left: self.left, dy: dy.round() as i32, status, zzz, hearts, dust }
     }
 
-    /// How long the window can sleep before something on screen needs to change.
-    pub fn next_wake(&self, now: Instant, i: &Inputs) -> Duration {
-        let ms = |d: u64| Duration::from_millis(d);
-        if self.target.is_some() || self.hop_since.is_some() || self.pose == Pose::Held {
-            return ms(33);
+    /// When the next thing happens if nothing is animating.
+    pub fn next_event(&self, now: Instant, i: &Inputs) -> Duration {
+        let ms = Duration::from_millis;
+        if self.rest == Rest::Sleep {
+            return ms(80); // rising z's
         }
-        if !self.hearts.is_empty() {
-            return ms(50);
+        if self.status(i).is_some() {
+            return ms(110);
         }
-        if self.flick_since.is_some() || self.bubble(i).is_some() {
-            return ms(100);
-        }
-        if self.pose == Pose::Sleep {
-            return ms(anim(AnimId::Sleep).frame_ms as u64);
-        }
-        let mut next = self.next_decision.min(self.next_blink).min(self.next_flick);
-        if let Some(b) = self.blink_until {
-            next = next.min(b);
+        let mut next = self.next_decision.min(self.next_blink).min(self.next_ear);
+        for t in [self.blink_until, self.ear_until].into_iter().flatten() {
+            next = next.min(t);
         }
         if self.hovering {
             next = next.min(self.next_heart);
         }
-        next.saturating_duration_since(now).clamp(ms(30), ms(5000))
+        next.saturating_duration_since(now).clamp(ms(15), ms(1000))
     }
 }
 
-// ---------- images ----------
+// ---------- pixels ----------
 
-/// Decode a PNG into premultiplied BGRA pixels (as u32), scaled to `w`×`h` with a box filter.
-pub fn decode_scaled(png_bytes: &[u8], w: usize, h: usize) -> Option<Vec<u32>> {
+/// Decode a 1x sprite PNG into straight-alpha RGBA.
+pub fn decode_rgba(png_bytes: &[u8]) -> Option<(Vec<[u8; 4]>, usize, usize)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(png_bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().ok()?;
     let mut buf = vec![0u8; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
-    let (sw, sh) = (info.width as usize, info.height as usize);
-    let channels = match info.color_type {
+    let (w, h) = (info.width as usize, info.height as usize);
+    let ch = match info.color_type {
         png::ColorType::Rgba => 4,
         png::ColorType::Rgb => 3,
         png::ColorType::GrayscaleAlpha => 2,
         png::ColorType::Grayscale => 1,
         _ => return None,
     };
-    // premultiplied RGBA as f32 for filtering
-    let mut src = vec![[0f32; 4]; sw * sh];
-    for (k, px) in buf[..sw * sh * channels].chunks_exact(channels).enumerate() {
-        let (r, g, b, a) = match channels {
-            4 => (px[0], px[1], px[2], px[3]),
-            3 => (px[0], px[1], px[2], 255),
-            2 => (px[0], px[0], px[0], px[1]),
-            _ => (px[0], px[0], px[0], 255),
-        };
-        let af = a as f32 / 255.0;
-        src[k] = [r as f32 * af, g as f32 * af, b as f32 * af, a as f32];
+    let px = buf[..w * h * ch]
+        .chunks_exact(ch)
+        .map(|p| match ch {
+            4 => [p[0], p[1], p[2], p[3]],
+            3 => [p[0], p[1], p[2], 255],
+            2 => [p[0], p[0], p[0], p[1]],
+            _ => [p[0], p[0], p[0], 255],
+        })
+        .collect();
+    Some((px, w, h))
+}
+
+/// Premultiplied BGRA from straight RGBA and an extra opacity.
+#[inline]
+pub fn pm(rgba: [u8; 4], opacity: u8) -> u32 {
+    let a = rgba[3] as u32 * opacity as u32 / 255;
+    let c = |v: u8| v as u32 * a / 255;
+    (a << 24) | (c(rgba[0]) << 16) | (c(rgba[1]) << 8) | c(rgba[2])
+}
+
+/// "Source over" for premultiplied pixels.
+#[inline]
+pub fn over(dst: &mut u32, src: u32) {
+    let sa = src >> 24;
+    if sa == 0 {
+        return;
     }
-    if w == 0 || h == 0 {
-        return Some(vec![]);
+    if sa == 255 || *dst == 0 {
+        *dst = src;
+        return;
     }
-    let mut out = vec![0u32; w * h];
-    let fx = sw as f64 / w as f64;
-    let fy = sh as f64 / h as f64;
-    for y in 0..h {
-        let y0 = (y as f64 * fy).floor() as usize;
-        let y1 = (((y + 1) as f64 * fy).ceil() as usize).clamp(y0 + 1, sh);
-        for x in 0..w {
-            let x0 = (x as f64 * fx).floor() as usize;
-            let x1 = (((x + 1) as f64 * fx).ceil() as usize).clamp(x0 + 1, sw);
-            let mut acc = [0f32; 4];
-            for yy in y0..y1.min(sh) {
-                for xx in x0..x1.min(sw) {
-                    let p = src[yy * sw + xx];
-                    acc[0] += p[0];
-                    acc[1] += p[1];
-                    acc[2] += p[2];
-                    acc[3] += p[3];
+    let inv = 255 - sa;
+    let d = *dst;
+    let ch = |s: u32| {
+        let v = ((src >> s) & 0xff) + ((d >> s) & 0xff) * inv / 255;
+        v.min(255) << s
+    };
+    *dst = ch(24) | ch(16) | ch(8) | ch(0);
+}
+
+/// A canvas of premultiplied BGRA pixels.
+pub struct Canvas<'a> {
+    pub px: &'a mut [u32],
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Canvas<'_> {
+    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        for yy in y.max(0)..(y + h).min(self.h) {
+            for xx in x.max(0)..(x + w).min(self.w) {
+                over(&mut self.px[(yy * self.w + xx) as usize], color);
+            }
+        }
+    }
+
+    /// Draw a 1x sprite scaled by a whole number `k` (crisp pixels), optionally mirrored.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprite(&mut self, sp: &[[u8; 4]], sw: usize, sh: usize, x: i32, y: i32, k: i32, mirror: bool, opacity: u8) {
+        for sy in 0..sh {
+            for sx in 0..sw {
+                let p = sp[sy * sw + if mirror { sw - 1 - sx } else { sx }];
+                if p[3] == 0 {
+                    continue;
+                }
+                self.fill(x + sx as i32 * k, y + sy as i32 * k, k, k, pm(p, opacity));
+            }
+        }
+    }
+
+    /// Draw a tiny bitmap pattern ('#' = on) in blocks of `u` pixels.
+    pub fn pattern(&mut self, rows: &[&str], x: i32, y: i32, u: i32, color: [u8; 4], opacity: u8) {
+        for (ry, r) in rows.iter().enumerate() {
+            for (rx, c) in r.bytes().enumerate() {
+                if c == b'#' {
+                    self.fill(x + rx as i32 * u, y + ry as i32 * u, u, u, pm(color, opacity));
                 }
             }
-            let n = ((y1 - y0) * (x1 - x0)).max(1) as f32;
-            let r = (acc[0] / n).round() as u32;
-            let g = (acc[1] / n).round() as u32;
-            let b = (acc[2] / n).round() as u32;
-            let a = (acc[3] / n).round() as u32;
-            out[y * w + x] = (a.min(255) << 24) | (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
         }
     }
-    Some(out)
 }
 
-/// Premultiplied "source over" of `src` (sw×sh) onto `dst` (dw×dh) at (ox, oy), with extra opacity.
-pub fn blend(dst: &mut [u32], dw: usize, dh: usize, src: &[u32], sw: usize, sh: usize, ox: i32, oy: i32, opacity: u8, mirror: bool) {
-    let op = opacity as u32;
-    for sy in 0..sh {
-        let dy = oy + sy as i32;
-        if dy < 0 || dy >= dh as i32 {
-            continue;
-        }
-        for sx in 0..sw {
-            let dx = ox + sx as i32;
-            if dx < 0 || dx >= dw as i32 {
-                continue;
-            }
-            let s = src[sy * sw + if mirror { sw - 1 - sx } else { sx }];
-            if s == 0 {
-                continue;
-            }
-            let s = if op == 255 {
-                s
-            } else {
-                let ch = |shift: u32| (((s >> shift) & 0xff) * op / 255) << shift;
-                ch(24) | ch(16) | ch(8) | ch(0)
-            };
-            let sa = s >> 24;
-            let d = &mut dst[dy as usize * dw + dx as usize];
-            if sa == 255 || *d == 0 {
-                *d = s;
-                continue;
-            }
-            let inv = 255 - sa;
-            let ch = |shift: u32| {
-                let v = ((s >> shift) & 0xff) + ((*d >> shift) & 0xff) * inv / 255;
-                v.min(255) << shift
-            };
-            *d = ch(24) | ch(16) | ch(8) | ch(0);
-        }
-    }
-}
+pub const Z_GLYPH: [&str; 3] = ["###", ".#.", "###"];
+pub const Z_GLYPH_FULL: [&str; 4] = ["####", "..#.", ".#..", "####"];
+pub const HEART: [&str; 4] = [".#.#.", "#####", ".###.", "..#.."];
 
 #[cfg(windows)]
-pub use win::{start, Shared};
+pub use win::{quiet_mode, start, user_idle_secs, Shared};
 
 #[cfg(windows)]
 mod win {
     use super::*;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromPoint,
-        MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+        CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, GetDC,
+        GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
+        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
+        DT_NOPREFIX, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, HMONITOR, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        GetLastInputInfo, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, TME_LEAVE, TRACKMOUSEEVENT,
     };
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer,
-        LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, ShowWindow,
-        TranslateMessage, UpdateLayeredWindow, IDC_HAND, MA_NOACTIVATE, MSG, SW_SHOWNOACTIVATE, ULW_ALPHA,
-        WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, IsIconic,
+        IsWindowVisible, IsZoomed, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetCursor, ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_HAND, MA_NOACTIVATE, MSG,
+        PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
+        WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     /// Sent after TrackMouseEvent(TME_LEAVE) when the pointer leaves the window.
     const WM_MOUSELEAVE: u32 = 0x02A3;
-    const BASE_W: f64 = 150.0;
-    const BASE_H: f64 = 130.0;
-    const TIMER_ID: usize = 1;
 
-    /// Where the cat is, for placing the chat window and saving its spot.
+    const INK: [u8; 4] = [30, 30, 38, 255];
+    const PAPER: [u8; 4] = [252, 250, 246, 255];
+    const ZZZ: [u8; 4] = [176, 190, 226, 255];
+    const PINK: [u8; 4] = [240, 120, 150, 255];
+    const DUST: [u8; 4] = [190, 190, 198, 255];
+
+    /// Where Luna is, for placing the chat window and saving her spot.
     #[derive(Clone, Copy, Debug, Default)]
     pub struct CatRect {
         pub x: i32,
@@ -580,19 +817,21 @@ mod win {
         pub scale: f64,
     }
 
-    enum Cmd {
-        Home,
+    struct Speech {
+        seq: u64,
+        text: String,
+        dur: Duration,
     }
 
     pub struct Shared {
         inputs: Mutex<Inputs>,
         hwnd: AtomicIsize,
         rect: Mutex<CatRect>,
-        cmds: Mutex<Vec<Cmd>>,
+        home: Mutex<bool>,
+        speech: Mutex<Speech>,
     }
 
     impl Shared {
-        /// Change what the cat knows (status, settings) and wake it up.
         pub fn update(&self, f: impl FnOnce(&mut Inputs)) {
             if let Ok(mut i) = self.inputs.lock() {
                 f(&mut i);
@@ -600,8 +839,17 @@ mod win {
             self.wake();
         }
         pub fn go_home(&self) {
-            if let Ok(mut c) = self.cmds.lock() {
-                c.push(Cmd::Home);
+            if let Ok(mut h) = self.home.lock() {
+                *h = true;
+            }
+            self.wake();
+        }
+        /// Show a speech bubble for a while.
+        pub fn say(&self, text: String, dur: Duration) {
+            if let Ok(mut s) = self.speech.lock() {
+                s.seq += 1;
+                s.text = text;
+                s.dur = dur;
             }
             self.wake();
         }
@@ -622,27 +870,27 @@ mod win {
         }
     }
 
+    type Frames = Vec<(AnimId, Vec<(Vec<[u8; 4]>, usize, usize)>)>;
+
     struct Callbacks {
         on_click: Box<dyn Fn() + Send + Sync>,
         on_dropped: Box<dyn Fn(i32, i32) + Send + Sync>,
+        on_moment: Box<dyn Fn(Moment) + Send + Sync>,
     }
 
-    struct Frames {
-        size: (usize, usize),
-        cat_id: Option<AnimId>,
-        cat: Vec<Option<Vec<u32>>>,
-        bubbles: HashMap<Bubble, Vec<Option<Vec<u32>>>>,
-        bubble_size: (usize, usize),
-        heart: Option<(Vec<u32>, usize, usize)>,
+    struct Bubble {
+        text: String,
+        since: Instant,
+        until: Instant,
     }
 
-    struct Surface {
+    struct Surface32 {
         dc: HDC,
         bmp: HBITMAP,
         old: HGDIOBJ,
         bits: *mut u32,
-        w: usize,
-        h: usize,
+        w: i32,
+        h: i32,
     }
 
     struct State {
@@ -652,14 +900,23 @@ mod win {
         brain: Brain,
         inputs: Inputs,
         dpi: f64,
-        scale: f64,
-        size: (i32, i32),
+        k: i32,
         area: Area,
         frames: Frames,
-        surface: Option<Surface>,
-        last_view: Option<(View, (i32, i32), (i32, i32))>,
+        surface: Option<Surface32>,
+        bubble: Option<Bubble>,
+        /// Rendered text (coverage mask) cache: (text, dpi) → (mask, w, h)
+        glyph_cache: Option<(String, f64, Vec<u8>, i32, i32)>,
+        speech_seq: u64,
+        last_key: Option<(View, Option<String>, i32, i32, u8)>,
         pressed: Option<(POINT, (f64, f64))>,
         dragging: bool,
+        fg: Option<Surface>,
+        perch_now: Option<Surface>,
+        user_idle: f64,
+        last_env: Instant,
+        last_quiet: Instant,
+        hidden: bool,
     }
 
     thread_local! {
@@ -674,87 +931,233 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn work_area_of(hwnd: HWND) -> Area {
+    fn monitor_area(mon: HMONITOR) -> Area {
         unsafe {
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi: MONITORINFO = std::mem::zeroed();
             mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
             GetMonitorInfoW(mon, &mut mi);
-            rect_area(mi.rcWork)
+            let r = mi.rcWork;
+            Area { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 }
         }
     }
 
-    fn primary_work_area() -> Area {
+    /// Seconds since the last keyboard or mouse input anywhere.
+    pub fn user_idle_secs() -> f64 {
         unsafe {
-            let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-            let mut mi: MONITORINFO = std::mem::zeroed();
-            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            GetMonitorInfoW(mon, &mut mi);
-            rect_area(mi.rcWork)
+            let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            if GetLastInputInfo(&mut li) == 0 {
+                return 0.0;
+            }
+            GetTickCount().wrapping_sub(li.dwTime) as f64 / 1000.0
         }
     }
 
-    fn rect_area(r: RECT) -> Area {
-        Area { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 }
+    /// Full-screen game, video or presentation: Luna hides and stays quiet.
+    pub fn quiet_mode() -> bool {
+        unsafe {
+            let mut s = 0;
+            if SHQueryUserNotificationState(&mut s) != 0 {
+                return false;
+            }
+            s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
+        }
     }
 
-    fn home_pos(size: (i32, i32), dpi: f64) -> (f64, f64) {
-        let a = primary_work_area();
-        (a.x + a.w - size.0 as f64 - 40.0 * dpi, a.y + a.h - size.1 as f64)
+    /// The visible top edge of a window, if Luna may sit on it.
+    fn window_surface(hwnd: HWND) -> Option<Surface> {
+        unsafe {
+            if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+                return None;
+            }
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as *mut _, 4);
+            if cloaked != 0 {
+                return None;
+            }
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..n]);
+            if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "LunaCat") {
+                return None;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) != 0 {
+                return None;
+            }
+            if r.right - r.left < 120 || r.bottom - r.top < 60 {
+                return None;
+            }
+            Some(Surface { id: hwnd as isize, left: r.left as f64, top: r.top as f64, right: r.right as f64 })
+        }
+    }
+
+    fn monitor_at(x: f64, y: f64) -> HMONITOR {
+        unsafe { MonitorFromPoint(POINT { x: x as i32 + 10, y: y as i32 + 10 }, MONITOR_DEFAULTTONEAREST) }
     }
 
     impl State {
         fn refresh_metrics(&mut self) {
             let dpi = unsafe { GetDpiForWindow(self.hwnd) };
             self.dpi = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-            self.scale = self.dpi * self.inputs.cat_scale.clamp(0.6, 1.8);
-            let size = ((BASE_W * self.scale).round() as i32, (BASE_H * self.scale).round() as i32);
-            if size != self.size {
-                self.size = size;
-                self.frames.size = (0, 0); // rebuild frames at the new size
-            }
-            self.area = work_area_of(self.hwnd);
+            // Whole-number pixel scale keeps the art crisp: 4x at 100%, 5x at 125%, 6x at 150%…
+            self.k = (4.0 * self.dpi * self.inputs.size.clamp(0.5, 2.0)).round().clamp(2.0, 16.0) as i32;
+            self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
+            self.glyph_cache = None;
+            self.last_key = None;
         }
 
-        fn ensure_frames(&mut self, view: &View) {
-            let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-            if self.frames.size != (w, h) {
-                self.frames.size = (w, h);
-                self.frames.cat_id = None;
-                self.frames.cat.clear();
-                self.frames.bubbles.clear();
-                self.frames.heart = None;
-                self.frames.bubble_size = ((72.0 * self.scale).round() as usize, (40.0 * self.scale).round() as usize);
+        fn cat_size(&self) -> (f64, f64) {
+            ((SPRITE_W as i32 * self.k) as f64, (SPRITE_H as i32 * self.k) as f64)
+        }
+
+        fn world(&self) -> World {
+            World { area: self.area, size: self.cat_size(), px: self.k as f64, dpi: self.dpi, fg: self.fg, perch_now: self.perch_now, user_idle: self.user_idle }
+        }
+
+        fn poll_environment(&mut self, now: Instant, force: bool) {
+            // Riding a window needs its position every frame; everything else 5x a second.
+            self.perch_now = self.brain.perched().and_then(|on| window_surface(on.id as HWND));
+            if !force && now - self.last_env < Duration::from_millis(200) {
+                return;
             }
-            if self.frames.cat_id != Some(view.anim) {
-                // Only the current animation is kept in memory.
-                self.frames.cat_id = Some(view.anim);
-                self.frames.cat = vec![None; anim(view.anim).frames.len()];
-            }
-            if self.frames.cat[view.index].is_none() {
-                self.frames.cat[view.index] = decode_scaled(anim(view.anim).frames[view.index], w, h);
-            }
-            if let Some((b, k)) = view.bubble {
-                let (bw, bh) = self.frames.bubble_size;
-                // Keep only the bubble that's showing.
-                self.frames.bubbles.retain(|key, _| *key == b);
-                let list = self.frames.bubbles.entry(b).or_insert_with(|| vec![None; bubble_anim(b).frames.len()]);
-                if list[k].is_none() {
-                    list[k] = decode_scaled(bubble_anim(b).frames[k], bw, bh);
+            self.last_env = now;
+            self.user_idle = user_idle_secs();
+            self.fg = window_surface(unsafe { GetForegroundWindow() });
+            self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
+            if now - self.last_quiet > Duration::from_secs(2) {
+                self.last_quiet = now;
+                let quiet = quiet_mode();
+                if quiet != self.hidden {
+                    self.hidden = quiet;
+                    self.last_key = None;
+                    unsafe { ShowWindow(self.hwnd, if quiet { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
                 }
-            } else {
-                self.frames.bubbles.clear();
-            }
-            if !view.hearts.is_empty() && self.frames.heart.is_none() {
-                let (hw, hh) = ((14.0 * self.scale).round() as usize, (16.0 * self.scale).round() as usize);
-                self.frames.heart = decode_scaled(sprites::HEART.frames[0], hw, hh).map(|p| (p, hw, hh));
-            } else if view.hearts.is_empty() {
-                self.frames.heart = None;
             }
         }
 
-        fn ensure_surface(&mut self) -> bool {
-            let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        fn take_inputs(&mut self, now: Instant) {
+            let fresh = self.shared.inputs.lock().map(|i| *i).unwrap_or(self.inputs);
+            let size_changed = fresh.size != self.inputs.size;
+            self.inputs = fresh;
+            if size_changed {
+                self.refresh_metrics();
+            }
+            if self.shared.home.lock().map(|mut h| std::mem::replace(&mut *h, false)).unwrap_or(false) {
+                let a = monitor_area(unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) });
+                let (w, h) = self.cat_size();
+                let p = (a.x + a.w - w - 40.0 * self.dpi, a.y + a.h - h);
+                self.brain.go_home(p, now);
+                let cb = self.cb.clone();
+                std::thread::spawn(move || (cb.on_dropped)(p.0 as i32, p.1 as i32));
+            }
+            if let Ok(sp) = self.shared.speech.lock() {
+                if sp.seq != self.speech_seq {
+                    self.speech_seq = sp.seq;
+                    if !self.hidden {
+                        self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur });
+                    }
+                }
+            }
+        }
+
+        /// One step of life; returns moments for Luna to talk about.
+        fn step(&mut self, now: Instant) -> Vec<Moment> {
+            self.poll_environment(now, false);
+            if self.hidden {
+                return vec![];
+            }
+            let w = self.world();
+            let said = self.brain.tick(now, &self.inputs, &w);
+            if self.bubble.as_ref().map(|b| now > b.until + Duration::from_millis(250)).unwrap_or(false) {
+                self.bubble = None;
+            }
+            self.draw(now);
+            said
+        }
+
+        fn animating(&self, now: Instant) -> bool {
+            !self.hidden
+                && (self.dragging
+                    || self.brain.animating(now)
+                    || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(220) || now > b.until).unwrap_or(false))
+        }
+
+        fn next_wait(&self, now: Instant) -> Duration {
+            if self.hidden {
+                return Duration::from_millis(1000);
+            }
+            let mut d = self.brain.next_event(now, &self.inputs).min(Duration::from_millis(250));
+            if let Some(b) = &self.bubble {
+                d = d.min(b.until.saturating_duration_since(now).max(Duration::from_millis(15)));
+            }
+            d
+        }
+
+        fn frame(&self, id: AnimId, index: usize) -> Option<&(Vec<[u8; 4]>, usize, usize)> {
+            self.frames.iter().find(|(a, _)| *a == id).and_then(|(_, f)| f.get(index.min(f.len().saturating_sub(1))))
+        }
+
+        /// Render text with GDI once, as a coverage mask (cached until it changes).
+        fn glyphs(&mut self, text: &str) -> Option<(Vec<u8>, i32, i32)> {
+            if let Some((t, d, m, w, h)) = &self.glyph_cache {
+                if t == text && *d == self.dpi {
+                    return Some((m.clone(), *w, *h));
+                }
+            }
+            let dpi = self.dpi;
+            let wtext: Vec<u16> = text.encode_utf16().collect();
+            let out = unsafe {
+                let dc = CreateCompatibleDC(std::ptr::null_mut());
+                let mut lf: LOGFONTW = std::mem::zeroed();
+                lf.lfHeight = -((12.5 * dpi).round() as i32);
+                lf.lfWeight = 600;
+                lf.lfQuality = 4; // ANTIALIASED_QUALITY: grayscale edges suit a transparent window
+                let face = wide("Segoe UI");
+                lf.lfFaceName[..face.len()].copy_from_slice(&face);
+                let font = CreateFontIndirectW(&lf);
+                let old_font = SelectObject(dc, font as HGDIOBJ);
+                let max_w = (210.0 * dpi) as i32;
+                let mut r = RECT { left: 0, top: 0, right: max_w, bottom: 0 };
+                DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_CENTER);
+                let (tw, th) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+                let mut bi: BITMAPINFO = std::mem::zeroed();
+                bi.bmiHeader = BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: tw,
+                    biHeight: -th,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..std::mem::zeroed()
+                };
+                let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+                let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                let mut out = None;
+                if !bmp.is_null() && !bits.is_null() {
+                    let old = SelectObject(dc, bmp as HGDIOBJ);
+                    std::slice::from_raw_parts_mut(bits as *mut u32, (tw * th) as usize).fill(0);
+                    SetBkMode(dc, TRANSPARENT as i32);
+                    SetTextColor(dc, 0x00FF_FFFF);
+                    let mut r2 = RECT { left: 0, top: 0, right: tw, bottom: th };
+                    DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r2, DT_WORDBREAK | DT_NOPREFIX | DT_CENTER);
+                    let px = std::slice::from_raw_parts(bits as *const u32, (tw * th) as usize);
+                    let cov: Vec<u8> = px.iter().map(|p| ((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff) as u8).collect();
+                    out = Some((cov, tw, th));
+                    SelectObject(dc, old);
+                    DeleteObject(bmp as HGDIOBJ);
+                }
+                SelectObject(dc, old_font);
+                DeleteObject(font as HGDIOBJ);
+                DeleteDC(dc);
+                out
+            };
+            if let Some((m, w, h)) = &out {
+                self.glyph_cache = Some((text.to_string(), dpi, m.clone(), *w, *h));
+            }
+            out
+        }
+
+        fn ensure_surface(&mut self, w: i32, h: i32) -> bool {
             if let Some(s) = &self.surface {
                 if s.w == w && s.h == h {
                     return true;
@@ -766,8 +1169,8 @@ mod win {
                 let mut bi: BITMAPINFO = std::mem::zeroed();
                 bi.bmiHeader = BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32), // top-down
+                    biWidth: w,
+                    biHeight: -h,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB,
@@ -780,7 +1183,7 @@ mod win {
                     return false;
                 }
                 let old = SelectObject(dc, bmp as HGDIOBJ);
-                self.surface = Some(Surface { dc, bmp, old, bits: bits as *mut u32, w, h });
+                self.surface = Some(Surface32 { dc, bmp, old, bits: bits as *mut u32, w, h });
             }
             true
         }
@@ -795,105 +1198,159 @@ mod win {
             }
         }
 
-        /// Draw if anything visible changed; also moves the window.
+        /// Lay out Luna, effects and bubble; draw only when something changed.
         fn draw(&mut self, now: Instant) {
-            let view = self.brain.view(now, &self.inputs);
-            let pos = (self.brain.pos.0.round() as i32, self.brain.pos.1.round() as i32);
-            let key = (view.clone(), pos, self.size);
-            if self.last_view.as_ref() == Some(&key) {
+            let w = self.world();
+            let view = self.brain.view(now, &self.inputs, &w);
+            let k = self.k;
+            let u = (k / 2).max(1); // block size for effects and bubble details
+            let (cw, ch) = (SPRITE_W as i32 * k, SPRITE_H as i32 * k);
+            let cx = self.brain.pos.0.round() as i32;
+            let cy = self.brain.pos.1.round() as i32 + view.dy;
+
+            // speech bubble, or a small status bubble ("•••", "!", "?")
+            let (text, alpha, lift) = match &self.bubble {
+                Some(b) => {
+                    let t_in = ((now - b.since).as_secs_f64() / 0.18).min(1.0);
+                    let t_out = if now > b.until { 1.0 - ((now - b.until).as_secs_f64() / 0.22).min(1.0) } else { 1.0 };
+                    let a = smoothstep(t_in) * smoothstep(t_out);
+                    (Some(b.text.clone()), (a * 255.0) as u8, ((1.0 - smoothstep(t_in)) * 6.0 * self.dpi) as i32)
+                }
+                None => match view.status {
+                    Some((Status::Dots, f)) => (Some(["•", "••", "•••"][f].to_string()), 255, 0),
+                    Some((Status::Alert, _)) => (Some("!".to_string()), 255, 0),
+                    Some((Status::Ask, _)) => (Some("?".to_string()), 255, 0),
+                    None => (None, 0, 0),
+                },
+            };
+            let key = (view.clone(), text.clone(), cx, cy, alpha);
+            if self.last_key.as_ref() == Some(&key) {
                 return;
             }
-            self.ensure_frames(&view);
-            if !self.ensure_surface() {
+            // status dots keep a constant bubble width so it doesn't wobble
+            let measure = match (&self.bubble, view.status) {
+                (None, Some((Status::Dots, _))) => Some("•••".to_string()),
+                _ => text.clone(),
+            };
+            let glyphs = text.as_ref().and_then(|t| self.glyphs(t));
+            let measured = measure.as_ref().and_then(|m| if Some(m) == text.as_ref() { glyphs.clone() } else { self.glyphs(m).map(|g| g) });
+            // re-render the actual text after measuring
+            let glyphs = if measure != text { text.as_ref().and_then(|t| self.glyphs(t)) } else { glyphs };
+
+            // layout in screen coordinates
+            let head_x = if view.left { cx + (SPRITE_W as i32 - 14) * k } else { cx + 13 * k };
+            let headroom = 12 * u;
+            let mut left = cx;
+            let mut top = cy - headroom;
+            let mut right = cx + cw;
+            let bottom = cy + ch + 2 * u;
+            let mut bubble_rect = None;
+            if let (Some((_, tw, th)), Some((_, mw, mh))) = (&glyphs, &measured) {
+                let pad_x = 4 * u.max(2);
+                let pad_y = 2 * u.max(2);
+                let bw = (*mw).max(*tw) + pad_x * 2;
+                let bh = (*mh).max(*th) + pad_y * 2;
+                let bx = (head_x - bw / 2).clamp(self.area.x as i32, ((self.area.x + self.area.w) as i32 - bw).max(self.area.x as i32));
+                let by = cy - bh - 2 * u - lift;
+                bubble_rect = Some((bx, by, bw, bh));
+                left = left.min(bx);
+                right = right.max(bx + bw);
+                top = top.min(by);
+            }
+            left -= 6 * u;
+            right += 6 * u;
+            let (ww, wh) = (right - left, bottom - top);
+            if !self.ensure_surface(ww, wh) {
                 return;
             }
-            let s = self.surface.as_ref().unwrap();
-            let (w, h) = (s.w, s.h);
-            let buf = unsafe { std::slice::from_raw_parts_mut(s.bits, w * h) };
+            let bits = self.surface.as_ref().unwrap().bits;
+            let buf = unsafe { std::slice::from_raw_parts_mut(bits, (ww * wh) as usize) };
             buf.fill(0);
-            if let Some(Some(cat)) = self.frames.cat.get(view.index) {
-                let dy = -((view.hop as f64 * self.scale).round() as i32);
-                blend(buf, w, h, cat, w, h, 0, dy, 255, view.left);
+            let mut cv = Canvas { px: buf, w: ww, h: wh };
+            let ox = cx - left;
+            let oy = cy - top;
+
+            // dust puffs on landing
+            for (dir, age) in &view.dust {
+                let age = *age as f64 / 1000.0;
+                let a = ((1.0 - age) * 220.0) as u8;
+                let dx = (*dir as f64 * (cw as f64 * 0.35 + age * 10.0 * k as f64)) as i32;
+                let x = ox + cw / 2 + dx;
+                let y = oy + ch - 2 * u - (age * 3.0 * u as f64) as i32;
+                cv.fill(x, y, 2 * u, 2 * u, pm(DUST, a));
             }
-            if let Some((b, k)) = view.bubble {
-                let (bw, bh) = self.frames.bubble_size;
-                if let Some(Some(px)) = self.frames.bubbles.get(&b).and_then(|l| l.get(k)) {
-                    blend(buf, w, h, px, bw, bh, 0, 0, 255, false);
+            if let Some((sp, sw, sh)) = self.frame(view.anim, view.index) {
+                cv.sprite(sp, *sw, *sh, ox, oy, k, view.left, 255);
+            }
+            for (p, z) in view.zzz.iter().enumerate() {
+                let z = *z as f64 / 1000.0;
+                let a = if z < 0.2 { z / 0.2 } else { 1.0 - (z - 0.2) / 0.8 };
+                let zx = ox + (if view.left { 4 } else { 14 }) * k + (z * 6.0 * u as f64) as i32 + p as i32 * u;
+                let zy = oy + 2 * k - (z * 10.0 * u as f64) as i32;
+                let glyph: &[&str] = if p == 2 { &Z_GLYPH_FULL } else { &Z_GLYPH };
+                cv.pattern(glyph, zx, zy, (u / 2).max(1), ZZZ, (a.clamp(0.0, 1.0) * 230.0) as u8);
+            }
+            for (fx, rise, a) in &view.hearts {
+                let hx = ox + (*fx as f64 / 1000.0 * cw as f64) as i32;
+                let hy = oy + 2 * k - (*rise as f64 / 1000.0 * 10.0 * u as f64) as i32;
+                cv.pattern(&HEART, hx, hy, (u / 2).max(1), PINK, *a);
+            }
+            if let (Some((bx, by, bw, bh)), Some((cov, tw, th))) = (bubble_rect, &glyphs) {
+                let (x, y) = (bx - left, by - top);
+                let op = alpha;
+                // pixel-style bubble: chamfered corners, 1-block outline, little tail
+                let paper = pm(PAPER, op);
+                let ink = pm(INK, op);
+                cv.fill(x + u, y, bw - 2 * u, bh, ink);
+                cv.fill(x, y + u, bw, bh - 2 * u, ink);
+                cv.fill(x + 2 * u, y + u, bw - 4 * u, bh - 2 * u, paper);
+                cv.fill(x + u, y + 2 * u, bw - 2 * u, bh - 4 * u, paper);
+                let tail_x = (head_x - left - u).clamp(x + 3 * u, x + bw - 4 * u);
+                cv.fill(tail_x - u, y + bh - u, 3 * u, u, paper);
+                cv.fill(tail_x, y + bh, u, u, paper);
+                cv.fill(tail_x - 2 * u, y + bh - u, u, u, ink);
+                cv.fill(tail_x + 2 * u, y + bh - u, u, u, ink);
+                cv.fill(tail_x - u, y + bh, u, u, ink);
+                cv.fill(tail_x + u, y + bh, u, u, ink);
+                cv.fill(tail_x, y + bh + u, u, u, ink);
+                let (tx0, ty0) = (x + (bw - tw) / 2, y + (bh - th) / 2);
+                for ty in 0..*th {
+                    for tx in 0..*tw {
+                        let c = cov[(ty * tw + tx) as usize];
+                        let (px, py) = (tx0 + tx, ty0 + ty);
+                        if c > 0 && px >= 0 && py >= 0 && px < ww && py < wh {
+                            let a = (c as u32 * op as u32 / 255) as u8;
+                            over(&mut cv.px[(py * ww + px) as usize], pm(INK, a));
+                        }
+                    }
                 }
             }
-            if let Some((heart, hw, hh)) = &self.frames.heart {
-                for (fx, rise, alpha) in &view.hearts {
-                    let x = (fx * w as f64) as i32;
-                    let y = (0.3 * h as f64) as i32 - (*rise as f64 * self.scale) as i32;
-                    blend(buf, w, h, heart, *hw, *hh, x, y, *alpha, false);
-                }
-            }
+
             unsafe {
+                let s = self.surface.as_ref().unwrap();
                 let screen = GetDC(std::ptr::null_mut());
-                let dst = POINT { x: pos.0, y: pos.1 };
-                let size = SIZE { cx: w as i32, cy: h as i32 };
+                let dst = POINT { x: left, y: top };
+                let size = SIZE { cx: ww, cy: wh };
                 let src = POINT { x: 0, y: 0 };
-                let blendf = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-                UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blendf, ULW_ALPHA);
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA);
                 ReleaseDC(std::ptr::null_mut(), screen);
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
-                *r = CatRect {
-                    x: pos.0,
-                    y: pos.1,
-                    w: w as i32,
-                    h: h as i32,
-                    work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32),
-                    scale: self.dpi,
-                };
+                *r = CatRect { x: cx, y: cy, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
             }
-            self.last_view = Some(key);
+            self.last_key = Some(key);
         }
+    }
 
-        fn schedule(&self, now: Instant) {
-            let wait = self.brain.next_wake(now, &self.inputs);
-            unsafe { SetTimer(self.hwnd, TIMER_ID, wait.as_millis().clamp(10, 60_000) as u32, None) };
+    fn fire(moments: Vec<Moment>) {
+        if moments.is_empty() {
+            return;
         }
-
-        fn step(&mut self, now: Instant) {
-            let size = (self.size.0 as f64, self.size.1 as f64);
-            let was_walking = self.brain.target.is_some();
-            self.brain.tick(now, &self.inputs, &self.area, size, self.dpi);
-            if !was_walking && self.brain.target.is_some() {
-                self.area = work_area_of(self.hwnd);
-            }
-            self.draw(now);
-            self.schedule(now);
-        }
-
-        fn take_inputs(&mut self, now: Instant) {
-            let fresh = self.shared.inputs.lock().map(|i| *i).unwrap_or(self.inputs);
-            let stays_before = Brain::stays(&self.inputs);
-            let scale_changed = fresh.cat_scale != self.inputs.cat_scale;
-            let wander_changed = fresh.wander != self.inputs.wander || fresh.floor != self.inputs.floor;
-            self.inputs = fresh;
-            if scale_changed {
-                self.refresh_metrics();
-            }
-            if Brain::stays(&self.inputs) != stays_before || wander_changed {
-                self.brain.decide_now(now);
-            }
-            let cmds: Vec<Cmd> = self.shared.cmds.lock().map(|mut c| c.drain(..).collect()).unwrap_or_default();
-            for c in cmds {
-                match c {
-                    Cmd::Home => {
-                        let p = home_pos(self.size, self.dpi);
-                        self.brain.go_home(p, now);
-                        let cb = self.cb.clone();
-                        std::thread::spawn(move || (cb.on_dropped)(p.0 as i32, p.1 as i32));
-                    }
-                }
+        if let Some(cb) = with_state(|s| s.cb.clone()) {
+            for m in moments {
+                (cb.on_moment)(m);
             }
         }
     }
@@ -901,15 +1358,8 @@ mod win {
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let now = Instant::now();
         match msg {
-            WM_TIMER if wparam == TIMER_ID => {
-                with_state(|s| s.step(now));
-                0
-            }
             WM_APP => {
-                with_state(|s| {
-                    s.take_inputs(now);
-                    s.step(now);
-                });
+                with_state(|s| s.take_inputs(now));
                 0
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
@@ -930,52 +1380,46 @@ mod win {
             WM_MOUSEMOVE => {
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
+                let mut said = vec![];
                 let track = with_state(|s| {
                     if let Some((p0, w0)) = s.pressed {
                         let (dx, dy) = ((pt.x - p0.x) as f64, (pt.y - p0.y) as f64);
                         if !s.dragging && dx.abs() + dy.abs() >= 5.0 {
                             s.dragging = true;
-                            s.brain.start_drag(now);
+                            if let Some(m) = s.brain.start_drag(now) {
+                                said.push(m);
+                            }
                         }
                         if s.dragging {
                             s.brain.pos = (w0.0 + dx, w0.1 + dy);
-                            s.draw(now);
-                            s.schedule(now);
                         }
                         false
                     } else if !s.brain.hovering {
-                        s.brain.hovering = true;
-                        s.schedule(now);
+                        s.brain.set_hover(true, now);
                         true
                     } else {
                         false
                     }
                 });
+                fire(said);
                 if track == Some(true) {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
+                    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     TrackMouseEvent(&mut tme);
                 }
                 0
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 let action = with_state(|s| {
-                    let Some(_) = s.pressed.take() else { return None };
+                    s.pressed.take()?;
                     if s.dragging {
                         s.dragging = false;
-                        s.brain.end_drag(now);
-                        s.area = work_area_of(s.hwnd);
-                        s.draw(now);
-                        s.schedule(now);
+                        s.poll_environment(now, true);
+                        let w = s.world();
+                        s.brain.drop_at(now, &w);
                         let p = (s.brain.pos.0 as i32, s.brain.pos.1 as i32);
                         Some((false, p, s.cb.clone()))
                     } else if msg == WM_LBUTTONUP {
                         s.brain.hop(now);
-                        s.schedule(now);
                         Some((true, (0, 0), s.cb.clone()))
                     } else {
                         None
@@ -986,31 +1430,19 @@ mod win {
                     ReleaseCapture(); // may send WM_CAPTURECHANGED; state is no longer borrowed
                 }
                 if let Some((clicked, p, cb)) = action {
-                    // Never block the cat's message loop on the rest of the app.
-                    std::thread::spawn(move || {
-                        if clicked {
-                            (cb.on_click)();
-                        } else {
-                            (cb.on_dropped)(p.0, p.1);
-                        }
-                    });
+                    std::thread::spawn(move || if clicked { (cb.on_click)() } else { (cb.on_dropped)(p.0, p.1) });
                 }
                 0
             }
             WM_MOUSELEAVE => {
-                with_state(|s| s.brain.hovering = false);
+                with_state(|s| s.brain.set_hover(false, now));
                 0
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
-                with_state(|s| {
-                    s.refresh_metrics();
-                    s.last_view = None;
-                    s.step(now);
-                });
+                with_state(|s| s.refresh_metrics());
                 0
             }
             WM_DESTROY => {
-                KillTimer(hwnd, TIMER_ID);
                 with_state(|s| s.free_surface());
                 PostQuitMessage(0);
                 0
@@ -1019,28 +1451,30 @@ mod win {
         }
     }
 
-    /// Create the cat window on its own thread. Returns an error if Windows refuses,
+    /// Create Luna's window on its own thread. Returns an error if Windows refuses,
     /// in which case the caller falls back to the webview cat.
     pub fn start(
         start_pos: Option<(i32, i32)>,
         inputs: Inputs,
         on_click: impl Fn() + Send + Sync + 'static,
         on_dropped: impl Fn(i32, i32) + Send + Sync + 'static,
+        on_moment: impl Fn(Moment) + Send + Sync + 'static,
     ) -> Result<Arc<Shared>, String> {
         let shared = Arc::new(Shared {
             inputs: Mutex::new(inputs),
             hwnd: AtomicIsize::new(0),
             rect: Mutex::new(CatRect::default()),
-            cmds: Mutex::new(vec![]),
+            home: Mutex::new(false),
+            speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
         });
-        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped) });
+        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment) });
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let sh = shared.clone();
         std::thread::Builder::new()
-            .name("purrca-cat".into())
+            .name("luna-cat".into())
             .spawn(move || unsafe {
                 let hinst = GetModuleHandleW(std::ptr::null());
-                let class = wide("PurrcaCat");
+                let class = wide("LunaCat");
                 let wc = WNDCLASSW {
                     lpfnWndProc: Some(wndproc),
                     hInstance: hinst,
@@ -1049,7 +1483,7 @@ mod win {
                     ..std::mem::zeroed()
                 };
                 RegisterClassW(&wc);
-                let title = wide("Purrca");
+                let title = wide("Luna");
                 let hwnd = CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                     class.as_ptr(),
@@ -1057,20 +1491,24 @@ mod win {
                     WS_POPUP,
                     start_pos.map(|p| p.0).unwrap_or(0),
                     start_pos.map(|p| p.1).unwrap_or(0),
-                    BASE_W as i32,
-                    BASE_H as i32,
+                    76,
+                    60,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     hinst,
                     std::ptr::null(),
                 );
                 if hwnd.is_null() {
-                    let _ = tx.send(Err("Couldn't create the cat window".into()));
+                    let _ = tx.send(Err("Couldn't create Luna's window".into()));
                     return;
                 }
                 sh.hwnd.store(hwnd as isize, Ordering::SeqCst);
                 let now = Instant::now();
-                let seed = now.elapsed().as_nanos() as u64 ^ (hwnd as u64) ^ std::process::id() as u64 ^ 0x9E37_79B9_7F4A_7C15;
+                let frames: Frames = [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held]
+                    .iter()
+                    .map(|id| (*id, anim(*id).frames.iter().filter_map(|f| decode_rgba(f)).collect()))
+                    .collect();
+                let seed = (hwnd as u64) ^ (std::process::id() as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15 ^ (GetTickCount() as u64);
                 let mut state = State {
                     shared: sh.clone(),
                     cb,
@@ -1078,50 +1516,76 @@ mod win {
                     brain: Brain::new((0.0, 0.0), now, seed),
                     inputs,
                     dpi: 1.0,
-                    scale: 1.0,
-                    size: (0, 0),
-                    area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 },
-                    frames: Frames {
-                        size: (0, 0),
-                        cat_id: None,
-                        cat: vec![],
-                        bubbles: HashMap::new(),
-                        bubble_size: (0, 0),
-                        heart: None,
-                    },
+                    k: 4,
+                    area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 },
+                    frames,
                     surface: None,
-                    last_view: None,
+                    bubble: None,
+                    glyph_cache: None,
+                    speech_seq: 0,
+                    last_key: None,
                     pressed: None,
                     dragging: false,
+                    fg: None,
+                    perch_now: None,
+                    user_idle: 0.0,
+                    last_env: now - Duration::from_secs(1),
+                    last_quiet: now - Duration::from_secs(3),
+                    hidden: false,
                 };
                 state.refresh_metrics();
-                // Use the saved spot only if it's still on a connected screen.
                 let on_screen = start_pos
                     .map(|(x, y)| !MonitorFromPoint(POINT { x: x + 20, y: y + 20 }, MONITOR_DEFAULTTONULL).is_null())
                     .unwrap_or(false);
+                let (cw, ch) = state.cat_size();
                 state.brain.pos = match (on_screen, start_pos) {
                     (true, Some((x, y))) => (x as f64, y as f64),
-                    _ => home_pos(state.size, state.dpi),
+                    _ => {
+                        let a = monitor_area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY));
+                        (a.x + a.w - cw - 40.0 * state.dpi, a.y + a.h - ch)
+                    }
                 };
+                state.refresh_metrics();
+                // a saved spot in mid-air (e.g. on a window that's gone): drop down gently
+                state.poll_environment(now, true);
+                let w = state.world();
+                state.brain.drop_at(now, &w);
                 state.draw(now);
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                state.schedule(now);
                 STATE.with(|s| *s.borrow_mut() = Some(state));
                 let _ = tx.send(Ok(()));
 
+                // The loop: vsync-paced while something moves, fully asleep otherwise.
                 let mut msg: MSG = std::mem::zeroed();
-                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                loop {
+                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.message == WM_QUIT {
+                            STATE.with(|s| *s.borrow_mut() = None);
+                            sh.hwnd.store(0, Ordering::SeqCst);
+                            return;
+                        }
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    let now = Instant::now();
+                    let said = with_state(|s| s.step(now)).unwrap_or_default();
+                    fire(said);
+                    let (animating, wait) = with_state(|s| (s.animating(now), s.next_wait(now))).unwrap_or((false, Duration::from_millis(500)));
+                    if animating {
+                        // Wait for the next screen refresh so motion lines up with vsync.
+                        if DwmFlush() != 0 {
+                            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 16, QS_ALLINPUT);
+                        }
+                    } else {
+                        MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis().clamp(1, 1000) as u32, QS_ALLINPUT);
+                    }
                 }
-                STATE.with(|s| *s.borrow_mut() = None);
-                sh.hwnd.store(0, Ordering::SeqCst);
             })
             .map_err(|e| e.to_string())?;
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(shared),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err("The cat window didn't start in time".into()),
+            Err(_) => Err("Luna's window didn't start in time".into()),
         }
     }
 }
@@ -1131,82 +1595,173 @@ mod tests {
     use super::*;
 
     fn inputs() -> Inputs {
-        Inputs { busy: false, unread: false, waiting: false, chat_open: false, wander: true, floor: true, speed: 1.0, cat_scale: 1.0 }
+        Inputs { busy: false, unread: false, waiting: false, chat_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
+    }
+
+    fn world(fg: Option<Surface>, perch_now: Option<Surface>) -> World {
+        World { area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 }, size: (76.0, 60.0), px: 4.0, dpi: 1.0, fg, perch_now, user_idle: 0.0 }
     }
 
     #[test]
-    fn frames_decode_and_scale() {
-        for a in [&sprites::WALK, &sprites::SIT, &sprites::SLEEP, &sprites::HELD, &sprites::FLICK, &sprites::BLINK] {
-            for f in a.frames {
-                let px = decode_scaled(f, 150, 130).expect("decodes");
-                assert_eq!(px.len(), 150 * 130);
+    fn sprites_decode() {
+        for id in [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held] {
+            for f in anim(id).frames {
+                let (px, w, h) = decode_rgba(f).expect("decodes");
+                assert_eq!((w, h), (SPRITE_W, SPRITE_H));
+                assert_eq!(px.len(), w * h);
+                assert!(px.iter().any(|p| p[3] == 255));
             }
         }
-        let sit = decode_scaled(sprites::SIT.frames[0], 150, 130).unwrap();
-        // corners are transparent, the middle of the body is opaque fur
-        assert_eq!(sit[0] >> 24, 0);
-        assert_eq!(sit[100 * 150 + 75] >> 24, 255);
-        // premultiplied: no channel brighter than alpha
-        assert!(sit.iter().all(|p| {
-            let a = p >> 24;
-            (p >> 16 & 0xff) <= a && (p >> 8 & 0xff) <= a && (p & 0xff) <= a
-        }));
+        // the blue eyes are in the sitting frame
+        let (px, w, _) = decode_rgba(sprites::SIT.frames[0]).unwrap();
+        assert_eq!(px[6 * w + 12], [96, 176, 246, 255]);
+        assert_eq!(px[6 * w + 16], [96, 176, 246, 255]);
     }
 
     #[test]
-    fn wanders_along_the_floor_and_stays_on_screen() {
-        let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
-        let size = (150.0, 130.0);
+    fn walks_on_the_floor_smoothly_and_stays_on_screen() {
         let t0 = Instant::now();
-        let mut b = Brain::new((1700.0, 910.0), t0, 42);
-        let i = inputs();
+        let mut b = Brain::new((1700.0, 980.0), t0, 42);
+        let i = Inputs { perch: false, ..inputs() };
+        let w = world(None, None);
         let mut walked = false;
-        for k in 0..20_000 {
-            let now = t0 + Duration::from_millis(k * 33);
-            b.tick(now, &i, &area, size, 1.0);
-            if b.pose == Pose::Walk {
+        let mut last_x = b.pos.0;
+        for k in 0..30_000u64 {
+            let now = t0 + Duration::from_millis(k * 16);
+            b.tick(now, &i, &w);
+            if matches!(b.motion, Motion::Walk { .. }) {
                 walked = true;
+                // never teleports: at most a few pixels per frame
+                assert!((b.pos.0 - last_x).abs() < 3.0, "jumped {} px", (b.pos.0 - last_x).abs());
             }
-            assert!(b.pos.0 >= 0.0 && b.pos.0 <= 1920.0 - 150.0, "{:?}", b.pos);
-            assert!((b.pos.1 - 910.0).abs() < 0.5, "should stay on the floor: {:?}", b.pos);
+            last_x = b.pos.0;
+            assert!(b.pos.0 >= 0.0 && b.pos.0 <= 1920.0 - 76.0);
+            if matches!(b.motion, Motion::Walk { .. } | Motion::Still) {
+                assert!((b.pos.1 - 980.0).abs() < 0.5, "should stay on the floor: {:?}", b.pos);
+            }
         }
         assert!(walked);
     }
 
     #[test]
-    fn sits_with_a_bubble_while_the_agent_works() {
-        let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+    fn jumps_onto_a_window_rides_it_and_falls_when_it_closes() {
         let t0 = Instant::now();
-        let mut b = Brain::new((1700.0, 910.0), t0, 7);
-        let mut i = inputs();
-        // get it walking
+        let mut b = Brain::new((800.0, 980.0), t0, 1);
+        let i = inputs();
+        let fg = Surface { id: 7, left: 500.0, top: 400.0, right: 1300.0 };
         let mut now = t0;
-        while b.pose != Pose::Walk {
-            now += Duration::from_millis(500);
-            b.tick(now, &i, &area, (150.0, 130.0), 1.0);
+        let mut landed = false;
+        for _ in 0..100_000 {
+            now += Duration::from_millis(16);
+            let perch = b.perched().map(|_| fg);
+            b.tick(now, &i, &world(Some(fg), perch));
+            if b.perched().is_some() && matches!(b.motion, Motion::Still) {
+                landed = true;
+                break;
+            }
         }
-        i.busy = true;
-        now += Duration::from_millis(33);
-        b.tick(now, &i, &area, (150.0, 130.0), 1.0);
-        assert_eq!(b.pose, Pose::Sit);
-        assert!(b.target.is_none());
-        assert_eq!(b.view(now, &i).bubble.map(|x| x.0), Some(Bubble::Dots));
-        i.waiting = true;
-        assert_eq!(b.view(now, &i).bubble.map(|x| x.0), Some(Bubble::Ask));
-        // while sitting with nothing animating, it sleeps between frames
-        i = inputs();
-        i.chat_open = true;
-        let wake = b.next_wake(now, &i);
-        assert!(wake >= Duration::from_millis(30));
+        assert!(landed, "never hopped onto the window");
+        assert!((b.pos.1 - (400.0 - 60.0 + 4.0)).abs() < 0.5, "sits on the top edge: {:?}", b.pos);
+
+        // dragging the window carries her along
+        let moved = Surface { left: 600.0, top: 450.0, right: 1400.0, ..fg };
+        let x_before = b.pos.0;
+        now += Duration::from_millis(16);
+        b.tick(now, &i, &world(Some(moved), Some(moved)));
+        assert!((b.pos.0 - (x_before + 100.0)).abs() < 0.5);
+        assert!((b.pos.1 - (450.0 - 60.0 + 4.0)).abs() < 0.5);
+
+        // window closes → she falls to the floor
+        let mut said = vec![];
+        for _ in 0..200 {
+            now += Duration::from_millis(16);
+            said.extend(b.tick(now, &i, &world(None, None)));
+        }
+        assert!(said.contains(&Moment::Startled));
+        assert!((b.pos.1 - 980.0).abs() < 0.5, "landed on the floor: {:?}", b.pos);
     }
 
     #[test]
-    fn idle_cat_wakes_rarely() {
+    fn sits_still_with_a_status_while_the_agent_works() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((1000.0, 980.0), t0, 7);
+        let mut i = inputs();
+        i.perch = false;
+        let w = world(None, None);
+        let mut now = t0;
+        while !matches!(b.motion, Motion::Walk { .. }) {
+            now += Duration::from_millis(100);
+            b.tick(now, &i, &w);
+        }
+        i.busy = true;
+        now += Duration::from_millis(16);
+        b.tick(now, &i, &w);
+        assert!(matches!(b.motion, Motion::Still));
+        assert_eq!(b.status(&i), Some(Status::Dots));
+        i.waiting = true;
+        assert_eq!(b.status(&i), Some(Status::Ask));
+    }
+
+    #[test]
+    fn naps_while_you_are_away_and_wakes_when_you_return() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((1000.0, 980.0), t0, 9);
+        let i = inputs();
+        let mut w = world(None, None);
+        w.user_idle = 900.0;
+        let mut now = t0;
+        for _ in 0..400 {
+            now += Duration::from_millis(50);
+            b.tick(now, &i, &w);
+        }
+        assert_eq!(b.rest, Rest::Sleep);
+        w.user_idle = 0.5;
+        now += Duration::from_millis(50);
+        b.tick(now, &i, &w);
+        assert_eq!(b.rest, Rest::Sit);
+    }
+
+    #[test]
+    fn dropped_in_mid_air_she_falls_and_lands() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((500.0, 300.0), t0, 5);
+        let i = inputs();
+        let w = world(None, None);
+        b.start_drag(t0);
+        b.drop_at(t0, &w);
+        let mut now = t0;
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &w);
+        }
+        assert!((b.pos.1 - 980.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn idle_luna_lets_the_cpu_sleep() {
         let t0 = Instant::now();
         let b = Brain::new((0.0, 0.0), t0, 3);
-        let mut i = inputs();
-        i.wander = false;
-        let wake = b.next_wake(t0, &i);
-        assert!(wake >= Duration::from_millis(1000), "{wake:?}");
+        let i = Inputs { wander: false, ..inputs() };
+        assert!(!b.animating(t0));
+        assert!(b.next_event(t0, &i) >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn crisp_sprite_scaling() {
+        let (sp, sw, sh) = decode_rgba(sprites::SIT.frames[0]).unwrap();
+        let mut buf = vec![0u32; sw * 4 * sh * 4];
+        let mut cv = Canvas { px: &mut buf, w: (sw * 4) as i32, h: (sh * 4) as i32 };
+        cv.sprite(&sp, sw, sh, 0, 0, 4, false, 255);
+        // every 4x4 block is a single colour
+        for by in 0..sh {
+            for bx in 0..sw {
+                let c = buf[(by * 4) * sw * 4 + bx * 4];
+                for y in 0..4 {
+                    for x in 0..4 {
+                        assert_eq!(buf[(by * 4 + y) * sw * 4 + bx * 4 + x], c);
+                    }
+                }
+            }
+        }
     }
 }

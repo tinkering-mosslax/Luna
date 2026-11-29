@@ -10,13 +10,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("purrca-test-{}-{}", name, std::process::id()));
+    let d = std::env::temp_dir().join(format!("luna-test-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-/// Keep Purrca's own config out of the real user folder.
+/// Keep Luna's own config out of the real user folder.
 fn isolate_config() {
     let d = temp_dir("config");
     std::env::set_var("XDG_CONFIG_HOME", &d);
@@ -81,7 +81,7 @@ fn lists_git_worktrees() {
     };
     run(&["init", "-q", "-b", "main"]);
     run(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"]);
-    let wt = repo.parent().unwrap().join(format!("purrca-wt-{}", std::process::id()));
+    let wt = repo.parent().unwrap().join(format!("luna-wt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&wt);
     run(&["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
     let list = projects::list_worktrees(repo.to_str().unwrap());
@@ -110,12 +110,12 @@ fn claude_code_end_to_end() {
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "claude".into(), ..Default::default() });
 
     // 1. A command needs approval; approve it from "the UI".
-    a.send("Use the Bash tool to run exactly this command: echo purrca-ok > out.txt   Then reply with only the word DONE.".into())
+    a.send("Use the Bash tool to run exactly this command: echo luna-ok > out.txt   Then reply with only the word DONE.".into())
         .unwrap();
     let s = wait_until(&a, 120, |s| s.items.iter().any(|i| i.role == "permission") || !s.busy);
     let perm = s.items.iter().find(|i| i.role == "permission").expect("expected an approval request");
     let rid = perm.meta["requestId"].as_str().unwrap().to_string();
-    assert!(perm.text.contains("echo purrca-ok"), "{}", perm.text);
+    assert!(perm.text.contains("echo luna-ok"), "{}", perm.text);
     a.answer_permission(&rid, "allow").unwrap();
     let s = wait_until(&a, 120, |s| !s.busy);
     assert!(work.join("out.txt").exists(), "command didn't run: {:#?}", s.items);
@@ -131,7 +131,7 @@ fn claude_code_end_to_end() {
     // 3. Re-selecting it (what happens after an idle shutdown or app restart) shows history and resumes.
     let snap = a.select(s.selection.clone());
     assert!(!snap.running);
-    assert!(snap.items.iter().any(|i| i.role == "user" && i.text.contains("purrca-ok")), "{:#?}", snap.items);
+    assert!(snap.items.iter().any(|i| i.role == "user" && i.text.contains("luna-ok")), "{:#?}", snap.items);
     a.send("What single word did you reply with in your previous message? Answer with just that word.".into()).unwrap();
     let s = wait_until(&a, 120, |s| !s.busy);
     let last = s.items.iter().rev().find(|i| i.role == "assistant").unwrap();
@@ -264,7 +264,7 @@ fn pi_session_files_are_listed_and_read() {
     std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
 }
 
-/// Even if Purrca itself was started from an Orca terminal, the agents it starts must
+/// Even if Luna itself was started from an Orca terminal, the agents it starts must
 /// not carry that terminal's ORCA_* identity (Orca's hooks would report them as that tab).
 #[cfg(unix)]
 #[test]

@@ -335,7 +335,7 @@ impl Agent {
         }
 
         let mut cmd = Command::new(&exe);
-        // If Purrca was started from an Orca terminal it inherited that pane's ORCA_* identity.
+        // If Luna was started from an Orca terminal it inherited that pane's ORCA_* identity.
         // Orca's Claude hooks and Pi extension would then report our agent as that Orca tab
         // (and Claude's hook could even weigh in on approvals). Start agents as plain processes.
         for (key, _) in std::env::vars_os() {
@@ -410,7 +410,7 @@ impl Agent {
         g.proc = Some(Proc { kind: sel.agent.clone(), child, stdin, stderr_tail });
         if sel.agent == "pi" {
             // Ask Pi which session file it is using, so we can resume it later.
-            let _ = write_line(g, &json!({ "id": "purrca-state", "type": "get_state" }));
+            let _ = write_line(g, &json!({ "id": "luna-state", "type": "get_state" }));
         }
         Ok(())
     }
@@ -433,7 +433,7 @@ impl Agent {
         self.push(&mut g, "user", text.clone(), Value::Null);
         g.req_counter += 1;
         let record = if g.proc.as_ref().map(|p| p.kind.as_str()) == Some("pi") {
-            json!({ "id": format!("purrca-{}", g.req_counter), "type": "prompt", "message": text })
+            json!({ "id": format!("luna-{}", g.req_counter), "type": "prompt", "message": text })
         } else {
             json!({ "type": "user", "message": { "role": "user", "content": text } })
         };
@@ -460,7 +460,7 @@ impl Agent {
         let rec = if is_pi {
             json!({ "type": "abort" })
         } else {
-            json!({ "type": "control_request", "request_id": format!("purrca-int-{}", now_ms()), "request": { "subtype": "interrupt" } })
+            json!({ "type": "control_request", "request_id": format!("luna-int-{}", now_ms()), "request": { "subtype": "interrupt" } })
         };
         if write_line(&mut g, &rec).is_err() {
             self.stop_proc(&mut g);
@@ -474,7 +474,7 @@ impl Agent {
             return Err("That request has already been answered or expired.".into());
         };
         let response = if decision == "deny" {
-            json!({ "behavior": "deny", "message": "The user said no to this action from Purrca." })
+            json!({ "behavior": "deny", "message": "The user said no to this action from Luna." })
         } else if decision == "always" && suggestions.is_array() {
             json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions })
         } else {
@@ -636,7 +636,7 @@ impl Agent {
                 } else {
                     let rec = json!({
                         "type": "control_response",
-                        "response": { "subtype": "error", "request_id": request_id, "error": "Not supported by Purrca" }
+                        "response": { "subtype": "error", "request_id": request_id, "error": "Not supported by Luna" }
                     });
                     let _ = write_line(g, &rec);
                 }
@@ -700,7 +700,7 @@ impl Agent {
                         self.finish_turn(g);
                     }
                     // A new session's file appears after the first prompt; ask again.
-                    let _ = write_line(g, &json!({ "id": "purrca-state", "type": "get_state" }));
+                    let _ = write_line(g, &json!({ "id": "luna-state", "type": "get_state" }));
                 }
             }
             "message_update" => {
@@ -765,10 +765,10 @@ impl Agent {
                 let id = v["id"].as_str().unwrap_or("").to_string();
                 match v["method"].as_str().unwrap_or("") {
                     "select" | "confirm" | "input" | "editor" => {
-                        // Purrca has no UI for extension dialogs yet: decline so Pi doesn't wait forever.
+                        // Luna has no UI for extension dialogs yet: decline so Pi doesn't wait forever.
                         let _ = write_line(g, &json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
                         let title = v["title"].as_str().unwrap_or("a question");
-                        self.push(g, "info", format!("A Pi extension asked \"{}\" — answer it in Orca; Purrca skipped it.", one_line(title, 80)), Value::Null);
+                        self.push(g, "info", format!("A Pi extension asked \"{}\" — answer it in Orca; Luna skipped it.", one_line(title, 80)), Value::Null);
                     }
                     "notify" => {
                         if let Some(m) = v["message"].as_str() {

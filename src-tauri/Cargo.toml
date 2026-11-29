@@ -1,11 +1,11 @@
 [package]
-name = "purrca"
+name = "luna"
 version = "0.1.0"
 description = "A fluffy desktop cat that lets you chat with Claude Code or Pi in your Orca projects"
 edition = "2021"
 
 [lib]
-name = "purrca_lib"
+name = "luna_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -19,12 +19,16 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 dirs = "5"
 png = "0.18"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_System_SystemInformation",
+  "Win32_UI_Shell",
   "Win32_System_LibraryLoader",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
