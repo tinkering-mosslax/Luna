@@ -207,6 +207,8 @@ pub struct Brain {
     pub pressed: bool,
     /// She only sometimes follows the cursor with her gaze.
     gaze: bool,
+    /// She's saying goodbye (Luna is quitting): no more plans of her own.
+    pub leaving: bool,
     /// The pointer was near her at the last tick (so it's worth glancing more often).
     pointer_near: bool,
     last_turn: Instant,
@@ -251,6 +253,7 @@ impl Brain {
             last_ride: None,
             pressed: false,
             gaze: true,
+            leaving: false,
             pointer_near: false,
             last_turn: now,
         }
@@ -454,7 +457,38 @@ impl Brain {
 
     // ---------- thinking ----------
 
+    /// Saying goodbye: walk off the nearest edge of her screen that doesn't lead onto
+    /// another screen (so she really leaves), at an unhurried pace.
+    pub fn leave(&mut self, now: Instant, w: &World) {
+        self.leaving = true;
+        self.on = None;
+        self.rest = Rest::Sit;
+        let a = Self::screen_of(self.pos, w);
+        let (x, y) = self.pos;
+        let off_left = a.x - w.size.0 - 6.0 * w.dpi;
+        let off_right = a.x + a.w + 6.0 * w.dpi;
+        let leads_on = |px: f64| w.screens().iter().any(|s| *s != a && s.contains(px + w.size.0 / 2.0, y + w.size.1 / 2.0));
+        let left_first = x + w.size.0 / 2.0 < a.x + a.w / 2.0;
+        let mut options = if left_first { vec![off_left, off_right] } else { vec![off_right, off_left] };
+        options.retain(|px| !leads_on(*px));
+        let (tx, ty) = match options.first() {
+            Some(px) => (*px, y),
+            None => (x, a.y + a.h + 6.0 * w.dpi), // screens on both sides: down and away
+        };
+        if (tx - x).abs() > 2.0 {
+            self.left = tx < x;
+        }
+        self.vmax = 85.0 * w.dpi;
+        self.v = 0.0;
+        self.motion = Motion::Walk { tx, ty };
+        self.next_decision = now + Duration::from_secs(60);
+    }
+
     fn decide(&mut self, now: Instant, i: &Inputs, w: &World) {
+        if self.leaving {
+            self.next_decision = now + Duration::from_secs(60);
+            return;
+        }
         if w.user_idle > AWAY_SECS {
             self.rest = Rest::Sleep;
             self.asleep_for_away = true;
@@ -1414,6 +1448,9 @@ mod win {
         /// Things she might say when you rest the pointer on her (from the companion).
         hover_lines: Mutex<Vec<String>>,
         hop_req: Mutex<bool>,
+        farewell_req: Mutex<bool>,
+        /// Her goodbye has finished (she's walked off and faded out).
+        gone: std::sync::atomic::AtomicBool,
         /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
         menu_req: Mutex<bool>,
         /// The chat bubble's window and size (physical px): Luna moves it with her, in the
@@ -1470,6 +1507,16 @@ mod win {
             if let Ok(mut l) = self.hover_lines.lock() {
                 *l = lines;
             }
+        }
+        /// Luna is quitting: she waves goodbye and walks off. `gone()` turns true when done.
+        pub fn farewell(&self) {
+            if let Ok(mut f) = self.farewell_req.lock() {
+                *f = true;
+            }
+            self.wake();
+        }
+        pub fn gone(&self) -> bool {
+            self.gone.load(Ordering::SeqCst)
         }
         /// A happy little hop (e.g. when a long task is done).
         pub fn hop(&self) {
@@ -1601,6 +1648,8 @@ mod win {
         /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
         orca_icon: Option<Option<(Vec<[u8; 4]>, usize, usize)>>,
         was_chat_open: bool,
+        /// Saying goodbye since (and whether she has set off walking yet).
+        leaving: Option<(Instant, bool)>,
         /// What she says when you rest the pointer on her (kept for the whole hover).
         hover_line: Option<String>,
     }
@@ -1893,12 +1942,13 @@ mod win {
         fn fade_value(&self, now: Instant) -> f64 {
             let (from, t0) = self.fade_from;
             let to = if self.hidden { 0.0 } else { 1.0 };
-            let t = ((now - t0).as_secs_f64() / 0.3).min(1.0);
+            let len = if self.leaving.is_some() { 0.7 } else { 0.3 };
+            let t = ((now - t0).as_secs_f64() / len).min(1.0);
             from + (to - from) * smoothstep(t)
         }
 
         fn fading(&self, now: Instant) -> bool {
-            now - self.fade_from.1 < Duration::from_millis(320)
+            now - self.fade_from.1 < Duration::from_millis(if self.leaving.is_some() { 720 } else { 320 })
         }
 
         fn open_menu(&mut self, now: Instant) {
@@ -1962,6 +2012,14 @@ mod win {
                 self.brain.go_home(p, now);
                 let cb = self.cb.clone();
                 std::thread::spawn(move || (cb.on_dropped)(p.0 as i32, p.1 as i32));
+            }
+            if self.leaving.is_none() && self.shared.farewell_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
+                // goodbye: a little hop as she says it, then she sets off
+                self.leaving = Some((now, false));
+                self.close_menu(now);
+                self.brain.leaving = true;
+                self.brain.hop(now);
+                self.last_key = None;
             }
             if self.shared.hop_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
                 self.brain.hop(now);
@@ -2028,6 +2086,22 @@ mod win {
                     self.last_key = None;
                 }
             }
+            if let Some((since, walking)) = self.leaving {
+                let t = (now - since).as_secs_f64();
+                let (walk_at, fade_at, done_at) = if self.reduced_motion { (f64::MAX, 1.4, 2.0) } else { (0.9, 2.4, 3.1) };
+                if t >= walk_at && !walking {
+                    self.brain.leave(now, &w);
+                    self.leaving = Some((since, true));
+                }
+                if t >= fade_at && !self.hidden {
+                    self.hidden = true;
+                    self.fade_from = (self.fade_value(now), now);
+                }
+                if t >= done_at {
+                    self.shared.gone.store(true, Ordering::SeqCst);
+                }
+                inputs.wander = false;
+            }
             let said = self.brain.tick(now, &inputs, &w);
             if self.bubble.as_ref().map(|b| now > b.until + Duration::from_millis(250)).unwrap_or(false) {
                 self.bubble = None;
@@ -2037,7 +2111,8 @@ mod win {
         }
 
         fn animating(&self, now: Instant) -> bool {
-            self.fading(now)
+            self.leaving.is_some()
+                || self.fading(now)
                 || !self.hidden
                 && (self.dragging
                     || self.brain.animating(now)
@@ -2859,6 +2934,8 @@ mod win {
             agent: Mutex::new(String::new()),
             hover_lines: Mutex::new(Vec::new()),
             hop_req: Mutex::new(false),
+            farewell_req: Mutex::new(false),
+            gone: std::sync::atomic::AtomicBool::new(false),
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
             bubble_size: Mutex::new((0, 0)),
@@ -2953,6 +3030,7 @@ mod win {
                     bubble_last: (0, 0, 0),
                     orca_icon: None,
                     was_chat_open: false,
+                    leaving: None,
                     hover_line: None,
                 };
                 state.refresh_metrics();
@@ -3309,6 +3387,31 @@ mod tests {
         w.cursor = Some((if f2 { 1800.0 } else { 10.0 }, 530.0));
         b2.tick(now, &i, &w);
         assert_eq!(b2.left, f2);
+    }
+
+    #[test]
+    fn saying_goodbye_she_walks_off_the_screen_not_onto_the_next_one() {
+        let t0 = Instant::now();
+        // a second screen to the left: she's on the left half of the main one, but leaves right
+        let mut w = world(None, None);
+        w.screens[1] = Area { x: -1280.0, y: 0.0, w: 1280.0, h: 1040.0 };
+        w.n_screens = 2;
+        let mut b = Brain::new((300.0, 600.0), t0, 3);
+        let i = inputs();
+        b.leave(t0, &w);
+        let mut now = t0;
+        // an unhurried stroll (in the app she fades out along the way)
+        for _ in 0..1800 {
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &w);
+        }
+        assert!(b.pos.0 >= 1920.0, "she walked off the right edge: {:?}", b.pos);
+        assert!(b.leaving);
+        // and with no screen beside her, she takes the nearest edge
+        let w1 = world(None, None);
+        let mut b = Brain::new((300.0, 600.0), t0, 3);
+        b.leave(t0, &w1);
+        assert!(matches!(b.motion, Motion::Walk { tx, .. } if tx < 0.0));
     }
 
     #[test]

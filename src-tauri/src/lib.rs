@@ -939,16 +939,57 @@ fn bring_cat_back(app: AppHandle) {
     }
 }
 
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Quit Luna: she says goodbye and walks off first (about three seconds), then the app closes.
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     save_cat_position(&app);
-    app.state::<SharedAgent>().shutdown();
+    close_chat_window(&app);
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
+        n.say(farewell_line(), Duration::from_millis(2600));
+        n.farewell();
+        std::thread::spawn(move || {
+            // wait for her to finish leaving (never longer than a few seconds)
+            for _ in 0..90 {
+                if n.gone() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            finish_quit(&app);
+        });
+        return;
+    }
+    finish_quit(&app);
+}
+
+fn finish_quit(app: &AppHandle) {
+    app.state::<SharedAgent>().shutdown();
+    #[cfg(windows)]
+    if let Some(n) = native_cat(app) {
         n.close();
     }
     app.exit(0);
 }
+
+/// What she says as she leaves, for the time of day.
+fn farewell_line() -> String {
+    use chrono::Timelike;
+    let h = chrono::Local::now().hour();
+    let n = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) / 1000) as usize;
+    let lines: &[&str] = match h {
+        22..=23 | 0..=4 => &["Good night! 🌙", "Sleep well. Bye!", "Night night! 🐾"],
+        18..=21 => &["Have a lovely evening! 🐾", "Bye! See you tomorrow?", "Off I go. Bye!"],
+        _ => &["Bye! See you soon 🐾", "Off for a nap. Bye!", "See you later! 👋"],
+    };
+    lines[n % lines.len()].to_string()
+}
+
 
 // ---------- tray ----------
 
