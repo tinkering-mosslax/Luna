@@ -423,6 +423,9 @@ fn start_follower(app: &AppHandle) {
         #[allow(unused_mut, unused_variables)]
         let mut ignoring = false;
         while let Some(w) = app.get_webview_window("chat") {
+            if PREWARMED.load(std::sync::atomic::Ordering::SeqCst) {
+                break; // hidden: nothing to follow (it restarts when shown)
+            }
             let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
             let actual = w.outer_position().ok().map(|p| (p.x, p.y));
             if want.is_some() && (want != placed || actual != want) {
@@ -463,8 +466,26 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Open Luna's bubble on the chat, or straight on Settings (from her menu).
+/// The bubble window exists but is hidden, warmed up while Luna's menu is out so that
+/// choosing Chat shows it instantly (a browser view takes a moment to start).
+static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("chat") {
+        if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // the warmed-up bubble: put it on Luna, then let the page pop it in
+            if let Some((x, y, a)) = bubble_placement(app) {
+                let _ = w.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
+                *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some((a.side, (a.tail * 2.0).round() as i64));
+                let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": a, "mode": mode }));
+            } else {
+                let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
+            }
+            let _ = w.show();
+            let _ = w.set_focus();
+            bubble_shown(app, &w);
+            return Ok(());
+        }
         follow_cat(app);
         let _ = w.show();
         let _ = w.set_focus();
@@ -473,13 +494,47 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         }
         return Ok(());
     }
+    let w = build_bubble(app, mode, true)?;
+    bubble_shown(app, &w);
+    Ok(())
+}
+
+/// Warm the bubble up, hidden, so it can appear the moment it's asked for.
+fn prewarm_bubble(app: &AppHandle) {
+    if app.get_webview_window("chat").is_some() {
+        return;
+    }
+    if build_bubble(app, "chat", false).is_ok() {
+        PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        free_unused_bubble_later(app);
+    }
+}
+
+static PREWARM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A hidden bubble that isn't wanted after all is freed after a while (it holds a browser view).
+fn free_unused_bubble_later(app: &AppHandle) {
+    let gen = PREWARM_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        if PREWARM_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen && PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if let Some(w) = app.get_webview_window("chat") {
+                let _ = w.close();
+            }
+        }
+    });
+}
+
+fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWindow, String> {
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| (p.2.side, (p.2.tail * 2.0).round() as i64));
     let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: BUBBLE_W / 2.0 });
     let init = format!(
-        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {};",
+        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_HIDDEN = {};",
         serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
-        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into())
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into()),
+        !visible
     );
     if let Some(walk) = app.try_state::<Walker>() {
         walk.0.set_target(None, None);
@@ -497,8 +552,8 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        .visible(true)
-        .focused(true)
+        .visible(visible)
+        .focused(visible)
         .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y, _)) = place {
         // a first guess in logical pixels; corrected to exact physical pixels right below
@@ -509,10 +564,37 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
     if let Some((x, y, _)) = place {
         let _ = win.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
     }
+    let app2 = app.clone();
+    win.on_window_event(move |e| {
+        if let WindowEvent::Destroyed = e {
+            PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+            let agent = app2.state::<SharedAgent>();
+            let mut g = lock(&agent.inner);
+            let was_open = g.chat_open;
+            g.chat_open = false;
+            agent.emit_status(&g);
+            drop(g);
+            if was_open {
+                sync_cat_chat_open(&app2, false);
+            }
+            #[cfg(windows)]
+            if let Some(n) = native_cat(&app2) {
+                n.attach_bubble(0, (0, 0));
+            }
+            let _ = app2.emit_to("cat", "chat-closed", ());
+        }
+    });
+    Ok(win)
+}
+
+/// The bubble is now on screen: Luna carries it, and she knows the chat is open.
+fn bubble_shown(app: &AppHandle, win: &WebviewWindow) {
     #[cfg(windows)]
     if let (Some(n), Ok(h), Ok(sz)) = (native_cat(app), win.hwnd(), win.outer_size()) {
         n.attach_bubble(h.0 as isize, (sz.width as i32, sz.height as i32));
     }
+    #[cfg(not(windows))]
+    let _ = win;
     start_follower(app);
     {
         let agent = app.state::<SharedAgent>();
@@ -522,29 +604,16 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         agent.emit_status(&g);
     }
     sync_cat_chat_open(app, true);
-    let app2 = app.clone();
-    win.on_window_event(move |e| {
-        if let WindowEvent::Destroyed = e {
-            let agent = app2.state::<SharedAgent>();
-            let mut g = lock(&agent.inner);
-            g.chat_open = false;
-            agent.emit_status(&g);
-            drop(g);
-            sync_cat_chat_open(&app2, false);
-            #[cfg(windows)]
-            if let Some(n) = native_cat(&app2) {
-                n.attach_bubble(0, (0, 0));
-            }
-            let _ = app2.emit_to("cat", "chat-closed", ());
-        }
-    });
     let _ = app.emit_to("cat", "chat-opened", ());
-    Ok(())
 }
 
 /// Close the bubble with its little animation (the page plays it, then closes itself).
 fn close_chat_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("chat") {
+        if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = w.close();
+            return;
+        }
         let _ = app.emit_to("chat", "bubble-close", ());
         // in case the page doesn't answer, close it anyway
         std::thread::spawn(move || {
@@ -557,7 +626,7 @@ fn close_chat_window(app: &AppHandle) {
 /// Clicking Luna (or Ctrl+Alt+L) opens the bubble; if it's open but you were working
 /// elsewhere it comes back into focus; otherwise it closes.
 fn toggle_chat_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("chat") {
+    if let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) {
         if !w.is_focused().unwrap_or(true) {
             let _ = w.set_focus();
             return;
@@ -572,21 +641,30 @@ fn toggle_chat_window(app: &AppHandle) {
 
 type R<T> = Result<T, String>;
 
-/// "Back" from the chat or Settings: the bubble tucks into Luna and her three bubbles return.
+/// "Back" from the chat or Settings: the bubble (which has already tucked itself away)
+/// is hidden, kept warm for coming back, and Luna's three bubbles return.
 #[tauri::command]
 fn back_to_menu(app: AppHandle) {
-    #[cfg_attr(not(windows), allow(unused_variables))]
-    let had = app.get_webview_window("chat").is_some();
-    close_chat_window(&app);
+    if let Some(w) = app.get_webview_window("chat") {
+        let _ = w.hide();
+        let _ = w.set_ignore_cursor_events(false);
+        if !PREWARMED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let agent = app.state::<SharedAgent>();
+            let mut g = lock(&agent.inner);
+            g.chat_open = false;
+            agent.emit_status(&g);
+            drop(g);
+            sync_cat_chat_open(&app, false);
+            #[cfg(windows)]
+            if let Some(n) = native_cat(&app) {
+                n.attach_bubble(0, (0, 0));
+            }
+        }
+        free_unused_bubble_later(&app);
+    }
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
-        std::thread::spawn(move || {
-            // let the bubble finish tucking away first
-            if had {
-                std::thread::sleep(Duration::from_millis(190));
-            }
-            n.show_menu();
-        });
+        n.show_menu();
     }
 }
 
@@ -594,6 +672,7 @@ fn back_to_menu(app: AppHandle) {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn menu_action(app: &AppHandle, i: usize) {
     match i {
+        99 => prewarm_bubble(app),
         0 => {
             let _ = open_bubble(app, "chat");
         }
@@ -802,7 +881,9 @@ fn open_in_orca(app: AppHandle) -> R<()> {
         (g.sel.clone(), g.cfg.orca_path.clone())
     };
     let (exe, cli) = util::find_orca(&orca_path);
-    util::open_in_orca(exe, cli, sel.worktree.clone())?;
+    // Orca opens on the same worktree, in a chat with the same agent (Pi or Claude Code)
+    let orca_agent = matches!(sel.agent.as_str(), "pi" | "claude").then(|| sel.agent.clone());
+    util::open_in_orca(exe, cli, sel.worktree.clone(), orca_agent)?;
     // Re-selecting closes Luna's agent process; the conversation is saved and Orca picks it up.
     agent.select(sel);
     close_chat_window(&app);
@@ -937,6 +1018,28 @@ pub fn run() {
                 }),
                 Box::new(util::user_idle_secs),
                 Box::new(util::quiet_mode),
+                {
+                    let slot = slot.clone();
+                    Box::new(move |lines| {
+                        #[cfg(windows)]
+                        if let Some(n) = slot.get() {
+                            n.set_hover_lines(lines);
+                        }
+                        #[cfg(not(windows))]
+                        let _ = (&slot, lines);
+                    })
+                },
+                {
+                    let slot = slot.clone();
+                    Box::new(move || {
+                        #[cfg(windows)]
+                        if let Some(n) = slot.get() {
+                            n.hop();
+                        }
+                        #[cfg(not(windows))]
+                        let _ = &slot;
+                    })
+                },
             );
             app.manage(CompanionState(companion.clone()));
 

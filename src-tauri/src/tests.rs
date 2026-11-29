@@ -385,6 +385,8 @@ for line in sys.stdin:
         }),
         Box::new(|| 0.0),
         Box::new(|| false),
+        Box::new(|_| {}),
+        Box::new(|| {}),
     );
     let v2 = voice.clone();
     let a = Agent::new(

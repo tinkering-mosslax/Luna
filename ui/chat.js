@@ -561,6 +561,9 @@
 
   // ---------- the bubble: size, shape, where Luna is ----------
   let closing = false;
+  // false while the bubble is warmed up but not on screen yet (or tucked away by Back)
+  let shown = !window.__LUNA_HIDDEN;
+  if (!shown) bubbleEl.classList.add("waiting");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
   const TAIL = 11, GAP = 12, TOP = 20;
@@ -662,7 +665,7 @@
   });
 
   function closeBubble() {
-    if (closing) return;
+    if (closing || !shown) return;
     closing = true;
     bubbleEl.classList.add("closing");
     setTimeout(() => win.close(), reduced.matches ? 0 : 170);
@@ -1003,12 +1006,40 @@
 
   // ---------- back: one step at a time, ending at Luna's three bubbles ----------
   let settingsFromMenu = window.__LUNA_MODE === "settings";
+  // Back: the bubble tucks into Luna, then her three bubbles come out again. The page stays
+  // loaded (hidden), so coming back to the chat is instant and nothing is lost.
   const goBackToLuna = () => {
-    if (closing) return;
+    if (closing || !shown) return;
     closing = true;
+    closeList();
     bubbleEl.classList.add("closing");
-    invoke("back_to_menu").catch(() => win.close());
+    setTimeout(() => {
+      shown = false;
+      invoke("back_to_menu").catch(() => win.close());
+    }, reduced.matches ? 0 : 170);
   };
+  // Shown again (from Luna's menu): pop out of her like the first time.
+  listen("bubble-show", async (e) => {
+    const p = e.payload || {};
+    closing = false;
+    shown = true;
+    caption.classList.remove("more");
+    bubbleEl.classList.remove("closing", "handoff", "waiting", "pop");
+    if (p.anchor) setAnchor(p.anchor);
+    if (p.mode === "settings") {
+      settingsFromMenu = true;
+      await openSettings();
+    } else if (!els.settings.hidden) {
+      els.settings.hidden = true;
+    }
+    retarget();
+    void bubbleEl.offsetWidth;
+    bubbleEl.classList.add("pop");
+    lastRegion = "";
+    scheduleRegion();
+    invoke("mark_read").catch(() => {});
+    if (p.mode !== "settings") els.input.focus({ preventScroll: true });
+  });
   $("btn-back").addEventListener("click", goBackToLuna);
   listen("open-settings", () => {
     settingsFromMenu = true;

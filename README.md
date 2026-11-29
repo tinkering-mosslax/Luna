@@ -15,7 +15,11 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   onto the window you're using and rides along when you move it.
 - She greets you by time of day, tells you when your agent is done or needs you, and
   gently nudges you to stretch or drink water now and then (all switchable).
-- One click hands over to Orca: it opens on the same worktree ("Open in Orca").
+- One click hands over to Orca: it opens on the same worktree, in a chat with the same agent
+  (if none is open there yet, Orca starts one).
+- She's a companion first: rest the pointer on her and she says something of her own for the
+  moment; she hops when a long task finishes and says how long it took, tells you what finished
+  while you were away, and sums up the day in the evening.
 - Pi is the default agent; Claude Code is built in too, and you can add any other
   command-line agent (Codex, Gemini CLI, OpenCode, Aider…) in Settings → Agents. Tap the chip at the top of the bubble to choose
   **Project → Worktree → Agent → Conversation**, the same way Orca organises things.

@@ -82,10 +82,13 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   pointer-events: auto;
   filter: var(--drop);
   transform-origin: var(--tail-x) calc(100% + 11px); /* grows out of the tail, i.e. out of Luna */
-  animation: pop-in 0.62s var(--spring) both, fade-in 0.14s ease-out both;
+  animation: pop-in 0.5s var(--spring) both, fade-in 0.12s ease-out both;
   will-change: transform;
 }
 [data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
+/* warmed up but not shown yet: no entrance until it's asked for */
+.bubble.waiting { animation: none; opacity: 0; }
+.bubble.pop { animation: pop-in 0.5s var(--spring) both, fade-in 0.12s ease-out both; }
 .clip {
   position: absolute;
   inset: 0;

@@ -258,10 +258,11 @@ pub fn find_orca(override_path: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     (app, cli)
 }
 
-/// Open Orca and bring the given worktree to the front.
-/// Starts Orca (or focuses it if it's already running), waits for it to be ready,
-/// then asks it to activate the worktree. Runs in the background.
-pub fn open_in_orca(app: Option<PathBuf>, cli: Option<PathBuf>, worktree: String) -> Result<(), String> {
+/// Open Orca on the given worktree, showing its chat.
+/// Starts Orca (or focuses it if it's already running), waits for it to be ready, asks it
+/// to switch to the worktree, and if no agent chat is open there, opens one with the same
+/// agent (`orca agent launch --surface chat --focus`). Runs in the background.
+pub fn open_in_orca(app: Option<PathBuf>, cli: Option<PathBuf>, worktree: String, agent: Option<String>) -> Result<(), String> {
     match &app {
         Some(exe) => {
             // A second launch of Orca just focuses the window that's already open.
@@ -285,9 +286,13 @@ pub fn open_in_orca(app: Option<PathBuf>, cli: Option<PathBuf>, worktree: String
             // Orca takes a moment to start; keep asking for up to ~30 seconds.
             for _ in 0..20 {
                 let mut c = Command::new(&cli);
-                c.args(["worktree", "activate", "--worktree", &format!("path:{worktree}"), "--json"]);
+                let target = format!("path:{worktree}");
+                c.args(["worktree", "activate", "--worktree", &target, "--json"]);
                 hide_console(&mut c);
                 if c.output().map(|o| o.status.success()).unwrap_or(false) {
+                    if let Some(agent) = &agent {
+                        open_orca_chat(&cli, &target, agent);
+                    }
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -295,6 +300,36 @@ pub fn open_in_orca(app: Option<PathBuf>, cli: Option<PathBuf>, worktree: String
         });
     }
     Ok(())
+}
+
+/// Make sure Orca shows a chat in this worktree: if none is open there, start one.
+fn open_orca_chat(cli: &std::path::Path, target: &str, agent: &str) {
+    let mut c = Command::new(cli);
+    c.args(["agent", "list", "--worktree", target, "--json"]);
+    hide_console(&mut c);
+    let open_agents = c
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .map(|v| count_agents(&v));
+    // unknown (an older Orca) counts as "don't start another one"
+    if open_agents == Some(0) {
+        let mut c = Command::new(cli);
+        c.args(["agent", "launch", "--agent", agent, "--worktree", target, "--surface", "chat", "--focus", "--json"]);
+        hide_console(&mut c);
+        let _ = c.output();
+    }
+}
+
+/// How many agents `orca agent list --json` reports (its result may be wrapped).
+pub fn count_agents(v: &serde_json::Value) -> usize {
+    for p in [&v["result"]["agents"], &v["agents"], &v["result"]["result"]["agents"]] {
+        if let Some(a) = p.as_array() {
+            return a.len();
+        }
+    }
+    usize::MAX
 }
 
 /// Split a command line into arguments: spaces separate, "double quotes" group.
@@ -394,4 +429,18 @@ pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale:
         (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), false)
     };
     (x.round() as i32, y.round() as i32, up, (head - x) / scale)
+}
+
+#[cfg(test)]
+mod orca_cli_tests {
+    use super::count_agents;
+    use serde_json::json;
+
+    #[test]
+    fn reads_how_many_agents_orca_has_open() {
+        assert_eq!(count_agents(&json!({"result": {"agents": [{"id": "a"}, {"id": "b"}], "truncated": false}})), 2);
+        assert_eq!(count_agents(&json!({"agents": []})), 0);
+        // something we don't understand never counts as "none open"
+        assert_eq!(count_agents(&json!({"ok": true})), usize::MAX);
+    }
 }

@@ -19,6 +19,10 @@ pub type SayFn = Box<dyn Fn(String, Duration) + Send + Sync>;
 pub type PrefsFn = Box<dyn Fn() -> Prefs + Send + Sync>;
 pub type IdleFn = Box<dyn Fn() -> f64 + Send + Sync>;
 pub type QuietFn = Box<dyn Fn() -> bool + Send + Sync>;
+/// Hands Luna the things she might say when you rest the pointer on her.
+pub type HoverFn = Box<dyn Fn(Vec<String>) + Send + Sync>;
+/// A happy hop.
+pub type HopFn = Box<dyn Fn() + Send + Sync>;
 
 struct State {
     talk: Talk,
@@ -34,6 +38,17 @@ struct State {
     last_water: Option<Instant>,
     /// The agent's latest reply (id, text), for a one-line preview when it's done.
     reply: Option<(String, String)>,
+    /// When the agent started its current task.
+    busy_since: Option<Instant>,
+    /// Tasks finished today (and which day that count is for).
+    done_today: u32,
+    done_day: u32,
+    /// The agent finished something while you were away.
+    done_while_away: bool,
+    /// The day she last gave her evening recap.
+    recap_day: u32,
+    /// When you last came back after a while away (she says hello on hover for a bit).
+    back_at: Option<Instant>,
 }
 
 pub struct Companion {
@@ -42,6 +57,47 @@ pub struct Companion {
     prefs: PrefsFn,
     idle: IdleFn,
     quiet: QuietFn,
+    hover: HoverFn,
+    hop: HopFn,
+}
+
+/// What Luna might say when you rest the pointer on her: her own little lines, chosen for
+/// the moment (time of day, how long you've been at it, what you've done together).
+pub fn hover_lines(hour: u32, active_min: u64, done_today: u32, agent: &str, just_back: bool) -> Vec<String> {
+    let mut v: Vec<String> = vec!["Mrrp?".into(), "*purr*".into(), "I'm right here.".into()];
+    let agent = if agent.is_empty() { "your agent" } else { agent };
+    match hour {
+        5..=10 => v.extend(["Morning! Coffee first?".into(), "Fresh day, fresh ideas.".into()]),
+        11..=13 => v.extend(["Lunch soon?".into(), "How's it going?".into()]),
+        14..=17 => v.extend(["How's it going?".into(), "Want me to ask ".to_string() + agent + " something?"]),
+        18..=22 => v.extend(["Good evening.".into(), "Winding down?".into()]),
+        _ => v.extend(["It's getting late…".into(), "Still up? Me too.".into()]),
+    }
+    if active_min >= 45 {
+        let (h, m) = (active_min / 60, active_min % 60);
+        let t = if h == 0 { format!("{m} min") } else if m == 0 { format!("{h}h") } else { format!("{h}h {m}m") };
+        v.push(format!("You've been at it for {t}."));
+    }
+    match done_today {
+        0 => {}
+        1 => v.push("We finished one thing today.".into()),
+        n => v.push(format!("We finished {n} things today.")),
+    }
+    if just_back {
+        // the moment you return, she's simply glad to see you
+        v = vec!["Welcome back!".into(), "Oh, you're back!".into()];
+    }
+    v
+}
+
+/// "3 min", "1h 5m": how long a task took.
+fn took(d: Duration) -> String {
+    let m = (d.as_secs() + 30) / 60;
+    if m < 60 {
+        format!("{} min", m.max(1))
+    } else {
+        format!("{}h {}m", m / 60, m % 60)
+    }
 }
 
 fn now_local() -> (u32, u32, u32) {
@@ -58,7 +114,7 @@ fn agent_name(id: &str) -> String {
 }
 
 impl Companion {
-    pub fn new(say: SayFn, prefs: PrefsFn, idle: IdleFn, quiet: QuietFn) -> Arc<Companion> {
+    pub fn new(say: SayFn, prefs: PrefsFn, idle: IdleFn, quiet: QuietFn, hover: HoverFn, hop: HopFn) -> Arc<Companion> {
         let now = Instant::now();
         let (_, _, day) = now_local();
         let seed = now.elapsed().as_nanos() as u64 ^ (std::process::id() as u64) << 20 ^ 0xA5A5_5A5A_1234_5678;
@@ -75,12 +131,21 @@ impl Companion {
                 last_stretch: None,
                 last_water: None,
                 reply: None,
+                busy_since: None,
+                done_today: 0,
+                done_day: day,
+                done_while_away: false,
+                recap_day: 0,
+                back_at: None,
             }),
             say,
             prefs,
             idle,
             quiet,
+            hover,
+            hop,
         });
+        c.refresh_hover();
         // Say hello shortly after start, then check in every 20 seconds.
         let weak = Arc::downgrade(&c);
         std::thread::spawn(move || {
@@ -148,6 +213,18 @@ impl Companion {
         }
     }
 
+    /// Recompute what she might say on hover.
+    fn refresh_hover(&self) {
+        let (hour, _, _) = now_local();
+        let lines = {
+            let Ok(s) = self.st.lock() else { return };
+            let active = Instant::now().duration_since(s.active_since).as_secs() / 60;
+            let just_back = s.back_at.map(|t| t.elapsed() < Duration::from_secs(120)).unwrap_or(false);
+            hover_lines(hour, active, s.done_today, &s.agent, just_back)
+        };
+        (self.hover)(lines);
+    }
+
     /// Agent events from the chat ("status" / "item" / "reset").
     ///
     /// This is called while the agent holds its own lock, so anything slow — or anything
@@ -155,6 +232,7 @@ impl Companion {
     pub fn on_chat_event(self: &Arc<Self>, payload: &Value) {
         let mut to_say = None;
         let mut preview: Option<String> = None;
+        let mut celebrate = false;
         {
             let Ok(mut s) = self.st.lock() else { return };
             match payload["kind"].as_str() {
@@ -164,13 +242,39 @@ impl Companion {
                     }
                     let busy = payload["busy"].as_bool().unwrap_or(false);
                     let waiting = payload["waitingForYou"].as_bool().unwrap_or(false);
-                    if !s.chat_open {
-                        if waiting && !s.waiting {
-                            to_say = Some(Moment::AgentNeedsYou);
-                        } else if s.busy && !busy && !waiting {
-                            to_say = Some(Moment::AgentDone);
-                            preview = s.reply.as_ref().and_then(|(_, t)| reply_preview(t)).map(|p| format!("{}: {p}", s.agent));
+                    if busy && !s.busy {
+                        s.busy_since = Some(Instant::now());
+                    }
+                    if s.busy && !busy && !waiting {
+                        // a task finished: count it, and notice if it was a long one
+                        let (_, _, day) = now_local();
+                        if s.done_day != day {
+                            s.done_day = day;
+                            s.done_today = 0;
                         }
+                        s.done_today += 1;
+                        if s.away_since.is_some() {
+                            s.done_while_away = true;
+                        }
+                        let long = s.busy_since.take().map(|t| t.elapsed()).filter(|d| *d >= Duration::from_secs(90));
+                        if long.is_some() {
+                            celebrate = true;
+                        }
+                        if !s.chat_open {
+                            to_say = Some(Moment::AgentDone);
+                            preview = s.reply.as_ref().and_then(|(_, t)| reply_preview(t)).map(|p| match long {
+                                Some(d) => format!("{} ({}): {p}", s.agent, took(d)),
+                                None => format!("{}: {p}", s.agent),
+                            });
+                            if preview.is_none() {
+                                if let Some(d) = long {
+                                    preview = Some(format!("Done! That one took {}.", took(d)));
+                                }
+                            }
+                        }
+                    }
+                    if !s.chat_open && waiting && !s.waiting {
+                        to_say = Some(Moment::AgentNeedsYou);
                     }
                     s.busy = busy;
                     s.waiting = waiting;
@@ -207,6 +311,10 @@ impl Companion {
                 _ => {}
             }
         }
+        if celebrate {
+            (self.hop)();
+        }
+        self.refresh_hover();
         if let Some(m) = to_say {
             let me = self.clone();
             std::thread::spawn(move || match preview {
@@ -226,6 +334,7 @@ impl Companion {
         let now = Instant::now();
         let (hour, _, day) = now_local();
         let mut to_say = None;
+        let mut news: Option<String> = None;
         {
             let Ok(mut s) = self.st.lock() else { return };
             if idle > 600.0 {
@@ -239,7 +348,11 @@ impl Companion {
                 s.active_since = now;
                 s.last_stretch = None;
                 s.last_water = None;
-                if day != s.last_day && hour >= 5 {
+                s.back_at = Some(now);
+                if std::mem::take(&mut s.done_while_away) && s.talk.chance(1.0) {
+                    let who = if s.agent.is_empty() { "Your agent".to_string() } else { s.agent.clone() };
+                    news = Some(format!("Welcome back! {who} finished while you were away."));
+                } else if day != s.last_day && hour >= 5 {
                     to_say = Some(Moment::NewDay);
                 } else if now.duration_since(away) > Duration::from_secs(15 * 60) {
                     to_say = Some(Moment::Returned);
@@ -259,12 +372,22 @@ impl Companion {
                 } else if active > Duration::from_secs(120 * 60) && since(s.last_water) > Duration::from_secs(120 * 60) {
                     s.last_water = Some(now);
                     to_say = Some(Moment::Water);
+                } else if (19..=22).contains(&hour) && s.done_today >= 2 && s.recap_day != day && s.done_day == day {
+                    // once an evening: what you got done together
+                    s.recap_day = day;
+                    news = Some(format!("Nice work today: {} things done together. 🐾", s.done_today));
                 } else if s.talk.chance(0.02) {
                     to_say = Some(Moment::Chatter);
                 }
             }
         }
-        if let Some(m) = to_say {
+        self.refresh_hover();
+        if let Some(text) = news {
+            if self.allowed(Moment::AgentDone) && !(self.quiet)() {
+                let d = show_for(&text).max(Duration::from_secs(5));
+                (self.say)(text, d);
+            }
+        } else if let Some(m) = to_say {
             self.speak(m);
         }
     }
@@ -331,5 +454,25 @@ mod preview_tests {
         assert_eq!(reply_preview("```\nonly code\n```"), None);
         let long = reply_preview("I looked through every file in the project and the problem is that the configuration loader reads the wrong path").unwrap();
         assert!(long.ends_with('…') && long.chars().count() <= 71, "{long}");
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::{hover_lines, took};
+    use std::time::Duration;
+
+    #[test]
+    fn hover_lines_are_hers_and_fit_the_moment() {
+        let morning = hover_lines(8, 10, 0, "Pi", false);
+        assert!(morning.iter().any(|l| l.contains("Morning")));
+        assert!(!morning.iter().any(|l| l.starts_with("Chat with")), "not an ad for the agent");
+        let late = hover_lines(1, 130, 3, "Pi", false);
+        assert!(late.iter().any(|l| l.contains("late") || l.contains("Still up")));
+        assert!(late.iter().any(|l| l == "You've been at it for 2h 10m."));
+        assert!(late.iter().any(|l| l == "We finished 3 things today."));
+        assert_eq!(hover_lines(14, 0, 0, "Pi", true), vec!["Welcome back!".to_string(), "Oh, you're back!".to_string()]);
+        assert_eq!(took(Duration::from_secs(200)), "3 min");
+        assert_eq!(took(Duration::from_secs(3900)), "1h 5m");
     }
 }

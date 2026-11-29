@@ -1409,8 +1409,11 @@ mod win {
         rect: Mutex<CatRect>,
         home: Mutex<bool>,
         speech: Mutex<Speech>,
-        /// The selected agent's name, for "Chat with Pi".
+        /// The selected agent's name, for status words ("Pi is working on it…").
         agent: Mutex<String>,
+        /// Things she might say when you rest the pointer on her (from the companion).
+        hover_lines: Mutex<Vec<String>>,
+        hop_req: Mutex<bool>,
         /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
         menu_req: Mutex<bool>,
         /// The chat bubble's window and size (physical px): Luna moves it with her, in the
@@ -1462,6 +1465,18 @@ mod win {
             if let Ok(mut o) = self.orca_exe.lock() {
                 *o = Some(exe);
             }
+        }
+        pub fn set_hover_lines(&self, lines: Vec<String>) {
+            if let Ok(mut l) = self.hover_lines.lock() {
+                *l = lines;
+            }
+        }
+        /// A happy little hop (e.g. when a long task is done).
+        pub fn hop(&self) {
+            if let Ok(mut h) = self.hop_req.lock() {
+                *h = true;
+            }
+            self.wake();
         }
         pub fn set_agent(&self, name: &str) {
             if let Ok(mut a) = self.agent.lock() {
@@ -1585,6 +1600,9 @@ mod win {
         bubble_last: (i32, i32, isize),
         /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
         orca_icon: Option<Option<(Vec<[u8; 4]>, usize, usize)>>,
+        was_chat_open: bool,
+        /// What she says when you rest the pointer on her (kept for the whole hover).
+        hover_line: Option<String>,
     }
 
     thread_local! {
@@ -1772,6 +1790,12 @@ mod win {
             self.last_key = None;
         }
 
+        /// The scale of everything drawn around her (bubbles, text, menu), tied to her own
+        /// pixel size so they keep the same proportions to her on every screen.
+        fn ui(&self) -> f64 {
+            self.k as f64 / 3.0
+        }
+
         /// The display scale of the screen she's on (125% = 1.25). Read from the monitor itself,
         /// so it's right whichever screen she started on and wherever she's been since.
         fn screen_dpi(&self) -> f64 {
@@ -1890,13 +1914,15 @@ mod win {
                 return;
             }
             let (_, cy, _, ch) = self.cat_box;
-            let d = 40.0 * self.dpi;
-            let below_bottom = (cy + ch) as f64 + 10.0 * self.dpi + d + 34.0 * self.dpi;
+            let d = 40.0 * self.ui();
+            let below_bottom = (cy + ch) as f64 + 10.0 * self.ui() + d + 20.0 * self.ui();
             let above = below_bottom > self.area.y + self.area.h;
             if self.orca_icon.is_none() {
                 let exe = self.shared.orca_exe.lock().ok().and_then(|o| o.clone());
                 self.orca_icon = Some(exe.and_then(|e| app_icon(&e)));
             }
+            let cb = self.cb.clone();
+            std::thread::spawn(move || (cb.on_menu)(99));
             self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above, hov: [0.0; 3], hov_at: now, settled: false });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
@@ -1945,12 +1971,16 @@ mod win {
                 let cb = self.cb.clone();
                 std::thread::spawn(move || (cb.on_dropped)(p.0 as i32, p.1 as i32));
             }
+            if self.shared.hop_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
+                self.brain.hop(now);
+            }
             if self.shared.menu_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
                 self.open_menu(now);
             }
-            if self.inputs.chat_open {
-                self.close_menu(now);
+            if self.inputs.chat_open && !self.was_chat_open {
+                self.close_menu(now); // the chat just opened: the menu has done its job
             }
+            self.was_chat_open = self.inputs.chat_open;
             if let Ok(sp) = self.shared.speech.lock() {
                 if sp.seq != self.speech_seq {
                     self.speech_seq = sp.seq;
@@ -2000,7 +2030,7 @@ mod win {
                     if idle || clicked_elsewhere || self.dragging {
                         self.close_menu(now);
                     }
-                } else if m.closing.map(|c| now - c > Duration::from_millis(260)).unwrap_or(false) {
+                } else if m.closing.map(|c| now - c > Duration::from_millis(200)).unwrap_or(false) {
                     self.menu = None;
                     self.menu_hits.clear();
                     self.last_key = None;
@@ -2036,9 +2066,9 @@ mod win {
             if self.bubble.is_none() && matches!(self.brain.status(&self.inputs), Some(Status::Dots)) {
                 d = d.min(Duration::from_millis(40));
             }
-            // watch for clicks elsewhere while the menu is out
+            // while the menu is out, follow the pointer at full frame rate
             if self.menu.is_some() {
-                d = d.min(Duration::from_millis(50));
+                d = d.min(Duration::from_millis(16));
             }
             // the hover hint appears after a short rest of the pointer
             if self.brain.hovering && self.label.is_none() {
@@ -2060,14 +2090,14 @@ mod win {
 
         /// Like `glyphs`, in the first of `faces` that's installed.
         fn glyphs_in(&mut self, text: &str, size: f64, weight: i32, faces: &[&str]) -> Option<(Vec<u8>, i32, i32)> {
-            let key_px = (size * self.dpi * 100.0).round() as i32 * 1000 + weight;
+            let key_px = (size * self.ui() * 100.0).round() as i32 * 1000 + weight;
             let ckey = format!("{}|{text}", faces[0]);
             let text_owned = text.to_string();
             let text = text_owned.as_str();
             if let Some((_, _, m, w, h)) = self.glyph_cache.iter().find(|(t, k, ..)| *t == ckey && *k == key_px) {
                 return Some((m.clone(), *w, *h));
             }
-            let dpi = self.dpi;
+            let dpi = self.ui();
             let wtext: Vec<u16> = text.encode_utf16().collect();
             let out = unsafe {
                 let dc = CreateCompatibleDC(std::ptr::null_mut());
@@ -2207,7 +2237,7 @@ mod win {
             let cy = base_y + view.dy;
 
             // What appears above her head: something she says, a hover hint, or her status.
-            let dpi = self.dpi;
+            let dpi = self.ui();
             let status = view.status.map(|(st, _)| st);
             let hover_ok = self.brain.hovering && !self.dragging && self.menu.is_none() && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
             let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
@@ -2225,10 +2255,23 @@ mod win {
                 Some(Over::Speech { text: b.text.clone(), scale: scale * (1.0 - 0.05 * e), opacity: fade_in * (1.0 - e) })
             } else if hover_ok {
                 let text = match status {
-                    Some(Status::Dots) => format!("{agent} is working…"),
-                    Some(Status::Alert) => "Reply ready · click to read".to_string(),
-                    Some(Status::Ask) => format!("{agent} needs your OK · click"),
-                    None => format!("Chat with {agent}"),
+                    Some(Status::Dots) => format!("{agent} is working on it…"),
+                    Some(Status::Alert) => format!("{agent} replied · click me"),
+                    Some(Status::Ask) => format!("{agent} needs your OK"),
+                    None => {
+                        // something of her own, picked once per visit of the pointer
+                        if self.hover_line.is_none() {
+                            let lines = self.shared.hover_lines.lock().map(|l| l.clone()).unwrap_or_default();
+                            let pick = if lines.is_empty() {
+                                "Mrrp?".to_string()
+                            } else {
+                                let n = ((now - self.epoch).as_nanos() as usize / 7919) % lines.len();
+                                lines[n].clone()
+                            };
+                            self.hover_line = Some(pick);
+                        }
+                        self.hover_line.clone().unwrap_or_default()
+                    }
                 };
                 if self.label.as_ref().map(|(t, _)| t != &text).unwrap_or(true) {
                     self.label = Some((text.clone(), now));
@@ -2238,9 +2281,11 @@ mod win {
                 Some(Over::Label { text, scale, opacity })
             } else if self.menu.is_some() {
                 self.label = None;
+                self.hover_line = None;
                 None
             } else {
                 self.label = None;
+                self.hover_line = None;
                 match status {
                     Some(Status::Dots) => Some(Over::Dots),
                     Some(Status::Alert) => Some(Over::Pill { text: "Reply", color: [10, 132, 255] }),
@@ -2353,7 +2398,7 @@ mod win {
                 unsafe { GetCursorPos(&mut pt) };
                 let dt = (now - m.hov_at).as_secs_f64().min(0.05);
                 m.hov_at = now;
-                let k = 1.0 - (-dt * 16.0).exp();
+                let k = 1.0 - (-dt * 22.0).exp();
                 let mut settled = true;
                 for i in 0..3 {
                     let target = match (hits.get(i), m.closing) {
@@ -2386,11 +2431,11 @@ mod win {
                     let (mut p, mut op) = if self.reduced_motion {
                         (1.0, 1.0)
                     } else {
-                        let t = (now - m.since).as_secs_f64() - i as f64 * 0.045;
-                        (spring(t), smoothstep(t / 0.12))
+                        let t = ((now - m.since).as_secs_f64() - i as f64 * 0.035) * 1.3;
+                        (spring(t), smoothstep(t / 0.1))
                     };
                     if let Some(c) = m.closing {
-                        let t = ((now - c).as_secs_f64() - (2 - i) as f64 * 0.03) / 0.16;
+                        let t = ((now - c).as_secs_f64() - (2 - i) as f64 * 0.025) / 0.13;
                         let e = smoothstep(t);
                         p *= 1.0 - 0.35 * e;
                         op *= 1.0 - e;
@@ -2820,6 +2865,8 @@ mod win {
             home: Mutex::new(false),
             speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
             agent: Mutex::new(String::new()),
+            hover_lines: Mutex::new(Vec::new()),
+            hop_req: Mutex::new(false),
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
             bubble_size: Mutex::new((0, 0)),
@@ -2913,6 +2960,8 @@ mod win {
                     tracking: false,
                     bubble_last: (0, 0, 0),
                     orca_icon: None,
+                    was_chat_open: false,
+                    hover_line: None,
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
