@@ -388,18 +388,9 @@ static LAST_ANCHOR: Mutex<Option<(&'static str, i64)>> = Mutex::new(None);
 /// (or hanging below her if there's no room above), kept on her monitor.
 /// Returns the window's top-left in physical pixels (exact on any monitor, whatever its scaling).
 fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
-    let (cx, cy, cw, ch, (wx, wy, ww, wh), scale) = cat_geometry(app)?;
-    let (bw, bh) = (BUBBLE_W * scale, BUBBLE_H * scale);
-    let head = cx as f64 + cw as f64 / 2.0;
-    let x = (head - bw / 2.0).clamp(wx as f64, ((wx + ww) as f64 - bw).max(wx as f64));
-    // the window's bottom 12 px are the tail and its gap; sit them just over her ears
-    let above = cy as f64 + 2.0 * scale - bh;
-    let (y, side) = if above >= wy as f64 - 20.0 * scale {
-        (above.max(wy as f64 - 20.0 * scale), "above")
-    } else {
-        (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), "below")
-    };
-    Some((x.round() as i32, y.round() as i32, Anchor { side, tail: (head - x) / scale }))
+    let (cx, cy, cw, ch, work, scale) = cat_geometry(app)?;
+    let (x, y, above, tail) = util::bubble_spot((cx, cy, cw, ch), work, scale, BUBBLE_W * scale, BUBBLE_H * scale);
+    Some((x, y, Anchor { side: if above { "above" } else { "below" }, tail }))
 }
 
 /// The bubble's own rectangle inside its window (logical pixels), reported by the page.
@@ -407,8 +398,14 @@ static BUBBLE_HIT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 
 /// Keep the bubble with Luna when she moves (carried, flicked, or riding a window).
 fn follow_cat(app: &AppHandle) {
-    let (Some(w), Some((x, y, a))) = (app.get_webview_window("chat"), bubble_placement(app)) else { return };
+    let (Some(w), Some((x, y, _))) = (app.get_webview_window("chat"), bubble_placement(app)) else { return };
     let _ = w.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    emit_anchor(app);
+}
+
+/// Tell the page which side of Luna it's on and where her head is (when that changes).
+fn emit_anchor(app: &AppHandle) {
+    let Some((_, _, a)) = bubble_placement(app) else { return };
     let key = (a.side, (a.tail * 2.0).round() as i64);
     let mut last = LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
     if *last != Some(key) {
@@ -429,6 +426,16 @@ fn start_follower(app: &AppHandle) {
             let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
             let actual = w.outer_position().ok().map(|p| (p.x, p.y));
             if want.is_some() && (want != placed || actual != want) {
+                #[cfg(windows)]
+                if let (Some(n), Ok(h), Ok(sz)) = (native_cat(&app), w.hwnd(), w.outer_size()) {
+                    // Luna carries the window in the same frame she moves; here we only
+                    // keep its size current and tell the page where her head is.
+                    n.attach_bubble(h.0 as isize, (sz.width as i32, sz.height as i32));
+                    emit_anchor(&app);
+                    placed = want;
+                    std::thread::sleep(Duration::from_millis(16));
+                    continue;
+                }
                 follow_cat(&app);
                 placed = want;
             }
@@ -452,16 +459,28 @@ fn start_follower(app: &AppHandle) {
 }
 
 fn open_chat_window(app: &AppHandle) -> Result<(), String> {
+    open_bubble(app, "chat")
+}
+
+/// Open Luna's bubble on the chat, or straight on Settings (from her menu).
+fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("chat") {
         follow_cat(app);
         let _ = w.show();
         let _ = w.set_focus();
+        if mode == "settings" {
+            let _ = app.emit_to("chat", "open-settings", ());
+        }
         return Ok(());
     }
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| (p.2.side, (p.2.tail * 2.0).round() as i64));
     let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: BUBBLE_W / 2.0 });
-    let init = format!("window.__LUNA_ANCHOR = {};", serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()));
+    let init = format!(
+        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {};",
+        serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into())
+    );
     if let Some(walk) = app.try_state::<Walker>() {
         walk.0.set_target(None, None);
     }
@@ -490,6 +509,10 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
     if let Some((x, y, _)) = place {
         let _ = win.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
     }
+    #[cfg(windows)]
+    if let (Some(n), Ok(h), Ok(sz)) = (native_cat(app), win.hwnd(), win.outer_size()) {
+        n.attach_bubble(h.0 as isize, (sz.width as i32, sz.height as i32));
+    }
     start_follower(app);
     {
         let agent = app.state::<SharedAgent>();
@@ -508,6 +531,10 @@ fn open_chat_window(app: &AppHandle) -> Result<(), String> {
             agent.emit_status(&g);
             drop(g);
             sync_cat_chat_open(&app2, false);
+            #[cfg(windows)]
+            if let Some(n) = native_cat(&app2) {
+                n.attach_bubble(0, (0, 0));
+            }
             let _ = app2.emit_to("cat", "chat-closed", ());
         }
     });
@@ -544,6 +571,43 @@ fn toggle_chat_window(app: &AppHandle) {
 // ---------- commands called from the UI ----------
 
 type R<T> = Result<T, String>;
+
+/// "Back" from the chat or Settings: the bubble tucks into Luna and her three bubbles return.
+#[tauri::command]
+fn back_to_menu(app: AppHandle) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let had = app.get_webview_window("chat").is_some();
+    close_chat_window(&app);
+    #[cfg(windows)]
+    if let Some(n) = native_cat(&app) {
+        std::thread::spawn(move || {
+            // let the bubble finish tucking away first
+            if had {
+                std::thread::sleep(Duration::from_millis(190));
+            }
+            n.show_menu();
+        });
+    }
+}
+
+/// One of the bubbles that pop out of Luna was clicked.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn menu_action(app: &AppHandle, i: usize) {
+    match i {
+        0 => {
+            let _ = open_bubble(app, "chat");
+        }
+        1 => {
+            if let Err(e) = open_in_orca(app.clone()) {
+                let slot = app.state::<NativeSlot>().0.clone();
+                say(app, &slot, format!("I couldn't open Orca: {e}"), Duration::from_secs(5));
+            }
+        }
+        _ => {
+            let _ = open_bubble(app, "settings");
+        }
+    }
+}
 
 /// Where the bubble is inside its window (logical pixels). Outside it the window lets the
 /// mouse through to whatever is underneath.
@@ -902,7 +966,7 @@ pub fn run() {
             let mut native_started = false;
             #[cfg(windows)]
             if !cfg.classic_cat {
-                let (h1, h2) = (handle.clone(), handle.clone());
+                let (h1, h2, h3) = (handle.clone(), handle.clone(), handle.clone());
                 let start = cfg.cat_x.zip(cfg.cat_y);
                 let voice = companion.clone();
                 match cat_native::start(
@@ -911,6 +975,7 @@ pub fn run() {
                     move || toggle_chat_window(&h1),
                     move |x, y| save_cat_xy(&h2, x, y),
                     move |m| voice.moment(m),
+                    move |i| menu_action(&h3, i),
                 ) {
                     Ok(n) => {
                         n.set_agent(&agent_display_name(&cfg.last.agent));
@@ -946,6 +1011,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bubble_region,
+            back_to_menu,
             screen_info,
             walk_to,
             walk_stop,

@@ -26,6 +26,7 @@
 
     <div class="caption" id="caption">
       <div class="caption-row info-row">
+        <button class="icon-btn back" id="btn-back" title="Back to Luna (Esc)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
         <button class="chip" id="context-summary" aria-expanded="false" title="Project, agent and conversation">
           <span id="summary-text">Choose a project</span>
           <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
@@ -47,8 +48,8 @@
 
   <section class="sheet context" id="context" aria-label="Chat with">
     <div class="sheet-head">
+      <button class="back-btn" id="btn-picker-close" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
       <h2>Chat with</h2>
-      <button class="icon-btn" id="btn-picker-close" aria-label="Done"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="picker" id="picker">
       <label>Project
@@ -74,10 +75,8 @@
 
   <div class="sheet" id="settings" hidden>
     <div class="sheet-head">
+      <button class="back-btn" id="btn-settings-close" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
       <h2>Settings</h2>
-      <button class="icon-btn" id="btn-settings-close" aria-label="Close settings">
-        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
     </div>
     <div class="sheet-body">
       <h3>Claude Code approvals</h3>

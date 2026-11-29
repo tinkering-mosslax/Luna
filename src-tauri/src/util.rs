@@ -377,3 +377,21 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
     let mut p = POINT { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
 }
+
+/// Where the chat bubble's window goes for Luna at `cat` (x, y, w, h) on work area `work`,
+/// all in physical pixels, for a bubble window of `bw` x `bh`: its bottom edge on her head
+/// (or hanging below her when there's no room above). Returns (x, y, above, tail x in logical px).
+pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64) -> (i32, i32, bool, f64) {
+    let (cx, cy, cw, ch) = cat;
+    let (wx, wy, ww, wh) = work;
+    let head = cx as f64 + cw as f64 / 2.0;
+    let x = (head - bw / 2.0).clamp(wx as f64, ((wx + ww) as f64 - bw).max(wx as f64));
+    // the window's bottom 12 px are the tail and its gap; sit them just over her ears
+    let above = cy as f64 + 2.0 * scale - bh;
+    let (y, up) = if above >= wy as f64 - 20.0 * scale {
+        (above.max(wy as f64 - 20.0 * scale), true)
+    } else {
+        (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), false)
+    };
+    (x.round() as i32, y.round() as i32, up, (head - x) / scale)
+}

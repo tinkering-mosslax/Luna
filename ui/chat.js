@@ -804,20 +804,25 @@
     els.settings.hidden = false;
     retarget();
   }
-  $("btn-settings").addEventListener("click", openSettings);
-  $("btn-settings-close").addEventListener("click", () => {
+  $("btn-settings").addEventListener("click", () => {
+    settingsFromMenu = false;
+    openSettings();
+  });
+  function closeSettings() {
+    if (settingsFromMenu) return goBackToLuna();
     els.settings.hidden = true;
     retarget();
-  });
+  }
+  $("btn-settings-close").addEventListener("click", closeSettings);
   // Esc peels back one layer at a time: settings → picker → the bubble itself.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     if (caption.classList.contains("more")) setMore(false);
-    else if (!els.settings.hidden) els.settings.hidden = true;
+    else if (!els.settings.hidden) return closeSettings();
     else if (els.context.classList.contains("open")) {
       els.context.classList.remove("open");
       els.summary.setAttribute("aria-expanded", "false");
-    } else return closeBubble();
+    } else return goBackToLuna();
     retarget();
   });
   $("btn-add-folder").addEventListener("click", () => {
@@ -860,6 +865,7 @@
     try {
       await invoke("save_settings", { settings: next });
       settings = await invoke("get_settings");
+      if (settingsFromMenu) return goBackToLuna();
       els.settings.hidden = true;
       retarget();
       agents = await invoke("get_agents");
@@ -870,6 +876,143 @@
     } catch (e) {
       showNote(`Couldn't save: ${e}`, 6000);
     }
+  });
+
+  // ---------- Luna's own dropdowns ----------
+  // The real <select> stays (hidden) as the source of truth, so the rest of the code is
+  // unchanged; this draws the button and the list.
+  const CHEV = '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
+  const TICK = '<svg class="tick" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+  let openList = null;
+  function closeList(focusBtn) {
+    if (!openList) return;
+    const { list, btn } = openList;
+    openList = null;
+    btn.setAttribute("aria-expanded", "false");
+    list.remove();
+    if (focusBtn) btn.focus({ preventScroll: true });
+  }
+  function enhanceSelect(sel) {
+    const wrap = document.createElement("div");
+    wrap.className = "select-wrap";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "select-btn";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = `<span></span>${CHEV}`;
+    sel.before(wrap);
+    wrap.append(btn, sel);
+    sel.tabIndex = -1;
+    const label = () => {
+      const o = sel.options[sel.selectedIndex];
+      btn.querySelector("span").textContent = o ? o.textContent : "";
+    };
+    // keep the button's text right however the value changes
+    const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    Object.defineProperty(sel, "value", { get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); label(); } });
+    new MutationObserver(label).observe(sel, { childList: true, subtree: true });
+    sel.addEventListener("change", label);
+    label();
+
+    function open() {
+      closeList();
+      const clip = bubbleEl.querySelector(".clip");
+      const list = document.createElement("div");
+      list.className = "select-list";
+      list.setAttribute("role", "listbox");
+      const opts = [];
+      for (const node of sel.children) {
+        const group = node.tagName === "OPTGROUP";
+        if (group) {
+          const g = document.createElement("div");
+          g.className = "grp";
+          g.textContent = node.label;
+          list.append(g);
+        }
+        for (const o of group ? node.children : [node]) {
+          const d = document.createElement("div");
+          d.className = "opt";
+          d.setAttribute("role", "option");
+          d.innerHTML = `${TICK}<span></span>`;
+          d.querySelector("span").textContent = o.textContent;
+          d.setAttribute("aria-selected", String(o.value === sel.value));
+          if (o.disabled) d.setAttribute("aria-disabled", "true");
+          d.dataset.value = o.value;
+          d.addEventListener("pointermove", () => setActive(opts.indexOf(d)));
+          d.addEventListener("click", () => choose(d));
+          opts.push(d);
+          list.append(d);
+        }
+      }
+      // place it under the button, or above when there's more room there
+      const cb = clip.getBoundingClientRect();
+      const bb = btn.getBoundingClientRect();
+      const below = cb.bottom - bb.bottom - 10;
+      const above = bb.top - cb.top - 10;
+      const up = below < 160 && above > below;
+      list.style.left = `${bb.left - cb.left}px`;
+      list.style.width = `${bb.width}px`;
+      list.style.maxHeight = `${Math.max(90, Math.min(260, up ? above : below))}px`;
+      if (up) {
+        list.classList.add("up");
+        list.style.bottom = `${cb.bottom - bb.top + 4}px`;
+      } else list.style.top = `${bb.bottom - cb.top + 4}px`;
+      clip.append(list);
+      btn.setAttribute("aria-expanded", "true");
+      let active = Math.max(0, opts.findIndex((d) => d.getAttribute("aria-selected") === "true"));
+      function setActive(i) {
+        if (i < 0 || i >= opts.length) return;
+        opts[active] && opts[active].classList.remove("active");
+        active = i;
+        opts[active].classList.add("active");
+      }
+      setActive(active);
+      opts[active] && opts[active].scrollIntoView({ block: "nearest" });
+      function choose(d) {
+        if (d.getAttribute("aria-disabled") === "true") return;
+        const changed = sel.value !== d.dataset.value;
+        sel.value = d.dataset.value;
+        closeList(true);
+        if (changed) sel.dispatchEvent(new Event("change"));
+      }
+      openList = { list, btn, keys(e) {
+        if (e.key === "ArrowDown") setActive(Math.min(opts.length - 1, active + 1));
+        else if (e.key === "ArrowUp") setActive(Math.max(0, active - 1));
+        else if (e.key === "Enter" || e.key === " ") opts[active] && choose(opts[active]);
+        else if (e.key === "Escape" || e.key === "Tab") closeList(e.key === "Escape");
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+        opts[active] && opts[active].scrollIntoView({ block: "nearest" });
+      } };
+    }
+    btn.addEventListener("click", () => (openList && openList.btn === btn ? closeList() : open()));
+    btn.addEventListener("keydown", (e) => {
+      if (!openList && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        open();
+      }
+    });
+  }
+  document.addEventListener("keydown", (e) => openList && openList.keys(e), true);
+  document.addEventListener("pointerdown", (e) => {
+    if (openList && !openList.list.contains(e.target) && !openList.btn.contains(e.target)) closeList();
+  }, true);
+  for (const id of ["sel-project", "sel-worktree", "sel-conversation"]) enhanceSelect($(id));
+
+  // ---------- back: one step at a time, ending at Luna's three bubbles ----------
+  let settingsFromMenu = window.__LUNA_MODE === "settings";
+  const goBackToLuna = () => {
+    if (closing) return;
+    closing = true;
+    bubbleEl.classList.add("closing");
+    invoke("back_to_menu").catch(() => win.close());
+  };
+  $("btn-back").addEventListener("click", goBackToLuna);
+  listen("open-settings", () => {
+    settingsFromMenu = true;
+    openSettings();
   });
 
   // ---------- start ----------
@@ -915,6 +1058,7 @@
       updateNote();
     }
     if (!sel.project) els.context.classList.add("open");
+    if (window.__LUNA_MODE === "settings") await openSettings();
     retarget();
     invoke("mark_read").catch(() => {});
     els.input.focus({ preventScroll: true });

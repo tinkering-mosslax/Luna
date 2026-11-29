@@ -16,7 +16,10 @@ INSTALL
   Luna starts: click "More info" > "Run anyway". (The app isn't code-signed.)
 
 USE
-  - Click Luna or press Ctrl+Alt+L -> her speech bubble opens (Esc closes)
+  - Click Luna           -> three bubbles pop out: Chat, Orca, Settings
+                            (click her again or elsewhere to tuck them away)
+  - Ctrl+Alt+L           -> straight to the chat
+  - "<" Back or Esc      -> one step back (ends at her three bubbles)
   - Drag Luna            -> put her anywhere, on any monitor (let go over a
                             window's top edge and she'll sit on it).
                             Flick her and she glides to a stop.

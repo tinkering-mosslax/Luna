@@ -996,6 +996,9 @@ pub struct BubbleShape {
 impl BubbleShape {
     fn sd(&self, px: f64, py: f64) -> f64 {
         let body = sd_round_rect(px, py, self.x + self.w / 2.0, self.y + self.h / 2.0, self.w / 2.0, self.h / 2.0, self.r);
+        if self.tail_w <= 0.0 {
+            return body;
+        }
         let base = self.y + self.h - 1.5 * self.dpi;
         let tail = sd_triangle((px, py), (self.tip.0 - self.tail_w / 2.0, base), (self.tip.0 + self.tail_w / 2.0, base), self.tip);
         smin(body, tail - 0.6 * self.dpi, 3.0 * self.dpi)
@@ -1007,7 +1010,7 @@ impl BubbleShape {
         let (o, sc) = (self.tip, self.scale.max(0.05));
         let to_canvas = |x: f64, y: f64| (o.0 + (x - o.0) * sc, o.1 + (y - o.1) * sc);
         let (x0, y0) = to_canvas(self.x - m, self.y - m);
-        let (x1, y1) = to_canvas(self.x + self.w + m, self.tip.1 + m);
+        let (x1, y1) = to_canvas(self.x + self.w + m, self.tip.1.max(self.y + self.h) + m);
         let shadow_dy = 3.0 * self.dpi;
         let blur = 7.0 * self.dpi;
         for py in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(cv.h) {
@@ -1172,7 +1175,7 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW, EnumDisplayMonitors, GetDC,
         GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
-        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_SINGLELINE,
+        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_SINGLELINE, GetTextFaceW,
         DT_NOPREFIX, DT_WORDBREAK, HBITMAP, HDC, HGDIOBJ, HMONITOR, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, TRANSPARENT,
     };
@@ -1180,7 +1183,7 @@ mod win {
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetLastInputInfo, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
+        GetAsyncKeyState, GetLastInputInfo, RegisterHotKey, VK_LBUTTON, VK_RBUTTON, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
         MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
     };
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
@@ -1188,7 +1191,7 @@ mod win {
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, IsIconic,
         IsWindowVisible, IsZoomed, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
         RegisterClassW, SetCursor, SetWindowPos, ShowWindow, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, WM_HOTKEY, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND,
-        MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+        MA_NOACTIVATE, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
         WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
         WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -1226,6 +1229,12 @@ mod win {
         speech: Mutex<Speech>,
         /// The selected agent's name, for "Chat with Pi".
         agent: Mutex<String>,
+        /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
+        menu_req: Mutex<bool>,
+        /// The chat bubble's window and size (physical px): Luna moves it with her, in the
+        /// same frame, so it never lags behind while she's carried.
+        bubble_hwnd: AtomicIsize,
+        bubble_size: Mutex<(i32, i32)>,
     }
 
     impl Shared {
@@ -1248,6 +1257,21 @@ mod win {
                 s.text = text;
                 s.dur = dur;
             }
+            self.wake();
+        }
+        /// Show the Chat / Orca / Settings bubbles around Luna.
+        pub fn show_menu(&self) {
+            if let Ok(mut m) = self.menu_req.lock() {
+                *m = true;
+            }
+            self.wake();
+        }
+        /// The chat bubble window to carry along with her (0 to stop).
+        pub fn attach_bubble(&self, hwnd: isize, size: (i32, i32)) {
+            if let Ok(mut s) = self.bubble_size.lock() {
+                *s = size;
+            }
+            self.bubble_hwnd.store(hwnd, Ordering::SeqCst);
             self.wake();
         }
         pub fn set_agent(&self, name: &str) {
@@ -1280,7 +1304,27 @@ mod win {
         on_click: Box<dyn Fn() + Send + Sync>,
         on_dropped: Box<dyn Fn(i32, i32) + Send + Sync>,
         on_moment: Box<dyn Fn(Moment) + Send + Sync>,
+        /// A bubble in her menu was clicked: 0 chat, 1 Orca, 2 settings.
+        on_menu: Box<dyn Fn(usize) + Send + Sync>,
     }
+
+    /// The three bubbles that pop out of Luna when you click her.
+    struct Menu {
+        since: Instant,
+        closing: Option<Instant>,
+        /// Button under the pointer, and since when (for the hover spring).
+        hover: Option<(usize, Instant)>,
+        /// The button the pointer just left, easing back.
+        unhover: Option<(usize, Instant)>,
+        pressed: Option<usize>,
+        last_active: Instant,
+        /// Shown above her instead of below (no room under her).
+        above: bool,
+    }
+
+    const MENU_LABELS: [&str; 3] = ["Chat", "Open Orca", "Settings"];
+    /// Segoe Fluent Icons / MDL2 Assets: Message, OpenInNewWindow, Settings.
+    const MENU_ICONS: [&str; 3] = ["\u{E8BD}", "\u{E8A7}", "\u{E713}"];
 
     struct Bubble {
         text: String,
@@ -1339,6 +1383,14 @@ mod win {
         /// The hover label and when it appeared (it fades in).
         label: Option<(String, Instant)>,
         epoch: Instant,
+        menu: Option<Menu>,
+        /// Menu buttons on screen: centre x, centre y, radius (physical px).
+        menu_hits: Vec<(f64, f64, f64)>,
+        /// Where Luna was drawn (x, y, w, h), for telling her apart from her menu.
+        cat_box: (i32, i32, i32, i32),
+        /// The mouse is being tracked for WM_MOUSELEAVE.
+        tracking: bool,
+        bubble_last: (i32, i32, isize),
     }
 
     thread_local! {
@@ -1553,6 +1605,40 @@ mod win {
             now - self.fade_from.1 < Duration::from_millis(320)
         }
 
+        fn open_menu(&mut self, now: Instant) {
+            if self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false) {
+                return;
+            }
+            let (_, cy, _, ch) = self.cat_box;
+            let d = 40.0 * self.dpi;
+            let below_bottom = (cy + ch) as f64 + 10.0 * self.dpi + d + 34.0 * self.dpi;
+            let above = below_bottom > self.area.y + self.area.h;
+            self.menu = Some(Menu { since: now, closing: None, hover: None, unhover: None, pressed: None, last_active: now, above });
+            self.bubble = None; // she stops mid-sentence to listen
+            self.last_key = None;
+        }
+
+        fn close_menu(&mut self, now: Instant) {
+            if let Some(m) = self.menu.as_mut() {
+                if m.closing.is_none() {
+                    m.closing = Some(now);
+                    self.last_key = None;
+                }
+            }
+        }
+
+        fn menu_open(&self) -> bool {
+            self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false)
+        }
+
+        /// Which menu button is at this screen point.
+        fn menu_hit(&self, x: i32, y: i32) -> Option<usize> {
+            if !self.menu_open() {
+                return None;
+            }
+            self.menu_hits.iter().position(|(cx, cy, r)| (x as f64 - cx).hypot(y as f64 - cy) <= r + 2.0)
+        }
+
         fn take_inputs(&mut self, now: Instant) {
             let fresh = self.shared.inputs.lock().map(|i| *i).unwrap_or(self.inputs);
             let size_changed = fresh.size != self.inputs.size;
@@ -1567,6 +1653,12 @@ mod win {
                 self.brain.go_home(p, now);
                 let cb = self.cb.clone();
                 std::thread::spawn(move || (cb.on_dropped)(p.0 as i32, p.1 as i32));
+            }
+            if self.shared.menu_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
+                self.open_menu(now);
+            }
+            if self.inputs.chat_open {
+                self.close_menu(now);
             }
             if let Ok(sp) = self.shared.speech.lock() {
                 if sp.seq != self.speech_seq {
@@ -1600,6 +1692,29 @@ mod win {
             if self.reduced_motion {
                 inputs.wander = false;
             }
+            if self.menu.is_some() {
+                inputs.chat_open = true; // she stays put while her menu is out
+            }
+            // The menu tucks away on its own: after a while untouched, or when you click elsewhere.
+            if let Some(m) = &self.menu {
+                if m.closing.is_none() {
+                    let idle = now - m.last_active > Duration::from_secs(8);
+                    let mut pt = POINT { x: 0, y: 0 };
+                    unsafe { GetCursorPos(&mut pt) };
+                    let mine = self.menu_hit(pt.x, pt.y).is_some() || {
+                        let (x, y, w, h) = self.cat_box;
+                        pt.x >= x && pt.x < x + w && pt.y >= y && pt.y < y + h
+                    };
+                    let clicked_elsewhere = !mine && unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0 };
+                    if idle || clicked_elsewhere || self.dragging {
+                        self.close_menu(now);
+                    }
+                } else if m.closing.map(|c| now - c > Duration::from_millis(260)).unwrap_or(false) {
+                    self.menu = None;
+                    self.menu_hits.clear();
+                    self.last_key = None;
+                }
+            }
             let said = self.brain.tick(now, &inputs, &w);
             if self.bubble.as_ref().map(|b| now > b.until + Duration::from_millis(250)).unwrap_or(false) {
                 self.bubble = None;
@@ -1614,7 +1729,13 @@ mod win {
                 && (self.dragging
                     || self.brain.animating(now)
                     || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
-                    || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false))
+                    || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
+                    || self.menu.as_ref().map(|m| {
+                        now - m.since < Duration::from_millis(700)
+                            || m.closing.is_some()
+                            || m.hover.map(|(_, t)| now - t < Duration::from_millis(500)).unwrap_or(false)
+                            || m.unhover.map(|(_, t)| now - t < Duration::from_millis(500)).unwrap_or(false)
+                    }).unwrap_or(false))
         }
 
         fn next_wait(&self, now: Instant) -> Duration {
@@ -1628,6 +1749,10 @@ mod win {
             // the working dots breathe smoothly (25 fps is plenty for that, and cheap)
             if self.bubble.is_none() && matches!(self.brain.status(&self.inputs), Some(Status::Dots)) {
                 d = d.min(Duration::from_millis(40));
+            }
+            // watch for clicks elsewhere while the menu is out
+            if self.menu.is_some() {
+                d = d.min(Duration::from_millis(50));
             }
             // the hover hint appears after a short rest of the pointer
             if self.brain.hovering && self.label.is_none() {
@@ -1643,8 +1768,16 @@ mod win {
         /// Render text with GDI once, as a coverage mask (a few recent ones are cached).
         /// Short text is centred on one line; longer text wraps, left-aligned.
         fn glyphs(&mut self, text: &str, size: f64, weight: i32) -> Option<(Vec<u8>, i32, i32)> {
+            self.glyphs_in(text, size, weight, &["Segoe UI Variable Text", "Segoe UI"])
+        }
+
+        /// Like `glyphs`, in the first of `faces` that's installed.
+        fn glyphs_in(&mut self, text: &str, size: f64, weight: i32, faces: &[&str]) -> Option<(Vec<u8>, i32, i32)> {
             let key_px = (size * self.dpi * 100.0).round() as i32 * 1000 + weight;
-            if let Some((_, _, m, w, h)) = self.glyph_cache.iter().find(|(t, k, ..)| t == text && *k == key_px) {
+            let ckey = format!("{}|{text}", faces[0]);
+            let text_owned = text.to_string();
+            let text = text_owned.as_str();
+            if let Some((_, _, m, w, h)) = self.glyph_cache.iter().find(|(t, k, ..)| *t == ckey && *k == key_px) {
                 return Some((m.clone(), *w, *h));
             }
             let dpi = self.dpi;
@@ -1655,16 +1788,34 @@ mod win {
                 lf.lfHeight = -((size * dpi).round() as i32);
                 lf.lfWeight = weight;
                 lf.lfQuality = 4; // ANTIALIASED_QUALITY: grayscale edges suit a transparent window
-                let face = wide("Segoe UI Variable Text");
-                lf.lfFaceName[..face.len()].copy_from_slice(&face);
-                let mut font = CreateFontIndirectW(&lf);
-                if font.is_null() {
-                    let face = wide("Segoe UI");
+                // Windows quietly substitutes missing fonts, so check what we actually got.
+                let mut font = std::ptr::null_mut();
+                let mut old_font = std::ptr::null_mut();
+                for (n, f) in faces.iter().enumerate() {
+                    let face = wide(f);
                     lf.lfFaceName = [0; 32];
-                    lf.lfFaceName[..face.len()].copy_from_slice(&face);
-                    font = CreateFontIndirectW(&lf);
+                    let len = face.len().min(31);
+                    lf.lfFaceName[..len].copy_from_slice(&face[..len]);
+                    let candidate = CreateFontIndirectW(&lf);
+                    if candidate.is_null() {
+                        continue;
+                    }
+                    let prev = SelectObject(dc, candidate as HGDIOBJ);
+                    let mut got = [0u16; 32];
+                    let n_got = GetTextFaceW(dc, 32, got.as_mut_ptr()).max(0) as usize;
+                    let got = String::from_utf16_lossy(&got[..n_got.min(32)]).trim_end_matches('\0').to_lowercase();
+                    if got == f.to_lowercase() || n == faces.len() - 1 {
+                        font = candidate;
+                        old_font = prev;
+                        break;
+                    }
+                    SelectObject(dc, prev);
+                    DeleteObject(candidate as HGDIOBJ);
                 }
-                let old_font = SelectObject(dc, font as HGDIOBJ);
+                if font.is_null() {
+                    DeleteDC(dc);
+                    return None;
+                }
                 let max_w = (230.0 * dpi) as i32;
                 let mut one = RECT { left: 0, top: 0, right: 10_000, bottom: 0 };
                 DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut one, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
@@ -1705,10 +1856,10 @@ mod win {
                 out
             };
             if let Some((m, w, h)) = &out {
-                if self.glyph_cache.len() >= 4 {
+                if self.glyph_cache.len() >= 10 {
                     self.glyph_cache.remove(0);
                 }
-                self.glyph_cache.push((text.to_string(), key_px, m.clone(), *w, *h));
+                self.glyph_cache.push((ckey, key_px, m.clone(), *w, *h));
             }
             out
         }
@@ -1766,7 +1917,7 @@ mod win {
             // What appears above her head: something she says, a hover hint, or her status.
             let dpi = self.dpi;
             let status = view.status.map(|(st, _)| st);
-            let hover_ok = self.brain.hovering && !self.dragging && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
+            let hover_ok = self.brain.hovering && !self.dragging && self.menu.is_none() && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
             let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
             let agent = if agent.is_empty() { "your agent".to_string() } else { agent };
             enum Over {
@@ -1811,7 +1962,18 @@ mod win {
                 Some(Over::Pill { text, .. }) => text.to_string(),
                 None => String::new(),
             };
-            let key = (view.clone(), format!("{sig}|{}", self.dark), cx, cy);
+            let menu_sig = self.menu.as_ref().map(|m| {
+                format!(
+                    "{}|{:?}|{:?}|{:?}|{:?}|{}",
+                    ((now - m.since).as_secs_f64() * 120.0).min(200.0) as i32,
+                    m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
+                    m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
+                    m.unhover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
+                    m.pressed,
+                    self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
+                )
+            });
+            let key = (view.clone(), format!("{sig}|{}|{menu_sig:?}", self.dark), cx, cy);
             if self.last_key.as_ref() == Some(&key) {
                 return;
             }
@@ -1867,13 +2029,78 @@ mod win {
                 }
             });
 
+            // the menu: three round bubbles in a row under her (or over her near the bottom)
+            struct Btn {
+                cx: f64,
+                cy: f64,
+                r: f64,
+                scale: f64,
+                opacity: f64,
+            }
+            let mut btns: Vec<Btn> = Vec::new();
+            let mut menu_label: Option<(usize, f64)> = None;
+            if let Some(m) = &self.menu {
+                let d = 40.0 * dpi;
+                let gap = 14.0 * dpi;
+                let a = self.area;
+                let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + 1.5 * d + gap + 8.0 * dpi, (a.x + a.w - 1.5 * d - gap - 8.0 * dpi).max(a.x));
+                let row_y = if m.above { cy as f64 - 10.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 10.0 * dpi + d / 2.0 };
+                let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
+                for i in 0..3 {
+                    let home = (mid + (i as f64 - 1.0) * (d + gap), row_y);
+                    // pop out of her one after another, tuck back in reverse
+                    let (mut p, mut op) = if self.reduced_motion {
+                        (1.0, 1.0)
+                    } else {
+                        let t = (now - m.since).as_secs_f64() - i as f64 * 0.045;
+                        (spring(t), smoothstep(t / 0.12))
+                    };
+                    if let Some(c) = m.closing {
+                        let t = ((now - c).as_secs_f64() - (2 - i) as f64 * 0.03) / 0.16;
+                        let e = smoothstep(t);
+                        p *= 1.0 - 0.35 * e;
+                        op *= 1.0 - e;
+                    }
+                    let mut scale = 0.4 + 0.6 * p;
+                    if let Some((h, t)) = m.hover {
+                        if h == i {
+                            scale *= 1.0 + 0.08 * spring((now - t).as_secs_f64());
+                            menu_label = Some((i, smoothstep((now - t).as_secs_f64() / 0.12) * op));
+                        }
+                    }
+                    if let Some((h, t)) = m.unhover {
+                        if h == i && m.hover.map(|(j, _)| j != i).unwrap_or(true) {
+                            scale *= 1.0 + 0.08 * (1.0 - spring((now - t).as_secs_f64()));
+                        }
+                    }
+                    if m.pressed == Some(i) {
+                        scale *= 0.92;
+                    }
+                    let k_in = 0.25 + 0.75 * p; // slides out from her centre
+                    let c = (origin.0 + (home.0 - origin.0) * k_in, origin.1 + (home.1 - origin.1) * k_in);
+                    btns.push(Btn { cx: c.0, cy: c.1, r: d / 2.0, scale, opacity: op.clamp(0.0, 1.0) });
+                }
+            }
+            self.menu_hits = btns.iter().map(|b| (b.cx, b.cy, b.r * b.scale)).collect();
+
             // window bounds: Luna, plus the bubble and room for its shadow
             let u = (k / 2).max(1);
             let headroom = 12 * u;
             let mut left = cx - 6 * u;
             let mut top = cy - headroom;
             let mut right = cx + cw + 6 * u;
-            let bottom = cy + ch + 2 * u;
+            let mut bottom = cy + ch + 2 * u;
+            if !btns.is_empty() {
+                let m = 16.0 * dpi;
+                let label_room = 34.0 * dpi;
+                for b in &btns {
+                    let r = b.r * 1.1;
+                    left = left.min((b.cx - r - m - 30.0 * dpi).floor() as i32);
+                    right = right.max((b.cx + r + m + 30.0 * dpi).ceil() as i32);
+                    top = top.min((b.cy - r - m - label_room).floor() as i32);
+                    bottom = bottom.max((b.cy + r + m + label_room).ceil() as i32);
+                }
+            }
             if let Some(sh) = &shape {
                 let m = 14.0 * dpi;
                 left = left.min((sh.x - m).floor() as i32);
@@ -1950,6 +2177,67 @@ mod win {
                 }
             }
 
+            // the menu bubbles: glass circles with an icon, a badge on Chat when there's news
+            if !btns.is_empty() {
+                let (dx, dy) = (left as f64, top as f64);
+                let theme = BubbleTheme::new(self.dark);
+                for (i, b) in btns.iter().enumerate() {
+                    if b.opacity <= 0.01 {
+                        continue;
+                    }
+                    let r = b.r;
+                    let sh = BubbleShape {
+                        x: b.cx - dx - r,
+                        y: b.cy - dy - r,
+                        w: 2.0 * r,
+                        h: 2.0 * r,
+                        r,
+                        tip: (b.cx - dx, b.cy - dy),
+                        tail_w: 0.0,
+                        scale: b.scale,
+                        opacity: b.opacity,
+                        dpi,
+                    };
+                    sh.paint(&mut cv, &theme);
+                    if let Some((cov, tw, th)) = self.glyphs_in(MENU_ICONS[i], 15.0, 400, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]) {
+                        let (tx, ty) = (b.cx - dx - tw as f64 / 2.0, b.cy - dy - th as f64 / 2.0);
+                        paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, theme.ink, !self.dark);
+                    }
+                    if i == 0 && (self.inputs.unread || self.inputs.waiting) {
+                        let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
+                        let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
+                        paint_dot(&mut cv, bx, by, 4.5 * dpi * b.scale, theme.surface, b.opacity);
+                        paint_dot(&mut cv, bx, by, 3.4 * dpi * b.scale, col, b.opacity);
+                    }
+                }
+                // what the hovered bubble does, in a small label beside the row
+                if let Some((i, op)) = menu_label {
+                    let above = self.menu.as_ref().map(|m| m.above).unwrap_or(false);
+                    let label = if i == 0 { format!("Chat with {agent}") } else { MENU_LABELS[i].to_string() };
+                    if let Some((cov, tw, th)) = self.glyphs(&label, 11.5, 600) {
+                        let b = &btns[i];
+                        let (pw, ph) = (tw as f64 + 18.0 * dpi, th as f64 + 8.0 * dpi);
+                        let ly = if above { b.cy - b.r - 8.0 * dpi - ph } else { b.cy + b.r + 8.0 * dpi };
+                        let lx = (b.cx - pw / 2.0).clamp(left as f64 + 2.0, right as f64 - pw - 2.0);
+                        let sh = BubbleShape {
+                            x: lx - dx,
+                            y: ly - dy,
+                            w: pw,
+                            h: ph,
+                            r: ph / 2.0,
+                            tip: (lx - dx + pw / 2.0, ly - dy + ph / 2.0),
+                            tail_w: 0.0,
+                            scale: 0.94 + 0.06 * op,
+                            opacity: op,
+                            dpi,
+                        };
+                        sh.paint(&mut cv, &theme);
+                        paint_text(&mut cv, &sh, &cov, tw, th, sh.x + 9.0 * dpi, sh.y + 4.0 * dpi, theme.ink, !self.dark);
+                    }
+                }
+            }
+            self.cat_box = (cx, cy, cw, ch);
+
             unsafe {
                 let s = self.surface.as_ref().unwrap();
                 let screen = GetDC(std::ptr::null_mut());
@@ -1960,6 +2248,20 @@ mod win {
                 let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: fade, AlphaFormat: AC_SRC_ALPHA as u8 };
                 UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA);
                 ReleaseDC(std::ptr::null_mut(), screen);
+            }
+            let bh = self.shared.bubble_hwnd.load(Ordering::SeqCst);
+            if bh != 0 {
+                let (bw_, bh_) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0));
+                if bw_ > 0 {
+                    let a = self.area;
+                    let (x, y, _, _) = crate::util::bubble_spot((cx, cy, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
+                    if (x, y, bh) != self.bubble_last {
+                        self.bubble_last = (x, y, bh);
+                        unsafe {
+                            SetWindowPos(bh as HWND, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                        }
+                    }
+                }
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
@@ -1996,6 +2298,14 @@ mod win {
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 with_state(|s| {
+                    if let Some(i) = s.menu_hit(pt.x, pt.y) {
+                        // pressing a menu bubble, not Luna
+                        if let Some(m) = s.menu.as_mut() {
+                            m.pressed = Some(i);
+                            m.last_active = now;
+                        }
+                        return;
+                    }
                     s.pressed = Some((pt, s.brain.pos));
                     s.dragging = false;
                     s.brain.pressed = true; // instant feedback on press, before release
@@ -2025,11 +2335,26 @@ mod win {
                             s.drag_trail.retain(|(t, _, _)| *t >= cutoff);
                         }
                         false
-                    } else if !s.brain.hovering {
-                        s.brain.set_hover(true, now);
-                        true
                     } else {
-                        false
+                        // over one of her menu bubbles, or over Luna herself?
+                        let hit = s.menu_hit(pt.x, pt.y);
+                        if let Some(m) = s.menu.as_mut() {
+                            if m.hover.map(|(i, _)| i) != hit {
+                                if let Some((i, _)) = m.hover {
+                                    m.unhover = Some((i, now));
+                                }
+                                m.hover = hit.map(|i| (i, now));
+                            }
+                            m.last_active = now;
+                        }
+                        let (x, y, w, h) = s.cat_box;
+                        let on_cat = pt.x >= x && pt.x < x + w && pt.y >= y && pt.y < y + h;
+                        if on_cat != s.brain.hovering {
+                            s.brain.set_hover(on_cat, now);
+                        }
+                        let start = !s.tracking;
+                        s.tracking = true;
+                        start
                     }
                 });
                 fire(said);
@@ -2040,7 +2365,19 @@ mod win {
                 0
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                let mut menu_action = None;
                 let action = with_state(|s| {
+                    if msg == WM_LBUTTONUP {
+                        if let Some(i) = s.menu.as_mut().and_then(|m| m.pressed.take()) {
+                            let mut pt = POINT { x: 0, y: 0 };
+                            GetCursorPos(&mut pt);
+                            if s.menu_hit(pt.x, pt.y) == Some(i) {
+                                s.close_menu(now);
+                                menu_action = Some((i, s.cb.clone()));
+                            }
+                            return None;
+                        }
+                    }
                     s.pressed.take()?;
                     s.brain.pressed = false;
                     if s.dragging {
@@ -2062,7 +2399,18 @@ mod win {
                         Some((false, p, s.cb.clone()))
                     } else if msg == WM_LBUTTONUP {
                         s.brain.hop(now);
-                        Some((true, (0, 0), s.cb.clone()))
+                        if s.inputs.chat_open {
+                            // the chat is open: clicking her closes it (or brings it back to front)
+                            Some((true, (0, 0), s.cb.clone()))
+                        } else {
+                            // otherwise her three bubbles pop out (or tuck away)
+                            if s.menu_open() {
+                                s.close_menu(now);
+                            } else {
+                                s.open_menu(now);
+                            }
+                            None
+                        }
                     } else {
                         None
                     }
@@ -2070,6 +2418,9 @@ mod win {
                 .flatten();
                 if msg == WM_LBUTTONUP {
                     ReleaseCapture(); // may send WM_CAPTURECHANGED; state is no longer borrowed
+                }
+                if let Some((i, cb)) = menu_action {
+                    std::thread::spawn(move || (cb.on_menu)(i));
                 }
                 if let Some((clicked, p, cb)) = action {
                     std::thread::spawn(move || if clicked { (cb.on_click)() } else { (cb.on_dropped)(p.0, p.1) });
@@ -2084,7 +2435,16 @@ mod win {
                 0
             }
             WM_MOUSELEAVE => {
-                with_state(|s| s.brain.set_hover(false, now));
+                with_state(|s| {
+                    s.tracking = false;
+                    s.brain.set_hover(false, now);
+                    if let Some(m) = s.menu.as_mut() {
+                        if let Some((i, _)) = m.hover.take() {
+                            m.unhover = Some((i, now));
+                        }
+                        m.pressed = None;
+                    }
+                });
                 0
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
@@ -2108,6 +2468,7 @@ mod win {
         on_click: impl Fn() + Send + Sync + 'static,
         on_dropped: impl Fn(i32, i32) + Send + Sync + 'static,
         on_moment: impl Fn(Moment) + Send + Sync + 'static,
+        on_menu: impl Fn(usize) + Send + Sync + 'static,
     ) -> Result<Arc<Shared>, String> {
         let shared = Arc::new(Shared {
             inputs: Mutex::new(inputs),
@@ -2116,8 +2477,11 @@ mod win {
             home: Mutex::new(false),
             speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
             agent: Mutex::new(String::new()),
+            menu_req: Mutex::new(false),
+            bubble_hwnd: AtomicIsize::new(0),
+            bubble_size: Mutex::new((0, 0)),
         });
-        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment) });
+        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment), on_menu: Box::new(on_menu) });
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let sh = shared.clone();
         std::thread::Builder::new()
@@ -2196,6 +2560,11 @@ mod win {
                     dark: theme_is_dark(),
                     label: None,
                     epoch: now,
+                    menu: None,
+                    menu_hits: Vec::new(),
+                    cat_box: (0, 0, 0, 0),
+                    tracking: false,
+                    bubble_last: (0, 0, 0),
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
@@ -2651,6 +3020,29 @@ mod bubble_preview {
                     _ => paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, theme.ink, !dark),
                 }
                 x0 += bw + 40.0;
+            }
+            // the three menu bubbles, the middle one hovered, with an unread badge on Chat
+            let (cov_l, lw, lh) = load("label");
+            for i in 0..3 {
+                let r = 20.0 * dpi;
+                let (cx, cy) = (1450.0 + i as f64 * (2.0 * r + 14.0 * dpi), 60.0);
+                let sc = if i == 1 { 1.08 } else { 1.0 };
+                let sh = BubbleShape { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, r, tip: (cx, cy), tail_w: 0.0, scale: sc, opacity: 1.0, dpi };
+                sh.paint(&mut cv, &theme);
+                paint_dot(&mut cv, cx, cy, 5.0 * dpi * sc, theme.ink, 0.85);
+                if i == 0 {
+                    let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
+                    paint_dot(&mut cv, bx, by, 4.5 * dpi, theme.surface, 1.0);
+                    paint_dot(&mut cv, bx, by, 3.4 * dpi, [10, 132, 255], 1.0);
+                }
+                if i == 1 {
+                    let (pw, ph) = (lw as f64 + 18.0 * dpi, lh as f64 + 8.0 * dpi);
+                    let lx = cx - pw / 2.0;
+                    let ly = cy + r * sc + 8.0 * dpi;
+                    let l = BubbleShape { x: lx, y: ly, w: pw, h: ph, r: ph / 2.0, tip: (cx, ly), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
+                    l.paint(&mut cv, &theme);
+                    paint_text(&mut cv, &l, &cov_l, lw, lh, lx + 9.0 * dpi, ly + 4.0 * dpi, theme.ink, !dark);
+                }
             }
             // un-premultiply onto the opaque backdrop and save
             let mut rgba = Vec::with_capacity((w * h * 4) as usize);

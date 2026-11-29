@@ -3,10 +3,12 @@
 A tiny pixel black cat with blue eyes who lives on your Windows desktop and lets you chat
 with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is closed.
 
-- Click Luna (or press **Ctrl+Alt+L**) and a speech bubble springs out of her head: just a
-  text box at first, growing as the conversation does. It follows her if she's moved; only
-  the bubble itself takes clicks. Esc, clicking her again, or clicking away from an empty
-  bubble tucks it back in. "⋯" turns the bottom row into New chat · Orca · Settings.
+- Click Luna and she hops, and three round bubbles pop out of her: **Chat** (with Pi or your
+  chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
+  or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
+- The chat is a speech bubble on her head: just a text box at first, growing as the
+  conversation does, and carried along with her. **‹ Back** (or Esc) always goes one step
+  back, ending at her three bubbles.
 - Drag her anywhere, on any monitor, or give her a flick and she glides to a soft stop.
   She glances toward the pointer when it comes near.
 - She roams the whole screen and across monitors, naps after bursts of activity, hops

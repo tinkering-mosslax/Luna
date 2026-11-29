@@ -355,6 +355,7 @@ textarea::placeholder { color: var(--muted); }
 .caption.more .action-row { opacity: 1; transform: none; pointer-events: auto; }
 .chip {
   min-width: 0;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -468,13 +469,34 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   pointer-events: auto;
 }
 #settings[hidden] { display: flex !important; }
+/* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */
 .sheet-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 8px 10px 6px 6px;
+}
+.sheet-head h2 { grid-column: 2; font-size: 13.5px; margin: 0; font-weight: 650; }
+.back-btn {
+  grid-column: 1;
+  justify-self: start;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 8px 6px 14px;
+  gap: 1px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 4px 9px 4px 3px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.25s var(--spring-soft);
 }
-.sheet-head h2 { font-size: 14px; margin: 0; font-weight: 650; }
+.back-btn svg { width: 16px; height: 16px; stroke-width: 2.2; }
+.back-btn:hover { background: var(--well); }
+.back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
+.icon-btn.back { margin-right: -2px; }
 .sheet-body, .context .picker {
   overflow-y: auto;
   padding: 2px 14px 16px;
@@ -496,6 +518,66 @@ select, input[type="text"], input[type="number"] {
   min-width: 0;
 }
 select option { color: #1d1d22; }
+/* Luna's own dropdowns (Windows draws the native popup badly in a see-through window) */
+.select-wrap { position: relative; }
+.select-wrap select { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.select-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--well);
+  border: 0;
+  border-radius: 10px;
+  padding: 7px 8px 7px 10px;
+  box-shadow: inset 0 0 0 1px var(--hair);
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.select-btn:hover { background: var(--hair); }
+.select-btn[aria-expanded="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+.select-btn span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-btn svg { width: 14px; height: 14px; flex: none; opacity: 0.6; transition: transform 0.3s var(--spring-soft); }
+.select-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.select-list {
+  position: absolute;
+  z-index: 50;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--tint-strong);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 10px 28px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.1);
+  transform-origin: 50% 0;
+  animation: list-in 0.22s var(--spring-soft) both;
+}
+.select-list.up { transform-origin: 50% 100%; }
+@keyframes list-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } }
+.select-list.up { animation-name: list-in-up; }
+@keyframes list-in-up { from { opacity: 0; transform: translateY(4px) scale(0.97); } }
+.select-list .grp { font-size: 10.5px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 7px 9px 3px; }
+.select-list .opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--text);
+}
+.select-list .opt span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-list .opt .tick { width: 14px; height: 14px; flex: none; color: var(--accent-text); stroke-width: 2.4; visibility: hidden; }
+.select-list .opt[aria-selected="true"] .tick { visibility: visible; }
+.select-list .opt[aria-selected="true"] { font-weight: 600; }
+.select-list .opt.active { background: var(--accent); color: var(--accent-ink); }
+.select-list .opt.active .tick { color: var(--accent-ink); }
+.select-list .opt[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
