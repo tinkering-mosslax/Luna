@@ -423,6 +423,7 @@ fn start_follower(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut placed = None;
+        #[allow(unused_mut)]
         let mut ignoring = false;
         while let Some(w) = app.get_webview_window("chat") {
             let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
