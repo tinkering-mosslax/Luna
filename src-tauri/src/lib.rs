@@ -1064,6 +1064,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    util::log(&format!("Luna {} starting", env!("CARGO_PKG_VERSION")));
+    // a crash leaves a note in the log instead of vanishing silently
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        util::log(&format!("crashed: {info}"));
+        default_hook(info);
+    }));
     let walk_state = Arc::new(WalkShared::default());
     walk_state.set_target(None, Some(60.0));
     let walk_for_setup = walk_state.clone();
@@ -1189,7 +1196,30 @@ pub fn run() {
                 }
                 start_walker(handle.clone(), walk_for_setup.clone());
             }
-            build_tray(&handle)?;
+            // At sign-in Windows starts Luna before the taskbar is ready, so adding the tray
+            // icon can fail at first. That must never stop her: keep trying in the background.
+            if let Err(e) = build_tray(&handle) {
+                util::log(&format!("tray icon not ready yet ({e}); retrying"));
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    for attempt in 1..=90 {
+                        std::thread::sleep(Duration::from_secs(2));
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let h2 = h.clone();
+                        let _ = h.run_on_main_thread(move || {
+                            let _ = tx.send(build_tray(&h2).map_err(|e| e.to_string()));
+                        });
+                        match rx.recv_timeout(Duration::from_secs(5)) {
+                            Ok(Ok(())) => {
+                                util::log(&format!("tray icon added (attempt {attempt})"));
+                                return;
+                            }
+                            Ok(Err(e)) if attempt == 90 => util::log(&format!("tray icon gave up: {e}")),
+                            _ => {}
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

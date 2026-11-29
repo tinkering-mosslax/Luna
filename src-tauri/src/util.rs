@@ -457,3 +457,18 @@ pub fn system_scale() -> f64 {
     }
     1.0
 }
+
+/// Append a line to Luna's log (%APPDATA%\luna\luna.log), kept small. For start-up
+/// problems that would otherwise leave no trace (Luna has no console).
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let Some(dir) = dirs::config_dir().map(|d| d.join("luna")) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("luna.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("luna.old.log"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
+}
