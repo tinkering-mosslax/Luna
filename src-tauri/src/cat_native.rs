@@ -161,6 +161,10 @@ const HOP_LEN: f64 = 0.5;
 const HEART_LEN: f64 = 1.4;
 const DUST_LEN: f64 = 0.45;
 const AWAY_SECS: f64 = 300.0;
+/// Largest window move per frame she'll ride along with (a hand-drag is smaller than this).
+const RIDE_MAX_STEP: f64 = 90.0;
+/// How far she'll hop onto a window in one go (further away, she ignores it for now).
+const JUMP_REACH: f64 = 520.0;
 
 pub struct Brain {
     pub pos: (f64, f64),
@@ -446,8 +450,12 @@ impl Brain {
                 let near = x.clamp(lo, hi);
                 let tx = (near + self.range(-80.0, 80.0) * w.dpi).clamp(lo, hi);
                 let ty = Self::surface_y(&fg, w);
-                self.start_jump(now, (tx, ty), Some(fg), w);
-                return;
+                // Only a hop she could plausibly make from here, on the same screen.
+                let same_screen = Self::screen_of((tx, ty), w) == Self::screen_of((x, y), w);
+                if same_screen && (tx - x).hypot(ty - y) <= JUMP_REACH * w.dpi {
+                    self.start_jump(now, (tx, ty), Some(fg), w);
+                    return;
+                }
             }
         }
         if r < 0.82 {
@@ -533,15 +541,23 @@ impl Brain {
         if let (Some(on), true) = (self.on, matches!(self.motion, Motion::Still | Motion::Walk { .. })) {
             match w.perch_now {
                 Some(s) => {
-                    if s != on {
-                        let (dx, dy) = (s.left - on.left, s.top - on.top);
+                    let (dx, dy) = (s.left - on.left, s.top - on.top);
+                    let resized = (s.right - s.left - (on.right - on.left)).abs() > 2.0;
+                    // Someone dragging the window moves it a little every frame; she rides along.
+                    // A big jump (an app resizing or repositioning itself) would teleport her,
+                    // so instead she stays exactly where she is, a little startled.
+                    if s != on && (dx.hypot(dy) > RIDE_MAX_STEP * w.dpi || (resized && dy.abs() > 2.0)) {
+                        self.on = None;
+                        if let Motion::Walk { .. } = self.motion {
+                            self.motion = Motion::Still;
+                            self.v = 0.0;
+                        }
+                        said.push(Moment::Startled);
+                    } else if s != on {
                         self.pos.0 += dx;
                         self.pos.1 = Self::surface_y(&s, w);
                         if let Motion::Walk { tx, ty } = self.motion {
                             self.motion = Motion::Walk { tx: tx + dx, ty: ty + dy };
-                        }
-                        if dx.hypot(dy) > 30.0 * w.dpi {
-                            said.push(Moment::Startled);
                         }
                         self.on = Some(s);
                         self.last_ride = Some(now);
@@ -894,11 +910,12 @@ mod win {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetLastInputInfo, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, TME_LEAVE, TRACKMOUSEEVENT,
     };
-    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, IsIconic,
         IsWindowVisible, IsZoomed, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetCursor, ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_HAND, MA_NOACTIVATE, MSG,
+        RegisterClassW, SetCursor, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND,
+        MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
         PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
         WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
         WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -1026,6 +1043,12 @@ mod win {
         last_env: Instant,
         last_quiet: Instant,
         hidden: bool,
+        /// The window itself is hidden (after the fade-out finished).
+        window_hidden: bool,
+        quiet_since: Option<Instant>,
+        fade_from: (f64, Instant),
+        /// Foreground window and when it was last seen changing.
+        fg_seen: Option<(Surface, Instant)>,
     }
 
     thread_local! {
@@ -1068,7 +1091,9 @@ mod win {
             if SHQueryUserNotificationState(&mut s) != 0 {
                 return false;
             }
-            s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
+            // Not QUNS_BUSY: that's also reported for any full-screen window, including the
+            // screenshot overlay and many app launch screens.
+            s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
         }
     }
 
@@ -1159,7 +1184,22 @@ mod win {
             }
             self.last_env = now;
             self.user_idle = user_idle_secs();
-            self.fg = window_surface(unsafe { GetForegroundWindow() });
+            // A window only counts as somewhere to sit once it has stopped moving/resizing
+            // for a moment (apps often reposition themselves right after opening).
+            let fg = window_surface(unsafe { GetForegroundWindow() });
+            match (fg, self.fg_seen) {
+                (Some(f), Some((seen, since))) if seen == f => {
+                    self.fg = (now - since >= Duration::from_millis(1500)).then_some(f);
+                }
+                (Some(f), _) => {
+                    self.fg_seen = Some((f, now));
+                    self.fg = None;
+                }
+                (None, _) => {
+                    self.fg_seen = None;
+                    self.fg = None;
+                }
+            }
             self.area = monitor_area(monitor_at(self.brain.pos.0, self.brain.pos.1));
             if now - self.last_quiet > Duration::from_secs(2) {
                 self.last_quiet = now;
@@ -1169,13 +1209,41 @@ mod win {
                     self.screens = screens;
                     self.n_screens = n;
                 }
-                let quiet = quiet_mode();
-                if quiet != self.hidden {
-                    self.hidden = quiet;
-                    self.last_key = None;
-                    unsafe { ShowWindow(self.hwnd, if quiet { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+                // Step aside only for a real full-screen game/video or a presentation, and only
+                // once it has lasted a few seconds (screenshots and app launches are brief).
+                if quiet_mode() {
+                    let since = *self.quiet_since.get_or_insert(now);
+                    if !self.hidden && now - since >= Duration::from_secs(3) {
+                        self.hidden = true;
+                        self.fade_from = (self.fade_value(now), now);
+                    }
+                } else {
+                    self.quiet_since = None;
+                    if self.hidden {
+                        self.hidden = false;
+                        self.fade_from = (self.fade_value(now), now);
+                        unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+                    }
+                }
+                // Some apps put themselves "always on top"; make sure Luna stays above them.
+                if !self.hidden {
+                    unsafe {
+                        SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                    }
                 }
             }
+        }
+
+        /// Current opacity 0..1, easing toward shown or hidden over 300 ms.
+        fn fade_value(&self, now: Instant) -> f64 {
+            let (from, t0) = self.fade_from;
+            let to = if self.hidden { 0.0 } else { 1.0 };
+            let t = ((now - t0).as_secs_f64() / 0.3).min(1.0);
+            from + (to - from) * smoothstep(t)
+        }
+
+        fn fading(&self, now: Instant) -> bool {
+            now - self.fade_from.1 < Duration::from_millis(320)
         }
 
         fn take_inputs(&mut self, now: Instant) {
@@ -1207,7 +1275,18 @@ mod win {
         fn step(&mut self, now: Instant) -> Vec<Moment> {
             self.poll_environment(now, false);
             if self.hidden {
+                if self.fading(now) {
+                    self.last_key = None;
+                    self.draw(now);
+                } else if !self.window_hidden {
+                    self.window_hidden = true;
+                    unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+                }
                 return vec![];
+            }
+            self.window_hidden = false;
+            if self.fading(now) {
+                self.last_key = None; // the picture is the same but its opacity isn't
             }
             let w = self.world();
             let said = self.brain.tick(now, &self.inputs, &w);
@@ -1219,7 +1298,8 @@ mod win {
         }
 
         fn animating(&self, now: Instant) -> bool {
-            !self.hidden
+            self.fading(now)
+                || !self.hidden
                 && (self.dragging
                     || self.brain.animating(now)
                     || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(220) || now > b.until).unwrap_or(false))
@@ -1475,7 +1555,8 @@ mod win {
                 let dst = POINT { x: left, y: top };
                 let size = SIZE { cx: ww, cy: wh };
                 let src = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let fade = (self.fade_value(now) * 255.0).round().clamp(0.0, 255.0) as u8;
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: fade, AlphaFormat: AC_SRC_ALPHA as u8 };
                 UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA);
                 ReleaseDC(std::ptr::null_mut(), screen);
             }
@@ -1677,6 +1758,10 @@ mod win {
                     last_env: now - Duration::from_secs(1),
                     last_quiet: now - Duration::from_secs(3),
                     hidden: false,
+                    window_hidden: false,
+                    quiet_since: None,
+                    fade_from: (0.0, now),
+                    fg_seen: None,
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
@@ -1852,13 +1937,17 @@ mod tests {
         assert!(landed, "never hopped onto the window");
         assert!((b.pos.1 - (400.0 - 60.0 + 4.0)).abs() < 0.5, "sits on the top edge: {:?}", b.pos);
 
-        // dragging the window carries her along
-        let moved = Surface { left: 600.0, top: 450.0, right: 1400.0, ..fg };
+        // dragging the window (small steps every frame) carries her along
         let x_before = b.pos.0;
-        now += Duration::from_millis(16);
-        b.tick(now, &i, &world(Some(moved), Some(moved)));
+        let mut moved = fg;
+        for _ in 0..10 {
+            moved = Surface { left: moved.left + 10.0, top: moved.top + 5.0, right: moved.right + 10.0, ..moved };
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &world(Some(moved), Some(moved)));
+        }
         assert!((b.pos.0 - (x_before + 100.0)).abs() < 0.5);
         assert!((b.pos.1 - (450.0 - 60.0 + 4.0)).abs() < 0.5);
+        assert!(b.perched().is_some());
 
         // window closes → she stays right there, a little startled
         let here = b.pos;
@@ -1907,6 +1996,46 @@ mod tests {
         now += Duration::from_millis(50);
         b.tick(now, &i, &w);
         assert_eq!(b.rest, Rest::Sit);
+    }
+
+    #[test]
+    fn a_window_that_jumps_doesnt_teleport_her() {
+        // An app repositioning/resizing itself (e.g. a game launcher growing from its
+        // splash screen) must not carry her through the air; she stays put instead.
+        let t0 = Instant::now();
+        let mut b = Brain::new((800.0, 340.0), t0, 3);
+        let i = Inputs { wander: false, ..inputs() };
+        let fg = Surface { id: 9, left: 500.0, top: 400.0, right: 1300.0 };
+        let w = world(Some(fg), Some(fg));
+        b.start_drag(t0);
+        b.pos = (800.0, 400.0 - 60.0 + 4.0);
+        b.drop_at(t0, &w);
+        assert!(b.perched().is_some());
+        let here = b.pos;
+        let jumped = Surface { left: 200.0, top: 120.0, right: 1700.0, ..fg };
+        let said = b.tick(t0 + Duration::from_millis(16), &i, &world(Some(jumped), Some(jumped)));
+        assert_eq!(b.pos, here, "she moved with the jump");
+        assert!(b.perched().is_none());
+        assert!(said.contains(&Moment::Startled));
+    }
+
+    #[test]
+    fn only_hops_onto_windows_within_reach() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((100.0, 980.0), t0, 11);
+        let i = inputs();
+        // a window far across the screen
+        let far = Surface { id: 4, left: 1500.0, top: 150.0, right: 1900.0 };
+        let mut now = t0;
+        for _ in 0..3000 {
+            now += Duration::from_millis(16);
+            let before = b.pos;
+            b.tick(now, &i, &world(Some(far), b.perched().map(|_| far)));
+            if let Motion::Jump(j) | Motion::Crouch { jump: j, .. } = b.motion {
+                let d = (j.to.0 - j.from.0).hypot(j.to.1 - j.from.1);
+                assert!(d <= JUMP_REACH + 1.0, "hopped {d} px from {before:?}");
+            }
+        }
     }
 
     #[test]
