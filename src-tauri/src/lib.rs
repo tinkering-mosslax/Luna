@@ -393,6 +393,16 @@ fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
     Some((x, y, Anchor { side: if above { "above" } else { "below" }, tail }))
 }
 
+/// Keep the chat bubble the same size on every screen, like Luna: Windows rescales a
+/// window for each screen's display scaling, so counter-zoom its page and hold its size in
+/// real pixels to what your main display's scaling gives.
+fn fit_bubble_scale(w: &WebviewWindow) {
+    let sys = util::system_scale();
+    let s = w.scale_factor().unwrap_or(sys);
+    let _ = w.set_zoom(sys / s);
+    let _ = w.set_size(tauri::Size::Physical(PhysicalSize::new((BUBBLE_W * sys).round() as u32, (BUBBLE_H * sys).round() as u32)));
+}
+
 /// The bubble's own rectangle inside its window (logical pixels), reported by the page.
 static BUBBLE_HIT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 
@@ -420,11 +430,19 @@ fn start_follower(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut placed = None;
+        let mut last_scale = 0.0;
         #[allow(unused_mut, unused_variables)]
         let mut ignoring = false;
         while let Some(w) = app.get_webview_window("chat") {
             if PREWARMED.load(std::sync::atomic::Ordering::SeqCst) {
                 break; // hidden: nothing to follow (it restarts when shown)
+            }
+            // moved onto a screen with other scaling: keep the bubble exactly the same size
+            let sc = w.scale_factor().unwrap_or(1.0);
+            if (sc - last_scale).abs() > 0.001 {
+                last_scale = sc;
+                fit_bubble_scale(&w);
+                placed = None;
             }
             let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
             let actual = w.outer_position().ok().map(|p| (p.x, p.y));
@@ -446,7 +464,8 @@ fn start_follower(app: &AppHandle) {
             {
                 let hit = *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner());
                 if let (Some((rx, ry, rw, rh)), Some((px, py)), Some(c)) = (hit, actual, util::cursor_pos()) {
-                    let s = w.scale_factor().unwrap_or(1.0);
+                    // the page's pixels are the main display's scale (see fit_bubble_scale)
+                    let s = util::system_scale();
                     let (lx, ly) = ((c.0 - px) as f64 / s, (c.1 - py) as f64 / s);
                     let inside = lx >= rx && lx <= rx + rw && ly >= ry && ly <= ry + rh;
                     if inside == ignoring {
@@ -561,6 +580,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
         b = b.position(x as f64 / sc, y as f64 / sc);
     }
     let win = b.build().map_err(|e| e.to_string())?;
+    fit_bubble_scale(&win);
     if let Some((x, y, _)) = place {
         let _ = win.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
     }

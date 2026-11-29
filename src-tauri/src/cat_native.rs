@@ -1362,7 +1362,7 @@ mod win {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::HiDpi::{
-        GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+        GetDpiForSystem, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetLastInputInfo, RegisterHotKey, VK_LBUTTON, VK_RBUTTON, ReleaseCapture, SetCapture, TrackMouseEvent, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
@@ -1796,19 +1796,11 @@ mod win {
             self.k as f64 / 3.0
         }
 
-        /// The display scale of the screen she's on (125% = 1.25). Read from the monitor itself,
-        /// so it's right whichever screen she started on and wherever she's been since.
+        /// The one display scale Luna sizes herself by: your main display's (125% = 1.25).
+        /// The same on every screen, so she never changes size when she moves between them.
         fn screen_dpi(&self) -> f64 {
-            let (w, h) = self.cat_size();
-            let mon = unsafe { MonitorFromPoint(POINT { x: (self.brain.pos.0 + w / 2.0) as i32, y: (self.brain.pos.1 + h / 2.0) as i32 }, MONITOR_DEFAULTTONEAREST) };
-            let (mut x, mut y) = (0u32, 0u32);
-            let ok = unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y) } == 0 && x > 0;
-            if ok {
-                x as f64 / 96.0
-            } else {
-                let d = unsafe { GetDpiForWindow(self.hwnd) };
-                if d == 0 { 1.0 } else { d as f64 / 96.0 }
-            }
+            let d = unsafe { GetDpiForSystem() };
+            if d == 0 { 1.0 } else { d as f64 / 96.0 }
         }
 
         fn cat_size(&self) -> (f64, f64) {

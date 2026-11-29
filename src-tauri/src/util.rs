@@ -444,3 +444,16 @@ mod orca_cli_tests {
         assert_eq!(count_agents(&json!({"ok": true})), usize::MAX);
     }
 }
+
+/// Your main display's scaling (125% = 1.25): the one scale Luna and her bubbles use on
+/// every screen, so they never change size when moving between screens.
+pub fn system_scale() -> f64 {
+    #[cfg(windows)]
+    {
+        let d = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
+        if d > 0 {
+            return d as f64 / 96.0;
+        }
+    }
+    1.0
+}
