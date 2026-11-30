@@ -126,6 +126,7 @@ cargo test -- --ignored --test-threads=1       # uses the real claude / pi CLIs
 
 ## Credits
 
-Luna's speech bubbles use [Nunito](https://github.com/googlefonts/nunito) by the Nunito Project
-Authors, under the SIL Open Font License 1.1 (`src-tauri/fonts/Nunito-OFL.txt`, also shipped
+Luna uses [Manrope](https://github.com/sharanda/manrope) by the Manrope Project Authors and
+[Silkscreen](https://kottke.org/plus/type/silkscreen/) by Jason Kottke, both under the SIL Open
+Font License 1.1 (`ui/fonts/*-OFL.txt`, also shipped
 next to the app).

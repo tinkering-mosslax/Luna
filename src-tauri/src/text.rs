@@ -1,4 +1,4 @@
-//! Luna's words, drawn by Luna herself from her bundled typeface (Nunito, SIL Open Font
+//! Luna's words, drawn by Luna herself from her bundled typeface (Manrope, SIL Open Font
 //! License). Pure Rust, so exactly what you see on Windows can be rendered and checked in
 //! tests on any machine.
 //!
@@ -9,11 +9,11 @@
 
 use std::sync::OnceLock;
 
-static NUNITO: &[u8] = include_bytes!("../fonts/LunaNunitoSemiBold.ttf");
+static MANROPE: &[u8] = include_bytes!("../fonts/LunaManrope.ttf");
 
 fn font() -> Option<&'static fontdue::Font> {
     static F: OnceLock<Option<fontdue::Font>> = OnceLock::new();
-    F.get_or_init(|| fontdue::Font::from_bytes(NUNITO, fontdue::FontSettings::default()).ok()).as_ref()
+    F.get_or_init(|| fontdue::Font::from_bytes(MANROPE, fontdue::FontSettings::default()).ok()).as_ref()
 }
 
 /// A coverage mask (0..255 per pixel) of laid-out text.
@@ -61,10 +61,13 @@ pub fn render_with(text: &str, px: f64, max_w: f64, style: Style) -> Option<Text
     let SS: f64 = style.supersample.max(1.0);
     let f = font()?;
     let size = (px * SS) as f32;
+    // small text reads better with a touch of extra letter spacing and a little more room
+    // between words (Manrope is set tight, for display sizes)
+    let (track, word) = (size as f64 * 0.012, size as f64 * 0.06);
     let adv = |a: char, b: Option<char>| -> f64 {
         let m = f.metrics(a, size).advance_width as f64;
         let k = b.and_then(|b| f.horizontal_kern(a, b, size)).unwrap_or(0.0) as f64;
-        m + k
+        m + k + track + if a == ' ' { word } else { 0.0 }
     };
     let width_of = |s: &str| -> f64 {
         let cs: Vec<char> = s.chars().collect();
@@ -212,13 +215,11 @@ mod preview {
     #[ignore]
     fn text_styles() {
         let dir = std::env::var("LUNA_PREVIEW_DIR").unwrap();
-        let rows: Vec<(Style, f64, &str)> = vec![
-            (Style::SMOOTH, 1.0, "Good evening. I'm right here. Pi is working on it…"),
-            (Style::CRISP, 1.0, "Good evening. I'm right here. Pi is working on it…"),
-            (Style::SMOOTH, 4.0 / 3.0, "Good evening. I'm right here."),
-            (Style::CRISP, 4.0 / 3.0, "Good evening. I'm right here."),
-        ];
-        let (w, h) = (520usize, 150usize);
+        let even = Style { supersample: 1.0, snap: false, contrast: 1.25 };
+        let even3 = Style { supersample: 3.0, snap: false, contrast: 1.25 };
+        let t = "Good evening. I'm right here. Pi: and I fixed it";
+        let rows: Vec<(Style, f64, &str)> = vec![(Style::CRISP, 1.0, t), (even, 1.0, t), (even3, 1.0, t), (even3, 4.0 / 3.0, t)];
+        let (w, h) = (560usize, 120usize);
         let mut img = vec![[34u8, 34, 39]; w * h];
         let mut y = 8;
         for (st, ui, t) in rows {

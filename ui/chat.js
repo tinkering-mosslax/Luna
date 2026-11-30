@@ -794,7 +794,7 @@
     setTimeout(() => {
       shown = false;
       invoke("tuck_away", { keep: !!els.input.value.trim() }).catch(() => win.close());
-    }, reduced.matches ? 0 : 340);
+    }, reduced.matches ? 0 : 430);
   }
   listen("bubble-close", closeBubble);
 
@@ -1168,11 +1168,12 @@
     // one continuous motion: the bubble sinks into Luna, and halfway through her three
     // bubbles start popping out, so there's never a gap with nothing on screen
     bubbleEl.classList.add("settle");
-    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 140);
+    // her bubbles start coming out as the glass reaches her
+    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 260);
     setTimeout(() => {
       shown = false;
       invoke("back_to_menu").catch(() => win.close());
-    }, 340);
+    }, 430);
   };
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so

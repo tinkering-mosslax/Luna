@@ -4,13 +4,11 @@
    Clicks outside the bubble go straight through to whatever is underneath (window region). */
 
 :root {
-  /* Solid under all text: Windows only draws its sharpest text (ClearType) on an opaque
-     background, and a see-through one turns it off. Luna's own little bubbles, which she
-     draws herself, stay see-through. */
-  --surface: #f6f6f8;
+  /* see-through glass, kept dark enough under the text that it stays easy to read */
+  --surface: rgba(246, 246, 249, 0.74);
   --focus: rgba(28, 28, 33, 0.42);
   --tint-strong: rgba(250, 250, 252, 0.94);
-  --sheet: #f2f2f5;
+  --sheet: rgba(242, 242, 246, 0.82);
   --group: #ffffff;
   --edge: rgba(0, 0, 0, 0.2);
   --rim: rgba(255, 255, 255, 0.95);
@@ -44,14 +42,15 @@
   --fs-small: 12.5px;  /* hints, descriptions, secondary */
   --fs-label: 12px;    /* section labels, status */
   --fs-mono: 12.5px;   /* code, commands */
+  --pixel: "Silkscreen", "Manrope", monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface: #161619;
+    --surface: rgba(16, 16, 20, 0.7);
     --focus: rgba(255, 255, 255, 0.55);
     --tint-strong: rgba(30, 30, 34, 0.96);
-    --sheet: #161619;
+    --sheet: rgba(16, 16, 20, 0.8);
     --group: #212126;
     --edge: rgba(255, 255, 255, 0.2);
     --rim: rgba(255, 255, 255, 0.16);
@@ -75,9 +74,9 @@ html, body {
   height: 100%;
   background: transparent;
   color: var(--text);
-  /* Windows' own UI font: built for its screens, so the chat is as sharp as the rest of
-     Windows. (Luna's own words, which she draws herself, are in Nunito.) */
-  font: var(--fs-read)/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* Manrope for everything you read (her speech bubbles too); Silkscreen, a pixel face,
+     for titles and section headings, in the spirit of her pixel art. */
+  font: 500 var(--fs-read)/1.5 "Manrope", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   overflow: clip; /* never scrolled programmatically (e.g. when an input gets focus) */
@@ -152,8 +151,13 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] .bubble { --morph-from: -11px calc(100% - var(--tail-x) - 20px) calc(100% - 26px) calc(var(--tail-x) - 20px); }
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop { animation: morph-in 0.5s var(--apple) both, fade-in 0.14s var(--enter) both; }
+.bubble.pop .clip > * { animation: contents-in 0.5s var(--move) both; }
+/* the words leave first (0.1 s); only then does the empty glass go back into her */
+.bubble.closing .clip > *, .bubble.settle .clip > * { animation: contents-out 0.1s var(--move) both; }
+@keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
+@keyframes contents-out { to { opacity: 0; } }
 /* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker */
-.bubble.closing, .bubble.settle { animation: morph-out 0.34s var(--apple) both, fade-out 0.16s 0.18s var(--exit) both; }
+.bubble.closing, .bubble.settle { animation: morph-out 0.32s 0.1s var(--apple) both, fade-out 0.12s 0.28s var(--exit) both; }
 /* Settings opened from Luna's bubbles stands alone: the chat isn't underneath it */
 .bubble.solo-settings .content { visibility: hidden; }
 .bubble.solo-settings .content > * { filter: none !important; }
@@ -241,7 +245,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   font: var(--fs-label)/1.4 "Cascadia Code", Consolas, ui-monospace, monospace;
   color: var(--muted);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--hair);
 }
 .tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -306,7 +310,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 /* ---------- buttons ---------- */
 .btn {
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   padding: 5px 13px;
   background: var(--well);
   box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft);
@@ -410,7 +414,7 @@ textarea::placeholder { color: var(--muted); }
   gap: 3px;
   padding: 3px 6px 3px 7px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
@@ -498,7 +502,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   align-items: center;
   padding: 8px 10px 6px 6px;
 }
-.sheet-head h2 { grid-column: 2; font-size: var(--fs-read); margin: 0; font-weight: 600; }
+.sheet-head h2 { grid-column: 2; margin: 0; font: 400 12px/1 var(--pixel); text-transform: uppercase; letter-spacing: 0.08em; }
 .back-btn {
   grid-column: 1;
   justify-self: start;
@@ -511,7 +515,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   font-size: var(--fs-ui);
   font-weight: 600;
   padding: 4px 9px 4px 3px;
-  border-radius: 999px;
+  border-radius: 8px;
   cursor: pointer;
   transition: background 0.2s, transform 0.16s var(--move);
 }
@@ -622,7 +626,7 @@ select option { color: #1d1d22; }
 .agent-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 .agent-pills button {
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   padding: 5px 12px;
   font-size: var(--fs-ui);
   font-weight: 600;
@@ -661,11 +665,13 @@ select option { color: #1d1d22; }
   align-items: center;
   gap: 10px;
   margin: 18px 2px 4px;
-  font-size: var(--fs-small);
-  font-weight: 600;
+  font: 400 11px/1 var(--pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--muted);
 }
-.group-title::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
+/* the rule is drawn in pixel dashes */
+.group-title::after { content: ""; flex: 1; height: 1px; background: linear-gradient(to right, var(--hair) 50%, transparent 0) 0 0 / 4px 1px repeat-x; }
 .group-title:first-child { margin-top: 4px; }
 .group-note { margin: 2px 10px 0; font-size: var(--fs-small); color: var(--muted); }
 .group-note:empty { display: none; }
@@ -718,10 +724,10 @@ button.item-action { width: 100%; border: 0; background: none; font: inherit; fo
 input.toggle, .group.radios input[type="radio"] {
   appearance: none;
   flex: none;
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   margin: 0 3px;
-  border-radius: 50%;
+  border-radius: 2px; /* a pixel, not a dot */
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--muted);
   cursor: pointer;
@@ -736,6 +742,6 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 
 /* size: small chips, like the agent chips */
 .group .item .segmented { display: flex; gap: 4px; padding: 0; background: none; max-width: none; flex: none; }
-.group .item .segmented button { border-radius: 999px; padding: 4px 11px; background: var(--hair); color: var(--muted); }
+.group .item .segmented button { border-radius: 8px; padding: 4px 11px; background: var(--hair); color: var(--muted); }
 /* chosen = her accent, the same as the chosen agent */
 .group .item .segmented button[aria-checked="true"] { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: none; }

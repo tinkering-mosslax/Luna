@@ -1916,16 +1916,13 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Luna's own typeface (Nunito, SIL Open Font License; see fonts/Nunito-OFL.txt), made
-    /// available to this process only.
-    static NUNITO_SEMIBOLD: &[u8] = include_bytes!("../fonts/LunaNunitoSemiBold.ttf");
-    static NUNITO_BOLD: &[u8] = include_bytes!("../fonts/LunaNunitoBold.ttf");
+    /// Luna's typeface (Manrope, SIL Open Font License; see fonts/Manrope-OFL.txt), made
+    /// available to this process only (for the rare text Windows draws for her).
+    static MANROPE: &[u8] = include_bytes!("../fonts/LunaManrope.ttf");
     fn load_fonts() {
         use windows_sys::Win32::Graphics::Gdi::AddFontMemResourceEx;
-        for f in [NUNITO_SEMIBOLD, NUNITO_BOLD] {
-            let n = 0u32;
-            unsafe { AddFontMemResourceEx(f.as_ptr() as *const _, f.len() as u32, std::ptr::null(), &n) };
-        }
+        let n = 0u32;
+        unsafe { AddFontMemResourceEx(MANROPE.as_ptr() as *const _, MANROPE.len() as u32, std::ptr::null(), &n) };
     }
 
     /// The icon Windows shows for a program, as straight RGBA (64 px).
@@ -2445,8 +2442,7 @@ mod win {
                 self.glyph_cache.push((ckey, key_px, m.cov.clone(), m.w, m.h));
                 return Some((m.cov, m.w, m.h));
             }
-            let luna = if weight >= 600 { "Luna Nunito Bold" } else { "Luna Nunito SemiBold" };
-            self.glyphs_in(text, size, weight, &[luna, "Segoe UI Variable Text", "Segoe UI"])
+            self.glyphs_in(text, size, weight, &["Luna Manrope", "Segoe UI Variable Text", "Segoe UI"])
         }
 
         /// Like `glyphs`, in the first of `faces` that's installed.
