@@ -728,7 +728,10 @@ fn show_luna_menu(app: AppHandle) {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn menu_action(app: &AppHandle, i: usize) {
     match i {
-        99 => prewarm_bubble(app),
+        99 => {
+            prewarm_bubble(app);
+            warm_site_pages(app);
+        }
         0 => {
             let _ = open_bubble(app, "chat");
         }
@@ -750,6 +753,17 @@ fn menu_action(app: &AppHandle, i: usize) {
                 let name = shortcut_at(app, k - 3).map(|s| s.name).unwrap_or_default();
                 let _ = web_window(app, &url, &name);
             }
+        }
+    }
+}
+
+/// The sites in your bubbles, loaded (hidden) ahead of time, so their widgets are ready,
+/// signed-in state and all, the moment you open one.
+fn warm_site_pages(app: &AppHandle) {
+    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
+    for sc in shortcuts {
+        if let widgets::Widget::Web { url } = widget_of(&sc) {
+            let _ = web_window(app, &url, &sc.name);
         }
     }
 }
@@ -1222,8 +1236,9 @@ fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri::Window, S
             let w3 = w2.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(150));
-                if !w3.is_focused().unwrap_or(false) {
+                if !w3.is_focused().unwrap_or(false) && w3.is_visible().unwrap_or(false) {
                     let _ = w3.hide();
+                    page_put_away(w3.app_handle(), &w3);
                 }
             });
         }
@@ -1240,11 +1255,6 @@ fn bring_page_home(app: &AppHandle, url: &str) {
         if !widgets::same_site(now.as_str(), url) {
             if let Ok(home) = url.parse() {
                 let _ = page.navigate(home);
-            }
-            if let Ok(mut m) = WIDGET_STATE.lock() {
-                if let Some(m) = m.as_mut() {
-                    m.remove(&label); // what the other site said doesn't apply
-                }
             }
         }
     }
@@ -1311,6 +1321,12 @@ fn widget_page(app: AppHandle, index: usize) -> R<()> {
         let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, if above { y - gap } else { y + gap })));
     }
     // (the widget has already tucked itself away: see `openPage` in chat.js)
+    // Luna carries the page like her chat (drag her and it comes along), and stays put
+    #[cfg(windows)]
+    if let (Some(n), Ok(h), Ok(sz)) = (native_cat(&app), win.hwnd(), win.outer_size()) {
+        n.attach_window(h.0 as isize, (sz.width as i32, sz.height as i32), (8.0 * util::system_scale()) as i32);
+    }
+    sync_cat_chat_open(&app, true);
     let _ = win.show();
     let _ = win.set_focus();
     if let Some(page) = win.get_webview(&widgets::web_label(&url)) {
@@ -1319,11 +1335,27 @@ fn widget_page(app: AppHandle, index: usize) -> R<()> {
     Ok(())
 }
 
+/// A site's page went away: Luna no longer carries it, and she's free to wander again
+/// (unless the chat has taken its place meanwhile: then that stays as it is).
+fn page_put_away(app: &AppHandle, page: &tauri::Window) {
+    #[cfg(windows)]
+    if let (Some(n), Ok(h)) = (native_cat(app), page.hwnd()) {
+        if n.attached() != h.0 as isize {
+            return;
+        }
+        n.attach_bubble(0, (0, 0));
+    }
+    #[cfg(not(windows))]
+    let _ = page;
+    sync_cat_chat_open(app, false);
+}
+
 /// Back, from a site's page (its bar): the page tucks away and the widget comes back.
 #[tauri::command]
 fn widget_back(app: AppHandle, label: String) -> R<()> {
     if let Some(w) = app.get_window(&label) {
         let _ = w.hide();
+        page_put_away(&app, &w);
     }
     let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
     let k = shortcuts.iter().position(|s| matches!(widget_of(s), widgets::Widget::Web { url } if widgets::web_label(&url) == label));
@@ -1339,6 +1371,18 @@ fn widget_back(app: AppHandle, label: String) -> R<()> {
 /// A site's page reporting what it shows and plays (from the bridge in `widgets`).
 #[tauri::command]
 fn widget_state(app: AppHandle, label: String, state: serde_json::Value) {
+    // while the page is on another site (a sign-in), keep what its own site last said
+    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
+    let home = shortcuts.iter().find_map(|s| match widget_of(s) {
+        widgets::Widget::Web { url } if widgets::web_label(&url) == label => Some(url),
+        _ => None,
+    });
+    let site = state.get("site").and_then(|s| s.as_str()).unwrap_or("");
+    if let Some(home) = &home {
+        if !site.is_empty() && !widgets::same_site(&format!("https://{site}/"), home) {
+            return;
+        }
+    }
     if let Ok(mut m) = WIDGET_STATE.lock() {
         m.get_or_insert_with(Default::default).insert(label.clone(), state.clone());
     }
@@ -1701,6 +1745,13 @@ pub fn run() {
                         });
                         let _ = slot.set(n);
                         sync_shortcuts(&handle, &cfg);
+                        // the sites in your bubbles load (hidden) once she's settled in, so
+                        // their widgets are ready the first time you open one
+                        let h5 = handle.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(6));
+                            warm_site_pages(&h5);
+                        });
                         native_started = true;
                     }
                     Err(e) => util::log(&format!("native cat unavailable ({e}); using the classic cat")),

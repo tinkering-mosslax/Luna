@@ -1759,7 +1759,7 @@ mod win {
         /// The chat bubble's window and size (physical px): Luna moves it with her, in the
         /// same frame, so it never lags behind while she's carried.
         bubble_hwnd: AtomicIsize,
-        bubble_size: Mutex<(i32, i32)>,
+        bubble_size: Mutex<(i32, i32, i32)>,
         /// Orca's program, whose own icon goes on the middle bubble.
         orca_exe: Mutex<Option<std::path::PathBuf>>,
     }
@@ -1795,8 +1795,17 @@ mod win {
         }
         /// The chat bubble window to carry along with her (0 to stop).
         pub fn attach_bubble(&self, hwnd: isize, size: (i32, i32)) {
+            self.attach_window(hwnd, size, 0);
+        }
+        /// The window she's carrying (0: none).
+        pub fn attached(&self) -> isize {
+            self.bubble_hwnd.load(Ordering::SeqCst)
+        }
+        /// Carry a window with her, `gap` pixels clear of her (a site's page: it has no
+        /// tail reaching down to her).
+        pub fn attach_window(&self, hwnd: isize, size: (i32, i32), gap: i32) {
             if let Ok(mut s) = self.bubble_size.lock() {
-                *s = size;
+                *s = (size.0, size.1, gap);
             }
             self.bubble_hwnd.store(hwnd, Ordering::SeqCst);
             self.wake();
@@ -3211,10 +3220,11 @@ mod win {
             }
             let bh = self.shared.bubble_hwnd.load(Ordering::SeqCst);
             if bh != 0 {
-                let (bw_, bh_) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0));
+                let (bw_, bh_, gap) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0, 0));
                 if bw_ > 0 {
                     let a = self.area;
-                    let (x, y, _, _) = crate::util::bubble_spot((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
+                    let (x, y, above, _) = crate::util::bubble_spot((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
+                    let y = if above { y - gap } else { y + gap };
                     if (x, y, bh) != self.bubble_last {
                         self.bubble_last = (x, y, bh);
                         unsafe {
@@ -3489,7 +3499,7 @@ mod win {
             gone: std::sync::atomic::AtomicBool::new(false),
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
-            bubble_size: Mutex::new((0, 0)),
+            bubble_size: Mutex::new((0, 0, 0)),
             orca_exe: Mutex::new(None),
         });
         let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment), on_menu: Box::new(on_menu), on_reorder: Box::new(on_reorder) });
