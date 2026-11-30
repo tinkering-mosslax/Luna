@@ -209,16 +209,6 @@ def export(root):
         rs.append("")
     with open(os.path.join(root, "src-tauri", "src", "sprites.rs"), "w") as fh:
         fh.write("\n".join(rs))
-    # sprite sheet for the webview cat (one row, all frames, 1x)
-    order = [(n, i, f) for n, fr in luna_frames().items() for i, f in enumerate(fr)]
-    w, h = len(grid(SIT)[0]), len(grid(SIT))
-    sheet_img = Image.new("RGBA", (w * len(order), h), (0, 0, 0, 0))
-    for k, (_, _, f) in enumerate(order):
-        sheet_img.alpha_composite(render(f, 1, BLACK_PAL), (k * w, 0))
-    sheet_img.save(os.path.join(root, "ui", "luna-sheet.png"), optimize=True)
-    with open(os.path.join(root, "ui", "luna-sheet.json"), "w") as fh:
-        import json
-        json.dump({"w": w, "h": h, "frames": [f"{n}_{i}" for n, i, _ in order]}, fh)
     # her face, for the app icons
     face = [r[8:19] for r in grid(to_black(SIT))[:9]]
     icons = os.path.join(root, "src-tauri", "icons")

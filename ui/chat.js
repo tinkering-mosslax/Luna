@@ -5,6 +5,8 @@
   const listen = T.event.listen;
   const win = T.window.getCurrentWindow();
   const $ = (id) => document.getElementById(id);
+  // Luna's sliders show how far along they are (Speed, a song's position, the volume)
+  const fill = (r) => r.style.setProperty("--fill", `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`);
 
   const els = {
     status: $("status"),
@@ -33,7 +35,6 @@
   let agents = [];
   let settings = {};
   let busy = false;
-  let running = false;
   let waiting = false;
   let items = new Map(); // id -> item
   let noteTimer = null;
@@ -42,6 +43,7 @@
   const esc = (s) =>
     String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+  // how long ago, the same way everywhere (conversations, what's in a folder)
   function rel(ms) {
     if (!ms) return "";
     const s = Math.max(0, (Date.now() - ms) / 1000);
@@ -115,12 +117,19 @@
     return html;
   }
 
-  // A short note slides out under the input for a moment, then tucks away again.
+  // A short note slides out for a moment, then tucks away again: at the bottom of whatever
+  // you're looking at (under the chat box, or at the foot of the panel in front).
+  function noteLine() {
+    const front = [els.widget, els.settings].find((s) => !s.hidden) || (els.context.classList.contains("open") ? els.context : null);
+    return front ? front.querySelector(".note-line") : els.note;
+  }
   function showNote(text, ms = 4000) {
     clearTimeout(noteTimer);
-    els.note.textContent = text;
-    els.note.classList.add("show");
-    noteTimer = setTimeout(() => els.note.classList.remove("show"), ms);
+    for (const n of document.querySelectorAll(".note-line.show")) n.classList.remove("show");
+    const n = noteLine();
+    n.textContent = text;
+    n.classList.add("show");
+    noteTimer = setTimeout(() => n.classList.remove("show"), ms);
   }
 
   const shortName = (id) => (id === "claude" ? "Claude" : agentName(id));
@@ -327,12 +336,12 @@
     // the worktree too, so you always know which copy of the project she's working in
     const wt = w && w.name !== p.name ? ` · ${esc(w.name)}` : "";
     els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
-    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}`;
+    els.summary.title = `${agentName(sel.agent)} › ${p.name} › ${w ? w.name : ""} › ${conv}`;
   }
 
   function renderProjects() {
     els.project.innerHTML = "";
-    if (projects.length === 0) els.project.append(option("", "No projects found — add one in Settings"));
+    if (projects.length === 0) els.project.append(option("", "No projects yet. Add one below"));
     const groups = { orca: "From Orca", added: "Added by you", found: "Folders with conversations" };
     for (const [src, label] of Object.entries(groups)) {
       const list = projects.filter((p) => p.source === src);
@@ -369,7 +378,7 @@
       b.setAttribute("role", "radio");
       b.textContent = a.name;
       b.disabled = !a.available;
-      b.title = a.available ? a.path || "" : `${a.name} isn't installed (or set its path in Settings)`;
+      b.title = a.available ? a.path || "" : isCustom(a.id) ? `${a.name} isn't installed yet · Settings › Your agents` : `Luna can't find ${a.name} · set where it is in Settings › Agents`;
       b.setAttribute("aria-checked", String(a.id === sel.agent));
       els.agent.append(b);
     }
@@ -385,6 +394,7 @@
   for (const r of document.querySelectorAll('input[name="perm"]')) {
     r.addEventListener("change", async () => {
       if (await saveSettings({ claudePermissionMode: r.value })) updateNote();
+      else renderAgents(); // not saved: back to the one that is
     });
   }
 
@@ -403,6 +413,16 @@
     renderSummary();
   }
 
+  // "Keep" and the thing to confirm, the same in every inline question in Luna
+  function confirmButtons(yes) {
+    const keep = document.createElement("button");
+    keep.className = "btn tiny";
+    keep.textContent = "Keep";
+    const ok = document.createElement("button");
+    ok.className = "btn tiny danger";
+    ok.textContent = yes;
+    return [keep, ok];
+  }
   const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M10 7V5h4v2"/><path d="M7 7l1 12h8l1-12"/></svg>';
   // Delete a conversation (to the Recycle Bin), from its dropdown. True when it's gone,
   // otherwise why not.
@@ -451,7 +471,6 @@
     const snap = await invoke("select", { selection: sel });
     sel = snap.selection;
     busy = snap.busy;
-    running = snap.running;
     renderAll(snap.items);
     renderStatus();
     updateNote();
@@ -486,16 +505,19 @@
     renderConversations();
     await applySelection();
   });
-  els.summary.addEventListener("click", () => {
-    const open = !els.context.classList.contains("open");
+  // The picker opens the same way however it's asked for (its chip, Send with no
+  // project yet, the very first time), with everything in it up to date.
+  const pickerOpen = () => els.context.classList.contains("open");
+  function setPicker(open, { still } = {}) {
     els.context.classList.toggle("open", open);
     els.summary.setAttribute("aria-expanded", String(open));
     if (open) {
       loadConversations();
       showProjectSettings();
     }
-    retarget();
-  });
+    if (!still) retarget();
+  }
+  els.summary.addEventListener("click", () => setPicker(!pickerOpen()));
 
   // ---------- "/" skills and commands ----------
   // Type "/" to see what your agent can run: Pi's skills, prompt templates and extension
@@ -633,18 +655,13 @@
       return;
     }
     if (!sel.worktree) {
-      els.context.classList.add("open");
-      retarget();
+      setPicker(true);
       showNote("Pick a project first");
       return;
     }
     els.input.value = "";
     autosize();
-    if (els.context.classList.contains("open") && projects.length) {
-      els.context.classList.remove("open");
-      els.summary.setAttribute("aria-expanded", "false");
-      retarget();
-    }
+    if (pickerOpen() && projects.length) setPicker(false);
     try {
       await invoke("send_message", { text });
     } catch (e) {
@@ -687,7 +704,6 @@
     if (p.kind === "reset") {
       sel = p.snapshot.selection;
       busy = p.snapshot.busy;
-      running = p.snapshot.running;
       renderAll(p.snapshot.items);
       renderStatus();
     }
@@ -695,7 +711,6 @@
       // a reply landed while you were looking elsewhere: a small nudge, not a pop-up
       if (busy && !p.busy && !document.hasFocus()) nudge();
       busy = p.busy;
-      running = p.running;
       waiting = p.waitingForYou;
       if (p.selection && p.selection.conversation !== sel.conversation) {
         sel.conversation = p.selection.conversation;
@@ -718,7 +733,7 @@
   // false while the bubble is warmed up but not on screen yet (or tucked away by Back)
   let shown = !window.__LUNA_HIDDEN;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
+  const sheetOpen = () => pickerOpen() || !els.settings.hidden;
   const widgetBody = $("widget-body");
   const TAIL = 11, GAP = 12, TOP = 20;
   const maxH = () => window.innerHeight - GAP - TOP;
@@ -792,7 +807,9 @@
     retarget();
     applyH();
   });
-  new ResizeObserver(retarget).observe(contentEl);
+  const sized = new ResizeObserver(retarget);
+  sized.observe(contentEl);
+  sized.observe(els.widget);
   // a widget's content changes without its box resizing (it's held to the bubble's height)
   new MutationObserver(retarget).observe(widgetBody, { childList: true, subtree: true, characterData: true });
 
@@ -885,11 +902,7 @@
     els.input.focus({ preventScroll: true });
   });
 
-  $("btn-picker-close").addEventListener("click", () => {
-    els.context.classList.remove("open");
-    els.summary.setAttribute("aria-expanded", "false");
-    retarget();
-  });
+  $("btn-picker-close").addEventListener("click", () => setPicker(false));
 
   // ---------- settings ----------
   let extraFolders = [];
@@ -944,7 +957,7 @@
           if (b.sc) {
             shortcuts = shortcuts.filter((x) => x !== b.sc);
             renderShortcuts();
-            saveShortcuts("Removed");
+            saveShortcuts();
           } else setHidden(b.key, true);
         });
         li.append(rm);
@@ -958,22 +971,27 @@
   $("btn-add-shortcut").addEventListener("click", () => {
     const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
     const name = $("new-shortcut-name").value.trim();
-    if (!target) return showNote("Add an app, folder or link", 4000);
+    if (!target) return ($("shortcut-cap").textContent = "Add an app, folder or link");
     if (shortcuts.length >= MAX_SHORTCUTS) return;
     shortcuts.push({ name, target });
     $("new-shortcut-target").value = "";
     $("new-shortcut-name").value = "";
     renderShortcuts();
-    saveShortcuts("Added to Luna");
+    saveShortcuts();
   });
   async function setHidden(key, hide) {
     hiddenBubbles = hide ? [...new Set(hiddenBubbles.concat(key))] : hiddenBubbles.filter((k) => k !== key);
     renderShortcuts();
-    await saveSettings({ hiddenBubbles: [...hiddenBubbles] });
+    if (!(await saveSettings({ hiddenBubbles: [...hiddenBubbles] }))) {
+      hiddenBubbles = [...(settings.hiddenBubbles || [])];
+      renderShortcuts();
+    }
   }
   // bubbles apply straight away: add one and it's on Luna the next time you click her
-  async function saveShortcuts(note) {
-    if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) showNote(note, 1600);
+  async function saveShortcuts() {
+    if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) return;
+    shortcuts = (settings.shortcuts || []).map((x) => ({ ...x }));
+    renderShortcuts();
   }
   let customAgents = [];
   // each agent you added: its name, where it stands, and the next step (Install, Sign in)
@@ -1096,7 +1114,10 @@
   });
   // your agents apply straight away (like bubbles and projects): they're in the chat at once
   async function saveCustomAgents() {
-    if (!(await saveSettings({ customAgents: customAgents.map((a) => ({ ...a })) }))) return;
+    if (!(await saveSettings({ customAgents: customAgents.map((a) => ({ ...a })) }))) {
+      customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
+      return renderCustomAgents();
+    }
     try {
       agents = await invoke("get_agents");
       // the one you were chatting with was removed: back to Pi
@@ -1122,12 +1143,13 @@
       });
     }
   }
-  async function openSettings() {
-    settings = await invoke("get_settings");
+  // Settings' controls show what's saved (also after a save that didn't go through)
+  function showSettings() {
     $("set-idle").value = settings.idleMinutes;
     $("set-wander").checked = settings.wander;
     $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
+    fill($("set-speed"));
     setSize(settings.catScale);
     $("set-claude-path").value = settings.claudePath || "";
     $("set-pi-path").value = settings.piPath || "";
@@ -1136,6 +1158,10 @@
     // a location only shows when Luna couldn't find the program (or you set one yourself)
     $("claude-path-row").hidden = !!(a && a.path) && !settings.claudePath;
     $("pi-path-row").hidden = !!(p && p.path) && !settings.piPath;
+  }
+  async function openSettings() {
+    settings = await invoke("get_settings");
+    showSettings();
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
@@ -1158,15 +1184,12 @@
     if (e.key !== "Escape") return;
     if (!els.widget.hidden) return goBackToLuna();
     if (!els.settings.hidden) return closeSettings();
-    else if (els.context.classList.contains("open")) {
-      els.context.classList.remove("open");
-      els.summary.setAttribute("aria-expanded", "false");
-    } else return goBackToLuna();
-    retarget();
+    if (pickerOpen()) return setPicker(false);
+    goBackToLuna();
   });
   // Projects and Orca live with the chat: changes apply straight away
   async function saveProjects(patch) {
-    if (!(await saveSettings(patch))) return;
+    if (!(await saveSettings(patch))) return showProjectSettings();
     settings = await invoke("get_settings");
     await loadProjects();
   }
@@ -1203,24 +1226,27 @@
     const b = e.target.closest("button");
     if (!b) return;
     setSize(parseFloat(b.dataset.size));
-    if (chosenSize !== settings.catScale) saveSettings({ catScale: chosenSize });
+    if (chosenSize !== settings.catScale) saveSetting({ catScale: chosenSize });
   });
   $("btn-quit").addEventListener("click", () => invoke("quit_app"));
   // Everything in Settings applies as you change it, like the rest of Luna. Switches and
-  // choices save on the tap; typed values when you leave the box or press Enter.
-  $("set-wander").addEventListener("change", (e) => saveSettings({ wander: e.target.checked }));
-  $("set-perch").addEventListener("change", (e) => saveSettings({ perch: e.target.checked }));
-  $("set-speed").addEventListener("change", (e) => saveSettings({ speed: parseFloat(e.target.value) }));
+  // choices save on the tap; typed values when you leave the box or press Enter. If a save
+  // doesn't go through, the control goes back to what's saved (and the note says why).
+  const saveSetting = async (patch) => (await saveSettings(patch)) || (showSettings(), false);
+  $("set-wander").addEventListener("change", (e) => saveSetting({ wander: e.target.checked }));
+  $("set-perch").addEventListener("change", (e) => saveSetting({ perch: e.target.checked }));
+  $("set-speed").addEventListener("input", (e) => fill(e.target));
+  $("set-speed").addEventListener("change", (e) => saveSetting({ speed: parseFloat(e.target.value) }));
   $("set-idle").addEventListener("change", (e) => {
     const v = Math.min(240, Math.max(0, parseInt(e.target.value || "0", 10) || 0));
     e.target.value = v;
-    if (v !== settings.idleMinutes) saveSettings({ idleMinutes: v });
+    if (v !== settings.idleMinutes) saveSetting({ idleMinutes: v });
   });
   for (const [id, key] of [["set-claude-path", "claudePath"], ["set-pi-path", "piPath"]]) {
     $(id).addEventListener("change", async (e) => {
       const v = e.target.value.trim();
       e.target.value = v;
-      if (v === (settings[key] || "") || !(await saveSettings({ [key]: v }))) return;
+      if (v === (settings[key] || "") || !(await saveSetting({ [key]: v }))) return;
       // the chat's Agent row knows straight away whether the program is there now
       agents = await invoke("get_agents");
       renderAgents();
@@ -1347,8 +1373,9 @@
         const was = [...d.childNodes];
         d.classList.add("asking");
         d.replaceChildren();
-        d.insertAdjacentHTML("beforeend", `<span class="opt-ask">Delete this one?</span><button class="btn tiny">Keep</button><button class="btn tiny danger">Delete</button>`);
-        const [keep, del] = d.querySelectorAll("button");
+        const [keep, del] = confirmButtons("Delete");
+        d.insertAdjacentHTML("beforeend", `<span class="opt-ask">Delete this one?</span>`);
+        d.append(keep, del);
         const back = () => {
           d.classList.remove("asking");
           d.replaceChildren(...was);
@@ -1460,13 +1487,6 @@
     s = Math.max(0, Math.floor(s || 0));
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, "0");
     return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
-  };
-  const ago = (secs) => {
-    const d = Date.now() / 1000 - secs;
-    if (d < 3600) return `${Math.max(1, Math.round(d / 60))}m`;
-    if (d < 86400) return `${Math.round(d / 3600)}h`;
-    if (d < 86400 * 60) return `${Math.round(d / 86400)}d`;
-    return new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   };
   let widget = null; // { index, info, player? }
   let widgetPoll = 0, widgetTick = 0, seeking = false, lastVolumeSent = 0;
@@ -1644,7 +1664,6 @@
     widget.player = true;
     updatePlayer();
   }
-  const fill = (r) => r.style.setProperty("--fill", `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`);
   const currentTime = () => (playing ? Math.min(playing.dur || Infinity, playing.t + (playing.playing ? (performance.now() - playingAt) / 1000 : 0)) : 0);
   // under the search: the site's suggestions, or its results (with their pictures)
   function renderFound(found) {
@@ -1653,7 +1672,6 @@
     if (!ul || !q) return;
     const typed = q.value.trim();
     const kind = found && found.kind;
-    // only what belongs to what's typed now (an answer can arrive after you've typed on)
     // an answer for older text (you've typed on since) changes nothing
     const stale = !!(found && kind && typed && found.q !== typed && !(kind !== "suggestions" && found.q === widget.searched));
     if (stale) return;
@@ -1807,12 +1825,7 @@
     const btn = $("w-signin-btn");
     text.textContent = `Sign out of ${widget.info.name}?`;
     btn.hidden = true;
-    const keep = document.createElement("button");
-    keep.className = "btn tiny";
-    keep.textContent = "Keep";
-    const out = document.createElement("button");
-    out.className = "btn tiny danger";
-    out.textContent = "Sign out";
+    const [keep, out] = confirmButtons("Sign out");
     const actions = document.createElement("span");
     actions.className = "w-ask";
     actions.append(keep, out);
@@ -1903,8 +1916,8 @@
       done();
     }, el);
   }
-  // the volume lives behind the speaker in the top bar (most of the time it isn't needed)
-  // the volume shows in place of the controls, and gives them back 3 s after you last touch it
+  // the volume lives behind the speaker in the top bar: it shows in place of the controls,
+  // and gives them back 3 s after you last touch it
   let volumeBack = 0;
   const volumeLater = () => {
     clearTimeout(volumeBack);
@@ -1982,7 +1995,7 @@
       const li = document.createElement("li");
       li.innerHTML = `<button>${e.dir ? ICON.folder : ICON.file}<span class="name"></span><span class="when"></span></button>`;
       li.querySelector(".name").textContent = e.name;
-      li.querySelector(".when").textContent = e.modified ? ago(e.modified) : "";
+      li.querySelector(".when").textContent = e.modified ? rel(e.modified * 1000) : "";
       li.title = e.path;
       li.querySelector("button").addEventListener("click", () =>
         invoke("widget_open_item", { index: widget.index, path: e.path }).then(closeBubble, (err) => showNote(String(err), 4000))
@@ -2049,8 +2062,7 @@
     bubbleEl.classList.remove("live", "pop", "closing", "settle");
     bubbleEl.classList.add("instant");
     hideCommands();
-    els.context.classList.remove("open");
-    els.summary.setAttribute("aria-expanded", "false");
+    setPicker(false, { still: true });
     const w = /^widget:(\d+)(:signed-in)?$/.exec(mode || "");
     if (!w) closeWidget();
     if (mode === "settings") {
@@ -2089,12 +2101,6 @@
     invoke("mark_read").catch(() => {});
   });
   $("btn-back").addEventListener("click", goBackToLuna);
-  listen("open-settings", () => {
-    settingsFromMenu = true;
-    closeWidget();
-    bubbleEl.classList.add("solo");
-    openSettings();
-  });
 
   // ---------- start ----------
   (async () => {
@@ -2104,7 +2110,6 @@
     const snap = await invoke("get_snapshot");
     sel = snap.selection;
     busy = snap.busy;
-    running = snap.running;
     waiting = (snap.items || []).some((i) => i.role === "permission" && i.meta && i.meta.status === "pending");
 
     let changed = false;
@@ -2140,10 +2145,7 @@
     }
     renderAgentSetup();
     if (shown) await present(window.__LUNA_MODE || "chat");
-    if (!sel.project && !settingsFromMenu && els.widget.hidden) {
-      els.context.classList.add("open");
-      retarget();
-    }
+    if (!sel.project && !settingsFromMenu && els.widget.hidden) setPicker(true);
     invoke("mark_read").catch(() => {});
   })();
 })();

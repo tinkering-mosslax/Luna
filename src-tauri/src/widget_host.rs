@@ -71,17 +71,16 @@ pub(crate) fn open_shortcut(app: &AppHandle, k: usize) {
             if let Some(dir) = exe.parent() {
                 c.current_dir(dir);
             }
-            c.spawn().map(|_| ())
+            c.spawn().map(|_| ()).map_err(|e| e.to_string())
         }
-        // Explorer opens shortcuts, folders, files and web addresses the way Windows would
-        TargetKind::Installed(lnk) => std::process::Command::new("explorer").arg(lnk).spawn().map(|_| ()),
-        TargetKind::Web(url) => std::process::Command::new("explorer").arg(url).spawn().map(|_| ()),
-        _ => std::process::Command::new("explorer").arg(&t).spawn().map(|_| ()),
+        TargetKind::Installed(lnk) => util::open_with_windows(lnk),
+        TargetKind::Web(url) => util::open_with_windows(url),
+        _ => util::open_with_windows(&t),
     };
     if result.is_err() {
         let slot = app.state::<NativeSlot>().0.clone();
         let name = if sc.name.is_empty() { t.clone() } else { sc.name.clone() };
-        say(app, &slot, format!("I couldn't open {name}."), Duration::from_secs(4));
+        say(&slot, format!("I couldn't open {name}."), Duration::from_secs(4));
     }
 }
 
@@ -483,7 +482,7 @@ pub(crate) fn widget_open_item(app: AppHandle, index: usize, path: String) -> R<
     if p.parent() != Some(std::path::Path::new(&dir)) {
         return Err("Not in that folder".into());
     }
-    std::process::Command::new("explorer").arg(p).spawn().map(|_| ()).map_err(|e| e.to_string())
+    util::open_with_windows(p)
 }
 
 /// Open what a widget points at the usual way (a program, a file, the folder itself).

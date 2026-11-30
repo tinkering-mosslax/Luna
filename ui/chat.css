@@ -414,15 +414,20 @@ textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflo
 .send:active { transform: scale(0.88); transition-duration: 0.08s; }
 .send svg { width: 16px; height: 16px; stroke-width: 2.3; }
 .send.stop { background: var(--text); color: var(--surface); box-shadow: none; opacity: 1; filter: none; }
-.composer-note {
+/* the one note line: under the chat box, and at the foot of every panel */
+.note-line {
+  flex: none;
   font-size: var(--fs-label);
   color: var(--muted);
   margin: 0 8px;
   max-height: 0;
   opacity: 0;
+  overflow: hidden;
   transition: max-height 0.24s var(--move), opacity 0.2s var(--move), margin 0.24s var(--move);
 }
-.composer-note.show { max-height: 3em; opacity: 1; margin: 5px 8px 0; }
+.note-line.show { max-height: 3em; opacity: 1; margin: 5px 8px 0; }
+.sheet > .note-line { margin: 0 22px; }
+.sheet > .note-line.show { margin: 2px 22px 10px; }
 
 .chip {
   min-width: 0;
@@ -759,7 +764,7 @@ button.item-action { width: 100%; border: 0; background: none; font: inherit; fo
 .group .item.item-form > input[type="text"] { flex: 1 1 100%; }
 .group .item input[type="number"] { width: 56px; text-align: center; appearance: textfield; }
 .group .item input[type="number"]::-webkit-inner-spin-button, .group .item input[type="number"]::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.group .item input[type="range"] { flex: 1; max-width: 190px; accent-color: var(--accent); }
+.group .item input[type="range"] { flex: 1; max-width: 190px; }
 .group .item .select-wrap { flex: 1; min-width: 0; display: flex; justify-content: flex-end; }
 .group .item .select-btn { width: auto; max-width: 100%; background: transparent; box-shadow: none; padding: 6px 0 6px 8px; color: var(--muted); justify-content: flex-end; }
 .group .item .select-btn span { text-align: right; }

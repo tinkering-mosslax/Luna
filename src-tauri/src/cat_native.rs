@@ -365,6 +365,16 @@ impl Brain {
         None
     }
 
+    /// The window under her went away or jumped: she stops right where she is, startled.
+    fn startled_off(&mut self, said: &mut Vec<Moment>) {
+        self.on = None;
+        if let Motion::Walk { .. } = self.motion {
+            self.motion = Motion::Still;
+            self.v = 0.0;
+        }
+        said.push(Moment::Startled);
+    }
+
     fn surface_y(s: &Surface, w: &World) -> f64 {
         // paws rest on the window's top edge
         s.top - w.size.1 + w.px
@@ -708,12 +718,7 @@ impl Brain {
                     // A big jump (an app resizing or repositioning itself) would teleport her,
                     // so instead she stays exactly where she is, a little startled.
                     if s != on && (dx.hypot(dy) > RIDE_MAX_STEP * w.dpi || (resized && dy.abs() > 2.0)) {
-                        self.on = None;
-                        if let Motion::Walk { .. } = self.motion {
-                            self.motion = Motion::Still;
-                            self.v = 0.0;
-                        }
-                        said.push(Moment::Startled);
+                        self.startled_off(&mut said);
                     } else if s != on {
                         self.pos.0 += dx;
                         self.pos.1 = Self::surface_y(&s, w);
@@ -730,15 +735,8 @@ impl Brain {
                         }
                     }
                 }
-                None => {
-                    // The window closed, minimised or maximised: she stays put, a bit surprised.
-                    self.on = None;
-                    if let Motion::Walk { .. } = self.motion {
-                        self.motion = Motion::Still;
-                        self.v = 0.0;
-                    }
-                    said.push(Moment::Startled);
-                }
+                // The window closed, minimised or maximised: she stays put, a bit surprised.
+                None => self.startled_off(&mut said),
             }
         }
 
@@ -1722,6 +1720,23 @@ mod win {
 
     /// Sent after TrackMouseEvent(TME_LEAVE) when the pointer leaves the window.
     const WM_MOUSELEAVE: u32 = 0x02A3;
+
+    /// A 32-bit top-down drawing surface for `dc` (null on failure).
+    unsafe fn dib32(dc: HDC, w: i32, h: i32) -> (HBITMAP, *mut core::ffi::c_void) {
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        (bmp, bits)
+    }
 
     const ZZZ: [u8; 4] = [176, 190, 226, 255];
     const PINK: [u8; 4] = [240, 120, 150, 255];
@@ -2721,18 +2736,7 @@ mod win {
                 let mut r = RECT { left: 0, top: 0, right: if wraps { max_w } else { one.right }, bottom: 0 };
                 DrawTextW(dc, wtext.as_ptr(), wtext.len() as i32, &mut r, DT_CALCRECT | flags);
                 let (tw, th) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-                let mut bi: BITMAPINFO = std::mem::zeroed();
-                bi.bmiHeader = BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: tw,
-                    biHeight: -th,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..std::mem::zeroed()
-                };
-                let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-                let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                let (bmp, bits) = dib32(dc, tw, th);
                 let mut out = None;
                 if !bmp.is_null() && !bits.is_null() {
                     let old = SelectObject(dc, bmp as HGDIOBJ);
@@ -2793,18 +2797,7 @@ mod win {
             self.free_surface();
             unsafe {
                 let dc = CreateCompatibleDC(std::ptr::null_mut());
-                let mut bi: BITMAPINFO = std::mem::zeroed();
-                bi.bmiHeader = BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..std::mem::zeroed()
-                };
-                let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-                let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                let (bmp, bits) = dib32(dc, w, h);
                 if bmp.is_null() || bits.is_null() {
                     DeleteDC(dc);
                     return false;
@@ -3527,8 +3520,7 @@ mod win {
         }
     }
 
-    /// Create Luna's window on its own thread. Returns an error if Windows refuses,
-    /// in which case the caller falls back to the webview cat.
+    /// Create Luna's window on its own thread. Returns an error if Windows refuses.
     pub fn start(
         start_pos: Option<(i32, i32)>,
         inputs: Inputs,

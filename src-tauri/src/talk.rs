@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-#[allow(dead_code)] // Startled is reported by the native cat only
+#[cfg_attr(not(windows), allow(dead_code))] // some are reported by the native cat only
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Moment {
     /// Luna just started (usually right after sign-in).

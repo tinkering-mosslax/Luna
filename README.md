@@ -93,9 +93,8 @@ Both run hidden (no console window) in the worktree folder, so conversations sta
 ## Code layout
 
 ```
-ui/                 chat window + fallback cat (plain HTML/CSS/JS, no build step)
-  cat.html/css/js   fallback cat (non-Windows, or if the native one can't start)
-  chat.html/css/js  chat: pickers, messages, approvals, settings, widgets
+ui/                 Luna's bubble (plain HTML/CSS/JS, no build step)
+  chat.html/css/js  the bubble: chat, pickers, approvals, Settings, widgets
   widgetbar.*       the Back bar over a site's page
   fonts.css, fonts/ Manrope and Silkscreen (SIL Open Font License)
 src-tauri/src/
@@ -104,7 +103,7 @@ src-tauri/src/
   widget_host.rs    site widgets' windows and commands: playing, sign-in, sign-out
   setup.rs          getting an agent you added installed and signed in
   text.rs           Luna's own text drawing (Manrope)
-  util.rs           finding programs, Orca, screens, the log
+  util.rs           finding and opening programs, Orca, screens, the log
   cat_native.rs     Luna on Windows: behaviour ("Brain") + layered pixel window
   talk.rs           what Luna says and when (hand-written lines, no nagging)
   companion.rs      watches time, idle and agent events, and lets Luna speak

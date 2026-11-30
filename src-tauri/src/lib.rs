@@ -24,17 +24,14 @@ use widget_host::{shortcut_at, sync_shortcuts, web_window};
 use widgets::widget_of;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, State, WebviewUrl,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewUrl,
     WebviewBuilder, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-
-const CAT_W: f64 = 220.0;
-const CAT_H: f64 = 140.0;
 
 /// WebView2 switches shared by every Luna window (they must match, since all windows
 /// share one WebView2 instance). Beyond Tauri's defaults they turn off background
@@ -46,7 +43,7 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 
 // ---------- which cat is on screen ----------
 
-/// The native cat (Windows only); empty when the webview cat is used instead.
+/// The cat, drawn natively (Windows only; other systems only build Luna for her tests).
 #[cfg(windows)]
 type NativeCat = Arc<cat_native::Shared>;
 #[cfg(not(windows))]
@@ -57,15 +54,14 @@ struct NativeSlot(Arc<OnceLock<NativeCat>>);
 /// Luna's voice: greetings, agent updates, gentle nudges.
 struct CompanionState(Arc<companion::Companion>);
 
-/// Show a speech bubble over whichever cat is on screen.
-fn say(app: &AppHandle, slot: &OnceLock<NativeCat>, text: String, dur: Duration) {
+/// Show a speech bubble over Luna.
+fn say(slot: &OnceLock<NativeCat>, text: String, dur: Duration) {
     #[cfg(windows)]
     if let Some(n) = slot.get() {
         n.say(text, dur);
-        return;
     }
-    let _ = slot;
-    let _ = app.emit_to("cat", "say", json!({ "text": text, "ms": dur.as_millis() as u64 }));
+    #[cfg(not(windows))]
+    let _ = (slot, text, dur);
 }
 
 fn native_cat(app: &AppHandle) -> Option<NativeCat> {
@@ -114,25 +110,10 @@ fn sync_cat_chat_open(app: &AppHandle, open: bool) {
     let _ = (native_cat(app), open);
 }
 
-/// "Pi", "Claude", or a custom agent's name (its id is derived from the name).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn agent_display_name(id: &str) -> String {
-    match id {
-        "pi" => "Pi".into(),
-        "claude" => "Claude".into(),
-        other => {
-            let base = other.strip_prefix("custom:").unwrap_or(other).replace('-', " ");
-            let mut c = base.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-        }
-    }
-}
-
 #[cfg(windows)]
 fn sync_cat_agent(n: &NativeCat, payload: &Value) {
-    let id = payload["selection"]["agent"].as_str().or_else(|| payload["snapshot"]["selection"]["agent"].as_str());
-    if let Some(id) = id {
-        n.set_agent(&agent_display_name(id));
+    if let Some(name) = payload["agentName"].as_str().or_else(|| payload["snapshot"]["agentName"].as_str()) {
+        n.set_agent(name);
     }
 }
 
@@ -173,193 +154,11 @@ fn cat_geometry(app: &AppHandle) -> Option<CatGeometry> {
             return Some((r.x, r.y, r.w, r.h, r.work, r.scale));
         }
     }
-    let cat = app.get_webview_window("cat")?;
-    let p = cat.outer_position().ok()?;
-    let s = cat.outer_size().ok()?;
-    let (wx, wy, ww, wh, scale) = work_area_for(&cat)?;
-    Some((p.x, p.y, s.width as i32, s.height as i32, (wx, wy, ww, wh), scale))
+    let _ = app;
+    None
 }
 
-fn create_webview_cat(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, "cat", WebviewUrl::App("cat.html".into()))
-        .title("Luna")
-        .inner_size(CAT_W, CAT_H)
-        .transparent(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .focused(false)
-        .visible(false)
-        .additional_browser_args(BROWSER_ARGS)
-        .build()
-}
-
-// ---------- the cat's walking engine ----------
-
-#[derive(Default)]
-struct WalkState {
-    /// Target top-left corner of the cat window, in physical pixels.
-    target: Option<(f64, f64)>,
-    /// Logical pixels per second.
-    speed: f64,
-    /// Sub-pixel position so slow walking stays smooth.
-    exact: Option<(f64, f64)>,
-}
-
-/// Shared between the UI commands and the walking thread. The thread sleeps on `wake`
-/// while there is nowhere to go, so an idle cat costs no CPU.
-#[derive(Default)]
-struct WalkShared {
-    state: Mutex<WalkState>,
-    wake: Condvar,
-}
-
-impl WalkShared {
-    fn set_target(&self, target: Option<(f64, f64)>, speed: Option<f64>) {
-        if let Ok(mut s) = self.state.lock() {
-            s.target = target;
-            s.exact = None;
-            if let Some(v) = speed {
-                s.speed = v;
-            }
-        }
-        self.wake.notify_all();
-    }
-}
-
-struct Walker(Arc<WalkShared>);
-
-fn start_walker(app: AppHandle, shared: Arc<WalkShared>) {
-    std::thread::spawn(move || {
-        let frame = Duration::from_millis(30);
-        loop {
-            // Sleep until there's a target.
-            let (tx, ty) = {
-                let Ok(mut st) = shared.state.lock() else { return };
-                while st.target.is_none() {
-                    st = match shared.wake.wait(st) {
-                        Ok(g) => g,
-                        Err(_) => return,
-                    };
-                }
-                st.target.unwrap()
-            };
-            std::thread::sleep(frame);
-            let Some(win) = app.get_webview_window("cat") else { continue };
-            let scale = win.scale_factor().unwrap_or(1.0);
-            let Ok(mut st) = shared.state.lock() else { return };
-            if st.target != Some((tx, ty)) {
-                continue; // stopped or re-targeted meanwhile
-            }
-            let (cx, cy) = match st.exact {
-                Some(p) => p,
-                None => match win.outer_position() {
-                    Ok(p) => (p.x as f64, p.y as f64),
-                    Err(_) => continue,
-                },
-            };
-            let step = st.speed * scale * frame.as_secs_f64();
-            let (dx, dy) = (tx - cx, ty - cy);
-            let dist = (dx * dx + dy * dy).sqrt();
-            let (nx, ny, arrived) = if dist <= step.max(1.0) {
-                (tx, ty, true)
-            } else {
-                (cx + dx / dist * step, cy + dy / dist * step, false)
-            };
-            st.exact = if arrived { None } else { Some((nx, ny)) };
-            if arrived {
-                st.target = None;
-            }
-            drop(st);
-            let _ = win.set_position(Position::Physical(PhysicalPosition::new(nx.round() as i32, ny.round() as i32)));
-            if arrived {
-                let _ = app.emit_to("cat", "walk-done", ());
-            }
-        }
-    });
-}
-
-// ---------- window helpers ----------
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ScreenInfo {
-    work_x: i32,
-    work_y: i32,
-    work_w: i32,
-    work_h: i32,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    scale: f64,
-}
-
-fn work_area_for(win: &WebviewWindow) -> Option<(i32, i32, i32, i32, f64)> {
-    let mon = win.current_monitor().ok().flatten().or_else(|| win.primary_monitor().ok().flatten())?;
-    let wa = mon.work_area();
-    Some((wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32, mon.scale_factor()))
-}
-
-fn cat_size(cfg: &Config) -> (f64, f64) {
-    let s = cfg.cat_scale.clamp(0.6, 1.8);
-    (CAT_W * s, CAT_H * s)
-}
-
-fn place_cat_initially(app: &AppHandle, cfg: &Config) {
-    let Some(win) = app.get_webview_window("cat") else { return };
-    let (w, h) = cat_size(cfg);
-    let _ = win.set_size(Size::Logical(tauri::LogicalSize::new(w, h)));
-    // Use the saved spot if it's still on a connected screen.
-    if let (Some(x), Some(y)) = (cfg.cat_x, cfg.cat_y) {
-        let on_screen = win
-            .available_monitors()
-            .unwrap_or_default()
-            .iter()
-            .any(|m| {
-                let p = m.position();
-                let s = m.size();
-                x >= p.x - 20 && y >= p.y - 20 && x < p.x + s.width as i32 - 40 && y < p.y + s.height as i32 - 40
-            });
-        if on_screen {
-            // keep the whole window on screen (the saved spot may be from a different size)
-            let (x, y) = match work_area_for(&win) {
-                Some((wx, wy, ww, wh, scale)) => {
-                    let (pw, ph) = ((w * scale) as i32, (h * scale) as i32);
-                    (x.clamp(wx, (wx + ww - pw).max(wx)), y.clamp(wy, (wy + wh - ph).max(wy)))
-                }
-                None => (x, y),
-            };
-            let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-            return;
-        }
-    }
-    bring_cat_home(&win);
-}
-
-/// Put the cat at the bottom-right corner of the main screen.
-fn bring_cat_home(win: &WebviewWindow) {
-    let mon = win.primary_monitor().ok().flatten();
-    let Some(mon) = mon else { return };
-    let wa = mon.work_area();
-    // A hidden window can report a zero size, so work it out from the settings instead.
-    let scale = mon.scale_factor();
-    let cat_scale = win
-        .app_handle()
-        .try_state::<SharedAgent>()
-        .map(|a| lock(&a.inner).cfg.clone())
-        .map(|c| cat_size(&c))
-        .unwrap_or((CAT_W, CAT_H));
-    let mut size = win.outer_size().unwrap_or(PhysicalSize::new(0, 0));
-    if size.width < 50 || size.height < 50 {
-        size = PhysicalSize::new((cat_scale.0 * scale) as u32, (cat_scale.1 * scale) as u32);
-    }
-    let x = wa.position.x + wa.size.width as i32 - size.width as i32 - 40;
-    let y = wa.position.y + wa.size.height as i32 - size.height as i32;
-    let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-}
+// ---------- the bubble ----------
 
 fn save_cat_position(app: &AppHandle) {
     if let Some((x, y, ..)) = cat_geometry(app) {
@@ -565,11 +364,12 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
             bubble_shown(app, &w);
             return Ok(());
         }
+        // already out: it just changes to what was asked for (Settings, a widget)
         follow_cat(app);
         let _ = w.show();
         let _ = w.set_focus();
-        if mode == "settings" {
-            let _ = app.emit_to("chat", "open-settings", ());
+        if mode != "chat" {
+            let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
         }
         return Ok(());
     }
@@ -615,10 +415,6 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
         serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into()),
         !visible
     );
-    if let Some(walk) = app.try_state::<Walker>() {
-        walk.0.set_target(None, None);
-    }
-
     // The chat is Luna's speech bubble: a transparent stage with the bubble drawn in it,
     // no frame, no title bar, no taskbar button.
     let mut b = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("chat.html".into()))
@@ -661,7 +457,6 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
             if let Some(n) = native_cat(&app2) {
                 n.attach_bubble(0, (0, 0));
             }
-            let _ = app2.emit_to("cat", "chat-closed", ());
         }
     });
     Ok(win)
@@ -684,7 +479,6 @@ fn bubble_shown(app: &AppHandle, win: &WebviewWindow) {
         agent.emit_status(&g);
     }
     sync_cat_chat_open(app, true);
-    let _ = app.emit_to("cat", "chat-opened", ());
 }
 
 /// Close the bubble with its little animation (the page plays it, then closes itself).
@@ -793,7 +587,7 @@ fn menu_action(app: &AppHandle, i: usize) {
         1 => {
             if let Err(e) = open_in_orca(app.clone()) {
                 let slot = app.state::<NativeSlot>().0.clone();
-                say(app, &slot, format!("I couldn't open Orca: {e}"), Duration::from_secs(5));
+                say(&slot, format!("I couldn't open Orca: {e}"), Duration::from_secs(5));
             }
         }
         2 => {
@@ -840,45 +634,6 @@ fn bubble_region(x: f64, y: f64, w: f64, h: f64) {
 }
 
 #[tauri::command]
-fn screen_info(app: AppHandle) -> R<ScreenInfo> {
-    let win = app.get_webview_window("cat").ok_or("no cat")?;
-    let p = win.outer_position().map_err(|e| e.to_string())?;
-    let s = win.outer_size().map_err(|e| e.to_string())?;
-    let (wx, wy, ww, wh, scale) = work_area_for(&win).ok_or("no monitor")?;
-    Ok(ScreenInfo { work_x: wx, work_y: wy, work_w: ww, work_h: wh, x: p.x, y: p.y, w: s.width as i32, h: s.height as i32, scale })
-}
-
-#[tauri::command]
-fn walk_to(walker: State<Walker>, app: AppHandle, x: f64, y: f64, speed: f64) {
-    let factor = {
-        let agent = app.state::<SharedAgent>();
-        let g = lock(&agent.inner);
-        g.cfg.speed.clamp(0.3, 3.0)
-    };
-    walker.0.set_target(Some((x, y)), Some(speed * factor));
-}
-
-#[tauri::command]
-fn walk_stop(walker: State<Walker>) {
-    walker.0.set_target(None, None);
-}
-
-#[tauri::command]
-fn cat_dropped(app: AppHandle) {
-    save_cat_position(&app);
-}
-
-#[tauri::command]
-fn toggle_chat(app: AppHandle) {
-    toggle_chat_window(&app);
-}
-
-#[tauri::command]
-fn open_chat(app: AppHandle) -> R<()> {
-    open_chat_window(&app)
-}
-
-#[tauri::command]
 fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
     let (extra, orca_path) = {
         let g = lock(&agent.inner);
@@ -920,19 +675,14 @@ struct AgentInfo {
 
 #[tauri::command]
 fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
-    let (cp, pp) = {
-        let g = lock(&agent.inner);
-        (g.cfg.claude_path.clone(), g.cfg.pi_path.clone())
-    };
     let cfg = lock(&agent.inner).cfg.clone();
-    let custom = cfg.custom_agents.clone();
-    let mut list: Vec<AgentInfo> = [("pi", "Pi", pp), ("claude", "Claude Code", cp)]
+    let mut list: Vec<AgentInfo> = [("pi", &cfg.pi_path), ("claude", &cfg.claude_path)]
         .into_iter()
-        .map(|(id, name, o)| {
-            let found = util::find_executable(id, &o);
+        .map(|(id, o)| {
+            let found = util::find_executable(id, o);
             AgentInfo {
                 id: id.into(),
-                name: name.into(),
+                name: cfg.agent_name(id),
                 available: found.is_some(),
                 path: found.map(|p| p.display().to_string()).unwrap_or_default(),
                 conversations: true,
@@ -940,9 +690,8 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
         })
         .collect();
     // agents you've added yourself
-    for c in custom {
-        let found = util::find_executable(&c.command, "")
-            .or_else(|| Some(std::path::PathBuf::from(c.command.trim().trim_matches('"'))).filter(|p| p.is_file()));
+    for c in &cfg.custom_agents {
+        let found = util::find_command(&c.command);
         list.push(AgentInfo {
             id: format!("custom:{}", c.id),
             name: c.name.clone(),
@@ -1036,10 +785,6 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         let sel = lock(&agent.inner).sel.clone();
         agent.select(sel);
     }
-    if let Some(cat) = app.get_webview_window("cat") {
-        let (w, h) = cat_size(&lock(&agent.inner).cfg);
-        let _ = cat.set_size(Size::Logical(tauri::LogicalSize::new(w, h)));
-    }
     let _ = app.emit("settings-changed", get_settings(agent.clone()));
     sync_cat_settings(&app);
     let cfg = lock(&agent.inner).cfg.clone();
@@ -1049,7 +794,6 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
 
 /// Hand the current chat over to Orca: open Orca on the same worktree, step Luna's agent
 /// aside so the two never write to the same conversation, and tuck the bubble away.
-#[tauri::command]
 fn open_in_orca(app: AppHandle) -> R<()> {
     let agent = app.state::<SharedAgent>();
     let (sel, orca_path) = {
@@ -1064,22 +808,8 @@ fn open_in_orca(app: AppHandle) -> R<()> {
     agent.select(sel);
     close_chat_window(&app);
     let slot = app.state::<NativeSlot>().0.clone();
-    say(&app, &slot, "See you in Orca!".into(), Duration::from_millis(2600));
+    say(&slot, "See you in Orca!".into(), Duration::from_millis(2600));
     Ok(())
-}
-
-/// The webview cat reports its little moments (picked up, petted, landed).
-#[tauri::command]
-fn cat_moment(app: AppHandle, name: String) {
-    let m = match name.as_str() {
-        "picked" => talk::Moment::PickedUp,
-        "purr" => talk::Moment::Purr,
-        "landed" => talk::Moment::Landed,
-        _ => return,
-    };
-    if let Some(c) = app.try_state::<CompanionState>() {
-        c.0.moment(m);
-    }
 }
 
 #[tauri::command]
@@ -1087,12 +817,9 @@ fn bring_cat_back(app: AppHandle) {
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
         n.go_home();
-        return;
     }
-    if let Some(w) = app.get_webview_window("cat") {
-        bring_cat_home(&w);
-        save_cat_position(&app);
-    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1216,9 +943,6 @@ pub fn run() {
         util::log(&format!("crashed: {info}"));
         default_hook(info);
     }));
-    let walk_state = Arc::new(WalkShared::default());
-    walk_state.set_target(None, Some(60.0));
-    let walk_for_setup = walk_state.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // started again by hand: bring up the chat (but not when Windows starts it)
@@ -1226,7 +950,6 @@ pub fn run() {
                 let _ = open_chat_window(app);
             }
         }))
-        .manage(Walker(walk_state))
         .setup(move |app| {
             let handle = app.handle().clone();
             let cfg = config::load();
@@ -1235,9 +958,9 @@ pub fn run() {
             let slot: Arc<OnceLock<NativeCat>> = Arc::new(OnceLock::new());
             app.manage(NativeSlot(slot.clone()));
             // Luna's voice
-            let (say_app, say_slot, prefs_app) = (handle.clone(), slot.clone(), handle.clone());
+            let (say_slot, prefs_app) = (slot.clone(), handle.clone());
             let companion = companion::Companion::new(
-                Box::new(move |text, dur| say(&say_app, &say_slot, text, dur)),
+                Box::new(move |text, dur| say(&say_slot, text, dur)),
                 Box::new(move || {
                     let cfg = prefs_app
                         .try_state::<SharedAgent>()
@@ -1292,10 +1015,7 @@ pub fn run() {
             );
             app.manage(agent);
 
-            // On Windows the cat is drawn natively (a few MB). The webview cat is the
-            // fallback, and the only option elsewhere.
-            #[allow(unused_mut)]
-            let mut native_started = false;
+            // Luna herself, drawn natively (a few MB)
             #[cfg(windows)]
             {
                 let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
@@ -1311,7 +1031,7 @@ pub fn run() {
                     move |order| save_menu_order(&h4, &order),
                 ) {
                     Ok(n) => {
-                        n.set_agent(&agent_display_name(&cfg.last.agent));
+                        n.set_agent(&cfg.spoken_name(&cfg.last.agent));
                         // Orca's own icon for the middle bubble (looked up off the main thread)
                         let (n2, orca_path) = (n.clone(), cfg.orca_path.clone());
                         std::thread::spawn(move || {
@@ -1329,31 +1049,9 @@ pub fn run() {
                             warm_site_pages(&h5);
                         });
                         watch_outside_clicks(&handle);
-                        native_started = true;
                     }
-                    Err(e) => util::log(&format!("native cat unavailable ({e}); using the classic cat")),
+                    Err(e) => util::log(&format!("Luna couldn't appear ({e})")),
                 }
-            }
-            if !native_started {
-                create_webview_cat(&handle)?;
-                place_cat_initially(&handle, &cfg);
-                if let Some(cat) = handle.get_webview_window("cat") {
-                    let _ = cat.show();
-                    // Some window systems resize a window when it first appears; once it
-                    // has its real size, make sure all of it is on screen.
-                    let cat2 = cat.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(400));
-                        if let (Ok(p), Ok(sz), Some((wx, wy, ww, wh, _))) = (cat2.outer_position(), cat2.outer_size(), work_area_for(&cat2)) {
-                            let x = p.x.clamp(wx, (wx + ww - sz.width as i32).max(wx));
-                            let y = p.y.clamp(wy, (wy + wh - sz.height as i32).max(wy));
-                            if (x, y) != (p.x, p.y) {
-                                let _ = cat2.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                            }
-                        }
-                    });
-                }
-                start_walker(handle.clone(), walk_for_setup.clone());
             }
             // At sign-in Windows starts Luna before the taskbar is ready, so adding the tray
             // icon can fail at first. That must never stop her: keep trying in the background.
@@ -1387,12 +1085,6 @@ pub fn run() {
             back_to_menu,
             show_luna_menu,
             tuck_away,
-            screen_info,
-            walk_to,
-            walk_stop,
-            cat_dropped,
-            toggle_chat,
-            open_chat,
             get_projects,
             get_worktrees,
             get_agents,
@@ -1406,8 +1098,6 @@ pub fn run() {
             get_settings,
             save_settings,
             bring_cat_back,
-            cat_moment,
-            open_in_orca,
             quit_app,
             widget_host::widget_info,
             widget_host::widget_act,

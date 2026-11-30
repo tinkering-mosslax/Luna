@@ -107,14 +107,6 @@ fn now_local() -> (u32, u32, u32) {
     (t.hour(), t.weekday().num_days_from_monday(), t.ordinal())
 }
 
-fn agent_name(id: &str) -> String {
-    match id {
-        "pi" => "Pi".into(),
-        "claude" => "Claude".into(),
-        _ => String::new(),
-    }
-}
-
 impl Companion {
     pub fn new(say: SayFn, prefs: PrefsFn, idle: IdleFn, quiet: QuietFn, hover: HoverFn, hop: HopFn) -> Arc<Companion> {
         let now = Instant::now();
@@ -196,6 +188,7 @@ impl Companion {
     }
 
     /// Things Luna does herself (picked up, startled…) — not every time, or it gets old.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn moment(&self, m: Moment) {
         let chance = match m {
             Moment::Startled => 1.0,
@@ -241,8 +234,8 @@ impl Companion {
             let Ok(mut s) = self.st.lock() else { return };
             match payload["kind"].as_str() {
                 Some("status") => {
-                    if let Some(a) = payload["selection"]["agent"].as_str() {
-                        s.agent = agent_name(a);
+                    if let Some(a) = payload["agentName"].as_str() {
+                        s.agent = a.to_string();
                     }
                     let busy = payload["busy"].as_bool().unwrap_or(false);
                     let waiting = payload["waitingForYou"].as_bool().unwrap_or(false);
@@ -308,8 +301,8 @@ impl Companion {
                 Some("reset") => {
                     s.reply = None;
                     s.busy = payload["snapshot"]["busy"].as_bool().unwrap_or(false);
-                    if let Some(a) = payload["snapshot"]["selection"]["agent"].as_str() {
-                        s.agent = agent_name(a);
+                    if let Some(a) = payload["snapshot"]["agentName"].as_str() {
+                        s.agent = a.to_string();
                     }
                 }
                 _ => {}

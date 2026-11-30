@@ -46,7 +46,7 @@
           <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
         </button>
       </div>
-      <div class="composer-note" id="composer-note" aria-live="polite"></div>
+      <div class="note-line" id="composer-note" aria-live="polite"></div>
     </footer>
   </div>
 
@@ -84,6 +84,7 @@
 
 
     </div>
+    <div class="note-line" aria-live="polite"></div>
   </section>
 
   <div class="sheet" id="settings" hidden>
@@ -96,7 +97,7 @@
       <div class="group">
         <label class="item"><span class="item-label">Roam</span><input type="checkbox" class="toggle" id="set-wander" /></label>
         <label class="item"><span class="item-label">Sit on windows</span><input type="checkbox" class="toggle" id="set-perch" /></label>
-        <label class="item"><span class="item-label">Speed</span><input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
+        <label class="item"><span class="item-label">Speed</span><input type="range" class="track" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
         <div class="item"><span class="item-label">Size</span>
           <div class="segmented small" id="set-size" role="radiogroup">
             <button data-size="0.75" role="radio">Small</button>
@@ -148,11 +149,12 @@
         <button class="item item-action" id="btn-quit"><svg viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7.5 6.8a7 7 0 1 0 9 0"/></svg>Quit Luna</button>
       </div>
     </div>
+  <div class="note-line" aria-live="polite"></div>
   </div>
 
   <!-- the widget of a bubble you added: built from what it points at (a site, a folder, an app) -->
   <div class="sheet" id="widget" hidden>
-    <div class="sheet-head" id="widget-head">
+    <div class="sheet-head">
       <button class="back-btn" id="btn-widget-back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
       <h2 id="widget-title"></h2>
       <div class="head-end">
@@ -162,6 +164,7 @@
       </div>
     </div>
     <div class="widget-body" id="widget-body"></div>
+    <div class="note-line" aria-live="polite"></div>
   </div>
 
 </div>

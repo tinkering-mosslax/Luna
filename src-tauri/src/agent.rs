@@ -39,6 +39,8 @@ pub struct Snapshot {
     pub busy: bool,
     pub running: bool,
     pub unread: bool,
+    /// What Luna calls the chosen agent (as in the chat's "Ask Claude").
+    pub agent_name: String,
 }
 
 struct Proc {
@@ -147,6 +149,7 @@ impl Agent {
                 "unread": g.unread,
                 "waitingForYou": !g.pending_perms.is_empty(),
                 "selection": g.sel,
+                "agentName": g.cfg.spoken_name(&g.sel.agent),
             }),
         );
     }
@@ -339,43 +342,14 @@ impl Agent {
             }
         }
 
-        let mut cmd = Command::new(&exe);
-        as_plain_process(&mut cmd);
-        cmd.args(&args)
-            .current_dir(&sel.worktree)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {}: {e}", exe.display()))?;
+        let mut child = start_piped(Command::new(&exe), &args, &sel.worktree).map_err(|e| format!("Couldn't start {}: {e}", exe.display()))?;
 
         g.generation += 1;
         let gen = g.generation;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
         let stdin = child.stdin.take();
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-
-        // stderr: keep the last few KB for error messages.
-        {
-            let tail = stderr_tail.clone();
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(stderr);
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
-                    t.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if t.len() > 4000 {
-                        let cut = t.len() - 4000;
-                        let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
-                        t.drain(..cut);
-                    }
-                }
-            });
-        }
+        let stderr_tail = keep_tail(stderr);
 
         // stdout: one JSON record per line.
         {
@@ -567,8 +541,7 @@ impl Agent {
             .ok_or("That agent was removed. Pick another one.")?;
         // a tool installed since Luna started is found too
         crate::setup::refresh_path();
-        let exe = find_executable(&def.command, "")
-            .or_else(|| Some(std::path::PathBuf::from(def.command.trim().trim_matches('"'))).filter(|p| p.is_file()))
+        let exe = crate::util::find_command(&def.command)
             .ok_or_else(|| format!("{} isn't installed yet. Install it from Settings → Your agents.", def.name))?;
         let mut args = crate::util::split_args(&def.args);
         // Codex keeps conversations: carry on with the one you're in. `resume <id>` goes
@@ -582,16 +555,9 @@ impl Agent {
             *a = a.replace("{prompt}", text);
         }
         let mut cmd = Command::new(&exe);
-        as_plain_process(&mut cmd);
         // plain output, no colours or pagers
         cmd.env("NO_COLOR", "1").env("TERM", "dumb").env("PAGER", "cat");
-        cmd.args(&args)
-            .current_dir(&sel.worktree)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {}: {e}", def.name))?;
+        let mut child = start_piped(cmd, &args, &sel.worktree).map_err(|e| format!("Couldn't start {}: {e}", def.name))?;
         g.generation += 1;
         let gen = g.generation;
         let stdout = child.stdout.take().ok_or("no stdout")?;
@@ -604,25 +570,7 @@ impl Agent {
             }
         }
         drop(stdin); // nothing more to say: close input so the agent knows the message is complete
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-        {
-            let tail = stderr_tail.clone();
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(stderr);
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
-                    t.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if t.len() > 4000 {
-                        let cut = (t.len() - 4000..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
-                        t.drain(..cut);
-                    }
-                }
-            });
-        }
+        let stderr_tail = keep_tail(stderr);
         {
             let me = self.clone();
             std::thread::spawn(move || {
@@ -984,7 +932,38 @@ fn snapshot(g: &Inner) -> Snapshot {
         busy: g.busy,
         running: g.proc.is_some(),
         unread: g.unread,
+        agent_name: g.cfg.spoken_name(&g.sel.agent),
     }
+}
+
+/// Start an agent's program in the project, talking over pipes, with no console window.
+fn start_piped(mut cmd: Command, args: &[String], cwd: &str) -> std::io::Result<Child> {
+    as_plain_process(&mut cmd);
+    cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    hide_console(&mut cmd);
+    cmd.spawn()
+}
+
+/// What a program says on its error output: the last few KB, for telling you what went wrong.
+fn keep_tail(stderr: std::process::ChildStderr) -> Arc<Mutex<String>> {
+    let tail = Arc::new(Mutex::new(String::new()));
+    let t2 = tail.clone();
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(stderr);
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = r.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut t = t2.lock().unwrap_or_else(|e| e.into_inner());
+            t.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if t.len() > 4000 {
+                let cut = (t.len() - 4000..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
+                t.drain(..cut);
+            }
+        }
+    });
+    tail
 }
 
 fn write_line(g: &mut Inner, v: &Value) -> Result<(), String> {

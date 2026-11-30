@@ -97,6 +97,28 @@ pub struct Config {
     pub pi_default_applied: bool,
 }
 
+impl Config {
+    /// What an agent is called everywhere: in the chat, in what Luna says, on her hover lines.
+    pub fn agent_name(&self, id: &str) -> String {
+        match id {
+            "pi" => "Pi".into(),
+            "claude" => "Claude Code".into(),
+            other => {
+                let own = other.strip_prefix("custom:").unwrap_or(other);
+                self.custom_agents.iter().find(|c| c.id == own).map(|c| c.name.clone()).unwrap_or_default()
+            }
+        }
+    }
+    /// What Luna calls it when she talks, like the chat's "Ask Claude".
+    pub fn spoken_name(&self, id: &str) -> String {
+        if id == "claude" {
+            "Claude".into()
+        } else {
+            self.agent_name(id)
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -474,6 +496,17 @@ mod autostart_tests {
 #[cfg(test)]
 mod menu_order_tests {
     use super::*;
+
+    #[test]
+    fn every_agent_has_one_name_everywhere() {
+        let mut c = Config::default();
+        c.custom_agents.push(CustomAgent { id: "codex".into(), name: "Codex".into(), command: "codex".into(), args: String::new() });
+        assert_eq!(c.agent_name("claude"), "Claude Code");
+        assert_eq!(c.spoken_name("claude"), "Claude");
+        assert_eq!(c.agent_name("pi"), "Pi");
+        assert_eq!(c.spoken_name("custom:codex"), "Codex");
+        assert_eq!(c.agent_name("custom:gone"), "");
+    }
 
     #[test]
     fn the_menu_order_is_saved_by_name_so_it_survives_changes() {

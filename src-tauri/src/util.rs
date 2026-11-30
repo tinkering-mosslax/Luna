@@ -18,6 +18,11 @@ pub fn hide_console(cmd: &mut Command) {
     }
 }
 
+/// Open a shortcut, folder, file or web address the way Windows would (Explorer decides).
+pub fn open_with_windows(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    Command::new("explorer").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,6 +64,12 @@ pub fn home_dir() -> PathBuf {
 
 /// Find an executable by name, looking at an explicit override first, then PATH,
 /// then the places the Claude Code and Pi installers usually use.
+/// The program an agent you added runs: its command, found the way a terminal would, or a
+/// full path you gave.
+pub fn find_command(command: &str) -> Option<PathBuf> {
+    find_executable(command, "").or_else(|| Some(PathBuf::from(command.trim().trim_matches('"'))).filter(|p| p.is_file()))
+}
+
 pub fn find_executable(name: &str, override_path: &str) -> Option<PathBuf> {
     let o = override_path.trim().trim_matches('"');
     if !o.is_empty() {

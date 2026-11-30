@@ -78,8 +78,7 @@ pub struct Readiness {
 pub fn readiness(agent: &CustomAgent) -> Readiness {
     refresh_path();
     let steps = steps_for(agent);
-    let cmd = agent.command.trim().trim_matches('"');
-    let installed = crate::util::find_executable(cmd, "").is_some() || std::path::Path::new(cmd).is_file();
+    let installed = crate::util::find_command(&agent.command).is_some();
     let first = steps.install.split_whitespace().next().unwrap_or("");
     let needs = if installed {
         None
@@ -287,7 +286,7 @@ pub(crate) fn agent_setup(app: AppHandle, id: String, step: String) -> R<()> {
             Some("Python") => "https://www.python.org/downloads/",
             _ => return Ok(()),
         };
-        return std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string());
+        return crate::util::open_with_windows(url);
     }
     let app2 = app.clone();
     open_window(&agent, &step, move || {

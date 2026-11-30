@@ -541,18 +541,23 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
         BufReader::new(f)
     };
     let mut items: Vec<HistoryItem> = vec![];
-    let push = |items: &mut Vec<HistoryItem>, role: &str, text: String| {
-        // Merge consecutive assistant text chunks into one bubble.
-        if role == "assistant" {
-            if let Some(last) = items.last_mut() {
-                if last.role == "assistant" {
-                    last.text.push_str("\n\n");
-                    last.text.push_str(&text);
-                    return;
+    // a reply's parts: its words, and a line for each tool it used (Pi and Claude Code
+    // name the tool part and its input differently)
+    let reply = |items: &mut Vec<HistoryItem>, blocks: &[Value], tool: &str, input: &str| {
+        for b in blocks {
+            match b.get("type").and_then(|t| t.as_str()) {
+                Some("text") => {
+                    if let Some(t) = b.get("text").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty()) {
+                        push_history(items, "assistant", t.to_string());
+                    }
                 }
+                Some(t) if t == tool => {
+                    let name = b.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
+                    push_history(items, "tool", tool_summary(name, b.get(input).unwrap_or(&Value::Null)));
+                }
+                _ => {}
             }
         }
-        items.push(HistoryItem { role: role.into(), text });
     };
 
     for line in (&mut reader).lines().map_while(Result::ok) {
@@ -560,7 +565,7 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if agent == "codex" {
             if let Some(t) = codex_user_text(&v) {
-                push(&mut items, "user", t);
+                push_history(&mut items, "user", t);
                 continue;
             }
             let Some(p) = v.get("payload").filter(|_| ty == "response_item") else { continue };
@@ -569,14 +574,14 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
                     if let Some(Value::Array(blocks)) = p.get("content") {
                         let t: Vec<&str> = blocks.iter().filter_map(|b| b.get("text").and_then(|t| t.as_str())).collect();
                         if !t.is_empty() && !t.join("").trim().is_empty() {
-                            push(&mut items, "assistant", t.join("\n"));
+                            push_history(&mut items, "assistant", t.join("\n"));
                         }
                     }
                 }
                 Some("function_call") => {
                     let name = p.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
                     let args = p.get("arguments").and_then(|a| a.as_str()).and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
-                    push(&mut items, "tool", tool_summary(name, &args));
+                    push_history(&mut items, "tool", tool_summary(name, &args));
                 }
                 _ => {}
             }
@@ -588,28 +593,12 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
             match m.get("role").and_then(|r| r.as_str()) {
                 Some("user") => {
                     if let Some(t) = m.get("content").and_then(text_of_content) {
-                        push(&mut items, "user", t);
+                        push_history(&mut items, "user", t);
                     }
                 }
                 Some("assistant") => {
                     if let Some(Value::Array(blocks)) = m.get("content") {
-                        for b in blocks {
-                            match b.get("type").and_then(|t| t.as_str()) {
-                                Some("text") => {
-                                    if let Some(t) = b.get("text").and_then(|t| t.as_str()) {
-                                        if !t.trim().is_empty() {
-                                            push(&mut items, "assistant", t.to_string());
-                                        }
-                                    }
-                                }
-                                Some("toolCall") => {
-                                    let name = b.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
-                                    let args = b.get("arguments").cloned().unwrap_or(Value::Null);
-                                    push(&mut items, "tool", tool_summary(name, &args));
-                                }
-                                _ => {}
-                            }
-                        }
+                        reply(&mut items, blocks, "toolCall", "arguments");
                     }
                 }
                 _ => {}
@@ -624,28 +613,12 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
             match ty {
                 "user" => {
                     if let Some(t) = human_text(content) {
-                        push(&mut items, "user", t);
+                        push_history(&mut items, "user", t);
                     }
                 }
                 "assistant" => {
                     if let Value::Array(blocks) = content {
-                        for b in blocks {
-                            match b.get("type").and_then(|t| t.as_str()) {
-                                Some("text") => {
-                                    if let Some(t) = b.get("text").and_then(|t| t.as_str()) {
-                                        if !t.trim().is_empty() {
-                                            push(&mut items, "assistant", t.to_string());
-                                        }
-                                    }
-                                }
-                                Some("tool_use") => {
-                                    let name = b.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
-                                    let input = b.get("input").cloned().unwrap_or(Value::Null);
-                                    push(&mut items, "tool", tool_summary(name, &input));
-                                }
-                                _ => {}
-                            }
-                        }
+                        reply(&mut items, blocks, "tool_use", "input");
                     }
                 }
                 _ => {}
@@ -654,6 +627,18 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
     }
     let skip = items.len().saturating_sub(limit);
     items.into_iter().skip(skip).collect()
+}
+
+/// Add to a conversation's history; a reply's words in a row stay one bubble.
+fn push_history(items: &mut Vec<HistoryItem>, role: &str, text: String) {
+    if role == "assistant" {
+        if let Some(last) = items.last_mut().filter(|l| l.role == "assistant") {
+            last.text.push_str("\n\n");
+            last.text.push_str(&text);
+            return;
+        }
+    }
+    items.push(HistoryItem { role: role.into(), text });
 }
 
 /// "Bash · npm test" style one-liner for a tool call.

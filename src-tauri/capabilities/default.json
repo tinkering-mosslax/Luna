@@ -1,9 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Luna's own pages: the cat, the chat, and the Back bar over a widget's page",
+  "description": "Luna's own pages: the bubble, and the Back bar over a widget's page",
   "windows": [
-    "cat",
     "chat",
     "web-*"
   ],
@@ -17,12 +16,6 @@
     "allow-back-to-menu",
     "allow-show-luna-menu",
     "allow-tuck-away",
-    "allow-screen-info",
-    "allow-walk-to",
-    "allow-walk-stop",
-    "allow-cat-dropped",
-    "allow-toggle-chat",
-    "allow-open-chat",
     "allow-get-projects",
     "allow-get-worktrees",
     "allow-get-agents",
@@ -36,8 +29,6 @@
     "allow-get-settings",
     "allow-save-settings",
     "allow-bring-cat-back",
-    "allow-cat-moment",
-    "allow-open-in-orca",
     "allow-quit-app",
     "allow-widget-info",
     "allow-widget-act",
