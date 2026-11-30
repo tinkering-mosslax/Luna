@@ -377,117 +377,36 @@
     els.conversation.innerHTML = "";
     els.conversation.append(option("", "New conversation"));
     for (const c of conversations) {
-      els.conversation.append(option(c.id, `${c.title}  ·  ${rel(c.updatedMs)}${c.recent ? "  ● active" : ""}`));
+      const o = option(c.id, c.title, rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""));
+      o.dataset.deletable = "1";
+      els.conversation.append(o);
     }
     if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) {
       els.conversation.append(option(sel.conversation, "Current conversation"));
     }
     els.conversation.value = sel.conversation;
-    renderConvList();
     renderSummary();
   }
 
-  // The conversations as rows: what each was about (two lines) and when, the chosen one lit.
-  // The five newest show; "Show all" lists the rest. Each one can be deleted (to the
-  // Recycle Bin), after a quick "Delete?" in the row itself.
-  const CONV_SHOWN = 5;
-  let convAll = false;
   const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M10 7V5h4v2"/><path d="M7 7l1 12h8l1-12"/></svg>';
-  function renderConvList() {
-    const ul = $("conv-list");
-    ul.innerHTML = "";
-    const all = conversations.map((c) => ({ id: c.id, title: c.title, meta: rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""), past: true }));
-    // with more than a handful, a search: every word you type has to appear in the title
-    const search = $("conv-search");
-    $("conv-search-row").hidden = all.length <= CONV_SHOWN;
-    const words = $("conv-search-row").hidden ? [] : search.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const past = words.length ? all.filter((r) => words.every((w) => r.title.toLowerCase().includes(w))) : all;
-    let shown = convAll || words.length ? past : past.slice(0, CONV_SHOWN);
-    // the chosen one always shows, even when it's further down
-    const chosen = past.find((r) => r.id === sel.conversation);
-    if (chosen && !shown.includes(chosen)) shown = shown.concat(chosen);
-    const rows = [{ id: "", title: "New conversation", meta: "" }].concat(shown);
-    if (sel.conversation && !chosen) rows.push({ id: sel.conversation, title: "Current conversation", meta: "" });
-    for (const r of rows) ul.append(convRow(r));
-    if (words.length && !past.length) {
-      const none = document.createElement("li");
-      none.className = "conv-none";
-      none.textContent = "No conversation mentions that";
-      ul.append(none);
+  // Delete a conversation (to the Recycle Bin), from its dropdown. True when it's gone.
+  async function deleteConversation(id) {
+    try {
+      await invoke("delete_conversation", { agent: sel.agent, cwd: sel.worktree, id });
+    } catch (err) {
+      showNote(String(err), 4000);
+      return false;
     }
-    if (!words.length && past.length > CONV_SHOWN) {
-      const more = document.createElement("li");
-      more.className = "conv-more";
-      more.innerHTML = `<button class="item-action"></button>`;
-      more.firstChild.textContent = convAll ? "Show fewer" : `Show all ${past.length}`;
-      more.firstChild.addEventListener("click", () => {
-        convAll = !convAll;
-        renderConvList();
-      });
-      ul.append(more);
-    }
-  }
-  function convRow(r) {
-    const li = document.createElement("li");
-    li.setAttribute("role", "option");
-    li.setAttribute("aria-selected", String(r.id === sel.conversation));
-    li.tabIndex = 0;
-    li.innerHTML = `<span class="conv-text"><span class="conv-title"></span><span class="conv-meta"></span></span>${r.past ? `<button class="icon-btn conv-del" aria-label="Delete" title="Delete">${TRASH}</button>` : ""}<i class="conv-light"></i>`;
-    li.querySelector(".conv-title").textContent = r.title;
-    li.querySelector(".conv-meta").textContent = r.meta;
-    li.querySelector(".conv-meta").hidden = !r.meta;
-    li.title = r.title;
-    const choose = () => {
-      if (li.classList.contains("asking") || els.conversation.value === r.id) return;
-      els.conversation.value = r.id;
-      els.conversation.dispatchEvent(new Event("change"));
-    };
-    li.addEventListener("click", choose);
-    li.addEventListener("keydown", (e) => {
-      if (e.target !== li) return;
-      if (e.key === "Enter" || e.key === " ") (e.preventDefault(), choose());
-      if (e.key === "Delete" && r.past) askDelete(li, r);
-    });
-    const del = li.querySelector(".conv-del");
-    if (del) del.addEventListener("click", (e) => {
-      e.stopPropagation();
-      askDelete(li, r);
-    });
-    return li;
-  }
-  // "Delete?" right in the row: Keep puts it back, Delete sends it to the Recycle Bin
-  function askDelete(li, r) {
-    if (li.classList.contains("asking")) return;
-    li.classList.add("asking");
-    li.innerHTML = `<span class="conv-ask">Delete this conversation?</span><button class="btn tiny" data-k>Keep</button><button class="btn tiny danger" data-d>Delete</button>`;
-    const keep = () => {
-      li.classList.remove("asking");
-      li.replaceWith(convRow(r));
-    };
-    li.querySelector("[data-k]").addEventListener("click", (e) => (e.stopPropagation(), keep()));
-    li.querySelector("[data-d]").addEventListener("click", async (e) => {
-      e.stopPropagation();
-      try {
-        await invoke("delete_conversation", { agent: sel.agent, cwd: sel.worktree, id: r.id });
-      } catch (err) {
-        showNote(String(err), 4000);
-        return keep();
-      }
-      // it folds away, then the list closes up
-      li.style.height = `${li.offsetHeight}px`;
-      void li.offsetHeight;
-      li.classList.add("leaving");
-      li.style.height = "0px";
-      conversations = conversations.filter((c) => c.id !== r.id);
-      setTimeout(async () => {
-        if (sel.conversation === r.id) {
-          els.conversation.value = "";
-          els.conversation.dispatchEvent(new Event("change"));
-        } else renderConversations();
-      }, reduced.matches ? 0 : 220);
-      showNote("Moved to the Recycle Bin", 2400);
-    });
-    li.querySelector("[data-d]").focus({ preventScroll: true });
+    conversations = conversations.filter((c) => c.id !== id);
+    const o = [...els.conversation.options].find((x) => x.value === id);
+    if (sel.conversation === id) {
+      // it was the open one: on to a new conversation
+      setTimeout(() => {
+        els.conversation.value = "";
+        els.conversation.dispatchEvent(new Event("change"));
+      }, 240);
+    } else if (o) setTimeout(() => o.remove(), 240);
+    return true;
   }
 
   async function loadProjects() {
@@ -506,10 +425,7 @@
     renderWorktrees();
   }
 
-  $("conv-search").addEventListener("input", () => renderConvList());
   async function loadConversations() {
-    convAll = false;
-    $("conv-search").value = "";
     conversations = sel.worktree ? await invoke("list_conversations", { agent: sel.agent, cwd: sel.worktree }) : [];
     renderConversations();
   }
@@ -973,15 +889,51 @@
     li.querySelector("button").onclick = onRemove;
     ul.append(li);
   }
+  // Every bubble in her menu, in her order: Chat and Orca can be taken out (and put back),
+  // yours removed; Settings always stays, so you can get back here.
+  let hiddenBubbles = [];
   function renderShortcuts() {
     const ul = $("shortcut-list");
     ul.innerHTML = "";
-    for (const sc of shortcuts) {
-      removableRow(ul, sc.name ? `${sc.name} · ${sc.target}` : sc.target, sc.target, () => {
-        shortcuts = shortcuts.filter((x) => x !== sc);
-        renderShortcuts();
-        saveShortcuts("Removed");
-      });
+    const builtIn = [
+      { key: "chat", name: "Chat" },
+      { key: "orca", name: "Orca" },
+      { key: "settings", name: "Settings", fixed: true },
+    ];
+    const all = builtIn.concat(shortcuts.map((sc) => ({ key: sc.target, name: sc.name || sc.target, sub: sc.name ? sc.target : "", sc })));
+    const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
+    const ordered = order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
+    for (const b of ordered) {
+      const out = !b.sc && hiddenBubbles.includes(b.key);
+      const li = document.createElement("li");
+      li.className = "bubble-row" + (out ? " out" : "");
+      li.innerHTML = `<span class="bubble-name"><span></span><small></small></span>`;
+      li.querySelector(".bubble-name > span").textContent = b.name;
+      const small = li.querySelector("small");
+      small.textContent = out ? "Not in her menu" : b.sub || "";
+      small.hidden = !small.textContent;
+      li.title = b.sub || b.name;
+      if (out) {
+        const add = document.createElement("button");
+        add.className = "btn tiny";
+        add.textContent = "Add back";
+        add.addEventListener("click", () => setHidden(b.key, false));
+        li.append(add);
+      } else if (!b.fixed) {
+        const rm = document.createElement("button");
+        rm.className = "icon-btn";
+        rm.setAttribute("aria-label", `Remove ${b.name}`);
+        rm.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+        rm.addEventListener("click", () => {
+          if (b.sc) {
+            shortcuts = shortcuts.filter((x) => x !== b.sc);
+            renderShortcuts();
+            saveShortcuts("Removed");
+          } else setHidden(b.key, true);
+        });
+        li.append(rm);
+      }
+      ul.append(li);
     }
     const full = shortcuts.length >= MAX_SHORTCUTS;
     $("shortcut-form").classList.toggle("full", full);
@@ -998,6 +950,16 @@
     renderShortcuts();
     saveShortcuts("Added to Luna");
   });
+  async function setHidden(key, hide) {
+    hiddenBubbles = hide ? [...new Set(hiddenBubbles.concat(key))] : hiddenBubbles.filter((k) => k !== key);
+    renderShortcuts();
+    try {
+      await invoke("save_settings", { settings: { hiddenBubbles } });
+      settings = { ...settings, hiddenBubbles };
+    } catch (e) {
+      showNote(String(e), 5000);
+    }
+  }
   // bubbles apply straight away: add one and it's on Luna the next time you click her
   async function saveShortcuts(note) {
     try {
@@ -1054,8 +1016,8 @@
     $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
     setSize(settings.catScale);
-    $("set-claude-path").value = settings.claudePath;
-    $("set-pi-path").value = settings.piPath;
+    $("set-claude-path").value = settings.claudePath || "";
+    $("set-pi-path").value = settings.piPath || "";
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
     // a location only shows when Luna couldn't find the program (or you set one yourself)
@@ -1063,6 +1025,7 @@
     $("pi-path-row").hidden = !!(p && p.path) && !settings.piPath;
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
+    hiddenBubbles = [...(settings.hiddenBubbles || [])];
     renderShortcuts();
     renderCustomAgents();
     els.settings.hidden = false;
@@ -1173,7 +1136,10 @@
     list.remove();
     if (focusBtn) btn.focus({ preventScroll: true });
   }
-  function enhanceSelect(sel) {
+  // `extra.search`: with more than this many choices, a search box at the top of the list.
+  // `extra.onDelete(value)`: choices marked data-deletable get a delete button, after a
+  // "Delete?" in the row itself.
+  function enhanceSelect(sel, extra = {}) {
     const wrap = document.createElement("div");
     wrap.className = "select-wrap";
     const btn = document.createElement("button");
@@ -1231,9 +1197,65 @@
           d.dataset.value = o.value;
           d.addEventListener("pointermove", () => setActive(opts.indexOf(d)));
           d.addEventListener("click", () => choose(d));
+          if (extra.onDelete && o.dataset.deletable) {
+            const del = document.createElement("button");
+            del.className = "icon-btn opt-del";
+            del.setAttribute("aria-label", "Delete");
+            del.title = "Delete";
+            del.innerHTML = TRASH;
+            del.addEventListener("click", (e) => (e.stopPropagation(), askDelete(d, o)));
+            d.append(del);
+          }
           opts.push(d);
           list.append(d);
         }
+      }
+      // many choices: a search at the top (every word you type has to appear)
+      let query = null;
+      if (extra.search && opts.length > extra.search) {
+        const box = document.createElement("label");
+        box.className = "list-search";
+        box.innerHTML = `<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input type="text" autocomplete="off" spellcheck="false" />`;
+        query = box.querySelector("input");
+        query.placeholder = extra.placeholder || "Search";
+        const none = document.createElement("div");
+        none.className = "list-none";
+        none.textContent = "Nothing matches";
+        none.hidden = true;
+        query.addEventListener("input", () => {
+          const words = query.value.toLowerCase().split(/\s+/).filter(Boolean);
+          for (const d of opts) d.hidden = !!words.length && !words.every((w) => d.textContent.toLowerCase().includes(w));
+          none.hidden = opts.some((d) => !d.hidden);
+          setActive(opts.findIndex((d) => !d.hidden));
+        });
+        list.prepend(box);
+        list.append(none);
+      }
+      // "Delete?" right in the row: Keep puts it back, Delete removes it
+      function askDelete(d, o) {
+        const was = [...d.childNodes];
+        d.classList.add("asking");
+        d.replaceChildren();
+        d.insertAdjacentHTML("beforeend", `<span class="opt-ask">Delete this one?</span><button class="btn tiny">Keep</button><button class="btn tiny danger">Delete</button>`);
+        const [keep, del] = d.querySelectorAll("button");
+        const back = () => {
+          d.classList.remove("asking");
+          d.replaceChildren(...was);
+        };
+        keep.addEventListener("click", (e) => (e.stopPropagation(), back()));
+        del.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (!(await extra.onDelete(o.value))) return back();
+          d.style.height = `${d.offsetHeight}px`;
+          void d.offsetHeight;
+          d.classList.add("leaving");
+          d.style.height = "0px";
+          setTimeout(() => {
+            opts.splice(opts.indexOf(d), 1);
+            d.remove();
+          }, reduced.matches ? 0 : 220);
+        });
+        del.focus({ preventScroll: true });
       }
       // place it under the button, or above when there's more room there
       const cb = clip.getBoundingClientRect();
@@ -1252,9 +1274,10 @@
       } else list.style.top = `${bb.bottom - cb.top + 4}px`;
       clip.append(list);
       btn.setAttribute("aria-expanded", "true");
+      if (query) query.focus({ preventScroll: true });
       let active = Math.max(0, opts.findIndex((d) => d.getAttribute("aria-selected") === "true"));
       function setActive(i) {
-        if (i < 0 || i >= opts.length) return;
+        if (i < 0 || i >= opts.length || opts[i].hidden) return;
         opts[active] && opts[active].classList.remove("active");
         active = i;
         opts[active].classList.add("active");
@@ -1262,15 +1285,20 @@
       setActive(active);
       opts[active] && opts[active].scrollIntoView({ block: "nearest" });
       function choose(d) {
-        if (d.getAttribute("aria-disabled") === "true") return;
+        if (d.getAttribute("aria-disabled") === "true" || d.classList.contains("asking")) return;
         const changed = sel.value !== d.dataset.value;
         sel.value = d.dataset.value;
         closeList(true);
         if (changed) sel.dispatchEvent(new Event("change"));
       }
+      const step = (dir) => {
+        for (let i = active + dir; i >= 0 && i < opts.length; i += dir) if (!opts[i].hidden) return setActive(i);
+      };
       openList = { list, btn, keys(e) {
-        if (e.key === "ArrowDown") setActive(Math.min(opts.length - 1, active + 1));
-        else if (e.key === "ArrowUp") setActive(Math.max(0, active - 1));
+        // in the search, Space types a space
+        if (e.target === query && e.key === " ") return;
+        if (e.key === "ArrowDown") step(1);
+        else if (e.key === "ArrowUp") step(-1);
         else if (e.key === "Enter" || e.key === " ") opts[active] && choose(opts[active]);
         else if (e.key === "Escape" || e.key === "Tab") closeList(e.key === "Escape");
         else return;
@@ -1292,6 +1320,8 @@
     if (openList && !openList.list.contains(e.target) && !openList.btn.contains(e.target)) closeList();
   }, true);
   for (const id of ["sel-project", "sel-worktree"]) enhanceSelect($(id));
+  // conversations: the same dropdown, with a search once there are many, and delete
+  enhanceSelect(els.conversation, { search: 6, placeholder: "Search conversations", onDelete: deleteConversation });
 
   // ---------- widgets: the bubbles you added ----------
   // Each one is built from what it points at, never from which app it is: a site shows what

@@ -8,6 +8,7 @@
   --surface: rgba(243, 243, 247, 0.95); /* one surface for every panel: chat, picker, Settings, widgets */
   --focus: rgba(28, 28, 33, 0.42);
   --tint-strong: rgba(250, 250, 252, 0.94);
+  --list-solid: #fafafc; /* the same, solid: nothing scrolls through it */
   --group: #ffffff;
   --edge: rgba(0, 0, 0, 0.2);
   --rim: rgba(255, 255, 255, 0.95);
@@ -52,6 +53,7 @@
     --surface: rgba(16, 16, 20, 0.94);
     --focus: rgba(255, 255, 255, 0.55);
     --tint-strong: rgba(30, 30, 34, 0.96);
+    --list-solid: #1e1e22;
     --group: #212126;
     --edge: rgba(255, 255, 255, 0.2);
     --rim: rgba(255, 255, 255, 0.16);
@@ -612,7 +614,21 @@ select option { color: #1d1d22; }
 .select-list .opt span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* name, and under it the folder (cut at its start, so the end of the path stays readable) */
 .select-list .opt-text { display: flex; flex-direction: column; gap: 1px; }
-.select-list .opt-text > span { flex: none; }
+.select-list .opt-text > span { flex: none; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.select-list .opt[hidden] { display: none; }
+/* a search at the top of a long list */
+.list-search { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: 8px; margin: -4px -4px 4px; padding: 0 11px; background: var(--list-solid); box-shadow: inset 0 -1px 0 var(--hair); }
+.list-search svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.list-search input { flex: 1; background: transparent; box-shadow: none; padding: 9px 0; border-radius: 0; outline: none !important; }
+.list-none { color: var(--muted); font-size: var(--fs-small); padding: 8px 9px; }
+.list-none[hidden] { display: none; }
+/* delete, on the row under the pointer; then "Delete this one?" in the row itself */
+.opt-del { width: 26px; height: 26px; flex: none; opacity: 0; transition: opacity 0.16s var(--move); }
+.opt-del svg { width: 15px; height: 15px; }
+.select-list .opt.active .opt-del, .opt-del:focus-visible { opacity: 1; }
+.select-list .opt.asking { cursor: default; gap: 6px; }
+.opt-ask { flex: 1; }
+.select-list .opt.leaving { overflow: hidden; opacity: 0; padding-top: 0; padding-bottom: 0; transition: height 0.22s var(--move), opacity 0.16s var(--move), padding 0.22s var(--move); }
 .select-list .opt small { font-size: var(--fs-label); font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-list .opt small.path { direction: rtl; text-align: left; }
 .select-list .opt .tick { width: 14px; height: 14px; flex: none; color: var(--text); stroke-width: 2.4; visibility: hidden; }
@@ -711,6 +727,11 @@ select option { color: #1d1d22; }
 .group > .folder-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
 .group > .folder-list:empty { display: none; }
 .group > .folder-list > li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the bubbles in her menu: a name, and what it opens (or that it's been taken out) */
+.bubble-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.bubble-name small { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubble-name small[hidden] { display: none; }
+.bubble-row.out .bubble-name > span { color: var(--muted); }
 .item-label { flex: none; color: var(--text); }
 .item-value { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 button.item-action { width: 100%; border: 0; background: none; font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer; }
@@ -766,33 +787,6 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .group .item .segmented button { border-radius: 8px; padding: 4px 11px; background: var(--hair); color: var(--muted); }
 /* chosen = her accent, the same as the chosen agent */
 .group .item .segmented button[aria-checked="true"] { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: none; }
-
-/* conversations: what each was about, in two lines, and when; the chosen one lit */
-.conv-search { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; padding: 0 11px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--hair); }
-.conv-search[hidden] { display: none; }
-.conv-search:focus-within { box-shadow: inset 0 0 0 1px var(--focus); }
-.conv-search svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
-.conv-search input { flex: 1; background: transparent; box-shadow: none; padding: 8px 0; border-radius: 0; outline: none !important; }
-.conv-none { color: var(--muted); font-size: var(--fs-small); padding: 8px 10px; cursor: default !important; }
-.conv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-.conv-list li { display: flex; align-items: center; gap: 10px; min-height: 38px; box-sizing: border-box; padding: 6px 10px; border-radius: 9px; cursor: pointer; transition: background 0.16s var(--move); outline: none; }
-.conv-del { width: 26px; height: 26px; opacity: 0; transition: opacity 0.16s var(--move), background 0.16s; }
-.conv-del svg { width: 15px; height: 15px; }
-.conv-list li:hover .conv-del, .conv-list li:focus-within .conv-del { opacity: 1; }
-.conv-del:hover { color: var(--danger); }
-.conv-list li.asking { cursor: default; background: var(--well); gap: 6px; }
-.conv-ask { flex: 1; font-size: var(--fs-ui); }
-.conv-list li.leaving { overflow: hidden; opacity: 0; padding-top: 0; padding-bottom: 0; min-height: 0; transition: height 0.22s var(--move), opacity 0.16s var(--move), padding 0.22s var(--move); }
-.conv-list .conv-more { padding: 0; min-height: 0; cursor: default; }
-.conv-list .conv-more:hover { background: none; }
-.conv-more .item-action { width: 100%; border: 0; background: none; font: inherit; font-size: var(--fs-ui); color: var(--muted); text-align: left; padding: 9px 10px; border-radius: 9px; cursor: pointer; transition: background 0.16s var(--move), color 0.16s; }
-.conv-more .item-action:hover { background: var(--well); color: var(--text); }
-.conv-list li:hover, .conv-list li:focus-visible { background: var(--well); }
-.conv-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.conv-title { font-size: var(--fs-ui); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.conv-meta { font-size: var(--fs-label); color: var(--muted); }
-.conv-light { flex: none; width: 9px; height: 9px; margin: 0 3px; border-radius: 2px; box-shadow: inset 0 0 0 1.5px var(--hair); transition: background 0.2s var(--move), box-shadow 0.2s var(--move); }
-.conv-list li[aria-selected="true"] .conv-light { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent); }
 
 /* ---------- widgets: the bubbles you added ---------- */
 .widget-body { flex: 0 1 auto; min-height: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }

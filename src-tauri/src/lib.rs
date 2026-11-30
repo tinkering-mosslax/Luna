@@ -965,11 +965,8 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     }
     let _ = app.emit("settings-changed", get_settings(agent.clone()));
     sync_cat_settings(&app);
-    let (list, order) = {
-        let g = lock(&agent.inner);
-        (g.cfg.shortcuts.clone(), g.cfg.menu_order.clone())
-    };
-    sync_shortcuts(&app, &list, &order);
+    let cfg = lock(&agent.inner).cfg.clone();
+    sync_shortcuts(&app, &cfg);
     Ok(())
 }
 
@@ -1076,7 +1073,8 @@ fn target_kind(target: &str) -> TargetKind {
 
 /// Hand Luna the bubbles you added (and the apps whose icons to show on them).
 #[allow(unused_variables)]
-fn sync_shortcuts(app: &AppHandle, list: &[config::Shortcut], order: &[String]) {
+fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
+    let list = &cfg.shortcuts;
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
         use cat_native::{Icon, ShortcutBubble};
@@ -1100,7 +1098,8 @@ fn sync_shortcuts(app: &AppHandle, list: &[config::Shortcut], order: &[String]) 
                 })
                 .collect(),
         );
-        n.set_menu_order(config::menu_order_ids(order, list));
+        n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
+        n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
     }
 }
 
@@ -1290,8 +1289,8 @@ fn widget_icon(app: AppHandle, label: String, png: String) {
     }
     let _ = std::fs::create_dir_all(&dir);
     if std::fs::write(&path, bytes).is_ok() {
-        let (list, order) = app.state::<SharedAgent>().inner.lock().map(|g| (g.cfg.shortcuts.clone(), g.cfg.menu_order.clone())).unwrap_or_default();
-        sync_shortcuts(&app, &list, &order);
+        let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+        sync_shortcuts(&app, &cfg);
     }
 }
 
@@ -1596,7 +1595,7 @@ pub fn run() {
                             }
                         });
                         let _ = slot.set(n);
-                        sync_shortcuts(&handle, &cfg.shortcuts, &cfg.menu_order);
+                        sync_shortcuts(&handle, &cfg);
                         native_started = true;
                     }
                     Err(e) => util::log(&format!("native cat unavailable ({e}); using the classic cat")),

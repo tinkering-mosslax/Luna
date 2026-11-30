@@ -71,6 +71,9 @@ pub struct Config {
     /// The order of the bubbles in her menu, left to right, as you arranged them:
     /// "chat", "orca", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
+    /// Bubbles taken out of her menu: "chat" and/or "orca" (Settings always stays, so you
+    /// can get back to it).
+    pub hidden_bubbles: Vec<String>,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
     /// Last cat position (physical pixels).
@@ -109,6 +112,7 @@ impl Default for Config {
             custom_agents: vec![],
             shortcuts: vec![],
             menu_order: vec![],
+            hidden_bubbles: vec![],
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,

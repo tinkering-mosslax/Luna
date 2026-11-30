@@ -1750,6 +1750,8 @@ mod win {
         shortcuts: Mutex<Vec<ShortcutBubble>>,
         /// The order her menu bubbles sit in (yours, saved).
         menu_order: Mutex<Vec<usize>>,
+        /// Bubbles you took out of her menu (item numbers: 0 Chat, 1 Orca).
+        hidden_bubbles: Mutex<Vec<usize>>,
         /// Her goodbye has finished (she's walked off and faded out).
         gone: std::sync::atomic::AtomicBool,
         /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
@@ -1812,6 +1814,11 @@ mod win {
         pub fn set_shortcuts(&self, list: Vec<ShortcutBubble>) {
             if let Ok(mut s) = self.shortcuts.lock() {
                 *s = list.into_iter().take(MAX_SHORTCUTS).collect();
+            }
+        }
+        pub fn set_hidden_bubbles(&self, hidden: Vec<usize>) {
+            if let Ok(mut h) = self.hidden_bubbles.lock() {
+                *h = hidden;
             }
         }
         pub fn set_menu_order(&self, order: Vec<usize>) {
@@ -2352,7 +2359,9 @@ mod win {
             }
             let n = 3 + extra.len();
             let saved = self.shared.menu_order.lock().map(|o| o.clone()).unwrap_or_default();
-            let order = menu_order(&saved, n);
+            // bubbles you took out of her menu (Chat or Orca) don't come out
+            let hidden = self.shared.hidden_bubbles.lock().map(|h| h.clone()).unwrap_or_default();
+            let order: Vec<usize> = menu_order(&saved, n).into_iter().filter(|i| !hidden.contains(i)).collect();
             let mut slot = vec![0.0; n];
             for (place, &item) in order.iter().enumerate() {
                 slot[item] = place as f64;
@@ -2943,16 +2952,22 @@ mod win {
                 let gap = 10.0 * dpi;
                 let a = self.area;
                 let n = m.hov.len();
-                let half = (n as f64 - 1.0) / 2.0 * (d + gap) + d / 2.0;
+                // the row is as long as the bubbles that are shown
+                let shown = m.order.len().max(1);
+                let half = (shown as f64 - 1.0) / 2.0 * (d + gap) + d / 2.0;
                 let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + half + 8.0 * dpi, (a.x + a.w - half - 8.0 * dpi).max(a.x));
                 m.row = (mid, d + gap);
                 let row_y = if m.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
-                let c = (n as f64 - 1.0) / 2.0;
+                let c = (shown as f64 - 1.0) / 2.0;
                 for i in 0..n {
                     // its place in the row (sliding, if the row is being rearranged)
                     let s = m.slot[i];
-                    let place = m.order.iter().position(|&x| x == i).unwrap_or(i);
+                    let Some(place) = m.order.iter().position(|&x| x == i) else {
+                        // not in her menu: nowhere, so it can't be seen or clicked
+                        btns.push(Btn { cx: -1e9, cy: -1e9, r: 0.0, scale: 0.0, opacity: 0.0, hov: 0.0 });
+                        continue;
+                    };
                     // a gentle arc around her: the middle bubbles sit a little further out
                     let u_ = if c > 0.0 { (s - c) / c } else { 0.0 };
                     let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
@@ -2965,7 +2980,7 @@ mod win {
                         (settle(t, 0.3), smoothstep(t / 0.1))
                     };
                     if let Some(c) = m.closing {
-                        let t = ((now - c).as_secs_f64() - (n - 1 - place) as f64 * 0.025) / 0.13;
+                        let t = ((now - c).as_secs_f64() - (shown - 1 - place) as f64 * 0.025) / 0.13;
                         let e = smoothstep(t);
                         p *= 1.0 - 0.35 * e;
                         op *= 1.0 - e;
@@ -3467,6 +3482,7 @@ mod win {
             farewell_req: Mutex::new(false),
             shortcuts: Mutex::new(Vec::new()),
             menu_order: Mutex::new(Vec::new()),
+            hidden_bubbles: Mutex::new(Vec::new()),
             gone: std::sync::atomic::AtomicBool::new(false),
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
