@@ -977,6 +977,7 @@
       removableRow(ul, `${a.name} — ${a.command} ${a.args}`, `${a.command} ${a.args}`, () => {
         customAgents = customAgents.filter((x) => x !== a);
         renderCustomAgents();
+        saveCustomAgents();
       });
     }
   }
@@ -997,7 +998,26 @@
     customAgents.push({ id, name, command, args });
     for (const f of ["new-agent-name", "new-agent-cmd", "new-agent-args"]) $(f).value = "";
     renderCustomAgents();
+    saveCustomAgents();
   });
+  // your agents apply straight away (like bubbles and projects): they're in the chat at once
+  async function saveCustomAgents() {
+    try {
+      await invoke("save_settings", { settings: { customAgents } });
+      settings = { ...settings, customAgents: customAgents.map((a) => ({ ...a })) };
+      agents = await invoke("get_agents");
+      // the one you were chatting with was removed: back to Pi
+      if (isCustom(sel.agent) && !agents.some((x) => x.id === sel.agent)) {
+        sel.agent = "pi";
+        sel.conversation = "";
+        await loadConversations();
+        await applySelection();
+      }
+      renderAgents();
+    } catch (e) {
+      showNote(String(e), 5000);
+    }
+  }
   function renderExtra() {
     const ul = $("extra-list");
     ul.innerHTML = "";
@@ -1109,11 +1129,12 @@
     try {
       await invoke("save_settings", { settings: next });
       settings = await invoke("get_settings");
+      // the chat's agents and projects are up to date before Settings closes
+      agents = await invoke("get_agents");
+      renderAgents();
       if (settingsFromMenu) return closeSettings();
       els.settings.hidden = true;
       retarget();
-      agents = await invoke("get_agents");
-      renderAgents();
       await loadProjects();
       updateNote();
       showNote("Saved", 2000);
