@@ -151,9 +151,10 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] .bubble { --morph-from: -11px calc(100% - var(--tail-x) - 20px) calc(100% - 26px) calc(var(--tail-x) - 20px); }
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop { animation: morph-in 0.5s var(--apple) both, fade-in 0.14s var(--enter) both; }
-.bubble.pop .clip > * { animation: contents-in 0.5s var(--move) both; }
+/* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */
+.bubble.pop .clip > .content, .bubble.pop .clip > .sheet.open, .bubble.pop .clip > #settings:not([hidden]) { animation: contents-in 0.5s var(--move) both; }
 /* the words leave first (0.1 s); only then does the empty glass go back into her */
-.bubble.closing .clip > *, .bubble.settle .clip > * { animation: contents-out 0.1s var(--move) both; }
+:is(.bubble.closing, .bubble.settle) .clip > :is(.content, .sheet.open, #settings:not([hidden])) { animation: contents-out 0.1s var(--move) both; }
 @keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
 @keyframes contents-out { to { opacity: 0; } }
 /* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker */
