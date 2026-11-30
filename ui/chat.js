@@ -284,10 +284,13 @@
   }
 
   // ---------- pickers ----------
-  function option(value, label) {
+  // `detail`: a second, quieter line in Luna's list (a project's folder, a worktree's branch)
+  function option(value, label, detail, isPath) {
     const o = document.createElement("option");
     o.value = value;
     o.textContent = label;
+    if (detail) o.dataset.detail = detail;
+    if (isPath) o.dataset.path = "1";
     return o;
   }
 
@@ -316,7 +319,7 @@
       if (!list.length) continue;
       const g = document.createElement("optgroup");
       g.label = label;
-      for (const p of list) g.append(option(p.path, p.name));
+      for (const p of list) g.append(option(p.path, p.name, p.path, true));
       els.project.append(g);
     }
     els.project.value = sel.project;
@@ -325,7 +328,9 @@
   function renderWorktrees() {
     els.worktree.innerHTML = "";
     for (const w of worktrees) {
-      els.worktree.append(option(w.path, w.isMain ? `${w.name} (main folder)` : w.name));
+      // its branch, or (if that's just its name) its folder
+      const branched = w.branch && w.branch !== w.name;
+      els.worktree.append(option(w.path, w.isMain ? `${w.name} (main folder)` : w.name, branched ? `Branch ${w.branch}` : w.path, !branched));
     }
     els.worktree.value = sel.worktree;
   }
@@ -372,15 +377,26 @@
   function renderConvList() {
     const ul = $("conv-list");
     ul.innerHTML = "";
-    const past = conversations.map((c) => ({ id: c.id, title: c.title, meta: rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""), past: true }));
-    let shown = convAll ? past : past.slice(0, CONV_SHOWN);
+    const all = conversations.map((c) => ({ id: c.id, title: c.title, meta: rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""), past: true }));
+    // with more than a handful, a search: every word you type has to appear in the title
+    const search = $("conv-search");
+    $("conv-search-row").hidden = all.length <= CONV_SHOWN;
+    const words = $("conv-search-row").hidden ? [] : search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const past = words.length ? all.filter((r) => words.every((w) => r.title.toLowerCase().includes(w))) : all;
+    let shown = convAll || words.length ? past : past.slice(0, CONV_SHOWN);
     // the chosen one always shows, even when it's further down
     const chosen = past.find((r) => r.id === sel.conversation);
     if (chosen && !shown.includes(chosen)) shown = shown.concat(chosen);
     const rows = [{ id: "", title: "New conversation", meta: "" }].concat(shown);
     if (sel.conversation && !chosen) rows.push({ id: sel.conversation, title: "Current conversation", meta: "" });
     for (const r of rows) ul.append(convRow(r));
-    if (past.length > CONV_SHOWN) {
+    if (words.length && !past.length) {
+      const none = document.createElement("li");
+      none.className = "conv-none";
+      none.textContent = "No conversation mentions that";
+      ul.append(none);
+    }
+    if (!words.length && past.length > CONV_SHOWN) {
       const more = document.createElement("li");
       more.className = "conv-more";
       more.innerHTML = `<button class="item-action"></button>`;
@@ -471,8 +487,10 @@
     renderWorktrees();
   }
 
+  $("conv-search").addEventListener("input", () => renderConvList());
   async function loadConversations() {
     convAll = false;
+    $("conv-search").value = "";
     conversations = sel.worktree ? await invoke("list_conversations", { agent: sel.agent, cwd: sel.worktree }) : [];
     renderConversations();
   }
@@ -1183,8 +1201,17 @@
           const d = document.createElement("div");
           d.className = "opt";
           d.setAttribute("role", "option");
-          d.innerHTML = `${TICK}<span></span>`;
-          d.querySelector("span").textContent = o.textContent;
+          d.innerHTML = `${TICK}<span class="opt-text"><span></span><small></small></span>`;
+          d.querySelector(".opt-text > span").textContent = o.textContent;
+          const small = d.querySelector("small");
+          if (o.dataset.path) small.classList.add("path");
+          if (o.dataset.detail) {
+            const b = document.createElement("bdi");
+            b.dir = "ltr";
+            b.textContent = o.dataset.detail;
+            small.append(b);
+          } else small.remove();
+          d.title = o.dataset.detail ? `${o.textContent}\n${o.dataset.detail}` : o.textContent;
           d.setAttribute("aria-selected", String(o.value === sel.value));
           if (o.disabled) d.setAttribute("aria-disabled", "true");
           d.dataset.value = o.value;
@@ -1196,7 +1223,9 @@
       }
       // place it under the button, or above when there's more room there
       const cb = clip.getBoundingClientRect();
-      const bb = btn.getBoundingClientRect();
+      // as wide as its whole row, so names and folders show in full
+      const row = (btn.closest(".item") || btn).getBoundingClientRect();
+      const bb = { left: row.left, width: row.width, top: btn.getBoundingClientRect().top, bottom: btn.getBoundingClientRect().bottom };
       const below = cb.bottom - bb.bottom - 10;
       const above = bb.top - cb.top - 10;
       const up = below < 160 && above > below;

@@ -195,7 +195,7 @@ pub fn list_conversations(agent: &str, cwd: &str) -> Vec<Conversation> {
 }
 
 /// How many conversations the picker shows (newest first).
-const MAX_LISTED: usize = 60;
+const MAX_LISTED: usize = 400;
 /// Titles only need the start and the end of a file; long conversations can be many MB.
 const HEAD_BYTES: u64 = 256 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;

@@ -605,11 +605,15 @@ select option { color: #1d1d22; }
   color: var(--text);
 }
 .select-list .opt span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.select-list .opt .tick { width: 14px; height: 14px; flex: none; color: var(--accent-text); stroke-width: 2.4; visibility: hidden; }
+/* name, and under it the folder (cut at its start, so the end of the path stays readable) */
+.select-list .opt-text { display: flex; flex-direction: column; gap: 1px; }
+.select-list .opt-text > span { flex: none; }
+.select-list .opt small { font-size: var(--fs-label); font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-list .opt small.path { direction: rtl; text-align: left; }
+.select-list .opt .tick { width: 14px; height: 14px; flex: none; color: var(--text); stroke-width: 2.4; visibility: hidden; }
 .select-list .opt[aria-selected="true"] .tick { visibility: visible; }
 .select-list .opt[aria-selected="true"] { font-weight: 600; }
-.select-list .opt.active { background: var(--accent); color: var(--accent-ink); }
-.select-list .opt.active .tick { color: var(--accent-ink); }
+.select-list .opt.active { background: var(--well-strong); }
 .select-list .opt[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .segmented {
   display: grid;
@@ -758,6 +762,12 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .group .item .segmented button[aria-checked="true"] { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: none; }
 
 /* conversations: what each was about, in two lines, and when; the chosen one lit */
+.conv-search { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; padding: 0 11px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--hair); }
+.conv-search[hidden] { display: none; }
+.conv-search:focus-within { box-shadow: inset 0 0 0 1px var(--focus); }
+.conv-search svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.conv-search input { flex: 1; background: transparent; box-shadow: none; padding: 8px 0; border-radius: 0; outline: none !important; }
+.conv-none { color: var(--muted); font-size: var(--fs-small); padding: 8px 10px; cursor: default !important; }
 .conv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .conv-list li { display: flex; align-items: center; gap: 10px; min-height: 38px; box-sizing: border-box; padding: 6px 10px; border-radius: 9px; cursor: pointer; transition: background 0.16s var(--move); outline: none; }
 .conv-del { width: 26px; height: 26px; opacity: 0; transition: opacity 0.16s var(--move), background 0.16s; }
