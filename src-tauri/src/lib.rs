@@ -963,13 +963,14 @@ fn list_conversations(state: State<SharedAgent>, agent: String, cwd: String) -> 
 /// Delete a conversation (to the Recycle Bin). Not the one she's busy answering in.
 #[tauri::command]
 fn delete_conversation(state: State<SharedAgent>, agent: String, cwd: String, id: String) -> R<()> {
-    {
+    let kind = {
         let g = lock(&state.inner);
         if g.busy && g.sel.conversation == id {
             return Err("She's still answering in that one. Stop her first.".into());
         }
-    }
-    sessions::delete_conversation(&agent, &cwd, &id)
+        setup::conversation_kind(&g.cfg, &agent)
+    };
+    sessions::delete_conversation(kind, &cwd, &id)
 }
 
 #[tauri::command]

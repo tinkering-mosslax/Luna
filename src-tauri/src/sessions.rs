@@ -486,6 +486,7 @@ pub fn delete_conversation(agent: &str, cwd: &str, id: &str) -> Result<(), Strin
     let root = match agent {
         "pi" => pi_sessions_dir(),
         "claude" => claude_projects_dir(),
+        "codex" => codex_home().join("sessions"),
         _ => return Err(gone()),
     };
     let path = conversation_path(agent, cwd, id).ok_or_else(gone)?.canonicalize().map_err(|_| gone())?;
@@ -770,6 +771,9 @@ mod codex_tests {
         // the one a first message just made
         assert_eq!(newest_codex_conversation("/work/notes", 0).as_deref(), Some("01a2-aaaa"));
         assert_eq!(newest_codex_conversation("/work/none", 0), None);
+        // and it can be deleted
+        delete_conversation("codex", "/work/notes", "01a2-aaaa").unwrap();
+        assert!(list_conversations("codex", "/work/notes").is_empty());
         std::env::remove_var("CODEX_HOME");
         let _ = std::fs::remove_dir_all(&home);
     }

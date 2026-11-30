@@ -399,13 +399,13 @@
   }
 
   const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M10 7V5h4v2"/><path d="M7 7l1 12h8l1-12"/></svg>';
-  // Delete a conversation (to the Recycle Bin), from its dropdown. True when it's gone.
+  // Delete a conversation (to the Recycle Bin), from its dropdown. True when it's gone,
+  // otherwise why not.
   async function deleteConversation(id) {
     try {
       await invoke("delete_conversation", { agent: sel.agent, cwd: sel.worktree, id });
     } catch (err) {
-      showNote(String(err), 4000);
-      return false;
+      return String(err);
     }
     conversations = conversations.filter((c) => c.id !== id);
     const o = [...els.conversation.options].find((x) => x.value === id);
@@ -995,6 +995,7 @@
         customAgents = customAgents.filter((x) => x !== a);
         renderCustomAgents();
         saveCustomAgents();
+        agentNote("");
       });
       ul.append(li);
       showReadiness("custom:" + a.id, li.querySelector("small"), li.querySelector(".btn"));
@@ -1074,24 +1075,29 @@
     btn.textContent = n.label;
     btn.onclick = () => setUp(id, n.step);
   }
-  $("agent-presets").addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    $("new-agent-name").value = b.dataset.name;
-    $("new-agent-cmd").value = b.dataset.cmd;
-    $("new-agent-args").value = b.dataset.args;
-  });
-  $("btn-add-agent").addEventListener("click", () => {
-    const name = $("new-agent-name").value.trim();
-    const command = $("new-agent-cmd").value.trim();
-    const args = $("new-agent-args").value.trim();
-    if (!name || !command) return showNote("Add a name and a command", 4000);
+  // A preset adds that tool at once; the form adds any other. Either way it's saved straight
+  // away and its row says where it stands, with the next step (Install, Sign in) right there.
+  const agentNote = (text) => ($("agent-note").textContent = text);
+  async function addAgent(name, command, args) {
+    if (customAgents.some((a) => a.command === command && a.args === args)) return agentNote(`${name} is already here`);
     let id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent";
     while (customAgents.some((a) => a.id === id)) id += "-2";
     customAgents.push({ id, name, command, args });
-    for (const f of ["new-agent-name", "new-agent-cmd", "new-agent-args"]) $(f).value = "";
+    agentNote("");
+    await saveCustomAgents();
     renderCustomAgents();
-    saveCustomAgents();
+  }
+  $("agent-presets").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) addAgent(b.textContent.trim(), b.dataset.cmd, b.dataset.args);
+  });
+  $("btn-add-agent").addEventListener("click", async () => {
+    const name = $("new-agent-name").value.trim();
+    const command = $("new-agent-cmd").value.trim();
+    const args = $("new-agent-args").value.trim();
+    if (!name || !command) return agentNote("Add a name and a command");
+    for (const f of ["new-agent-name", "new-agent-cmd", "new-agent-args"]) $(f).value = "";
+    await addAgent(name, command, args);
   });
   // your agents apply straight away (like bubbles and projects): they're in the chat at once
   async function saveCustomAgents() {
@@ -1141,6 +1147,7 @@
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
     renderShortcuts();
     renderCustomAgents();
+    agentNote("Tap one to add it, or add any other tool below.");
     els.settings.hidden = false;
     retarget();
   }
@@ -1252,7 +1259,7 @@
   }
   // `extra.search`: with more than this many choices, a search box at the top of the list.
   // `extra.onDelete(value)`: choices marked data-deletable get a delete button, after a
-  // "Delete?" in the row itself.
+  // "Delete?" in the row itself (it resolves true when deleted, or with why not).
   function enhanceSelect(sel, extra = {}) {
     const wrap = document.createElement("div");
     wrap.className = "select-wrap";
@@ -1359,7 +1366,14 @@
         keep.addEventListener("click", (e) => (e.stopPropagation(), back()));
         del.addEventListener("click", async (e) => {
           e.stopPropagation();
-          if (!(await extra.onDelete(o.value))) return back();
+          const ok = await extra.onDelete(o.value);
+          if (ok !== true) {
+            // why not, right there, then the row comes back
+            d.querySelector(".opt-ask").textContent = ok || "Couldn't delete it";
+            keep.remove();
+            del.remove();
+            return setTimeout(back, 2600);
+          }
           d.style.height = `${d.offsetHeight}px`;
           void d.offsetHeight;
           d.classList.add("leaving");
@@ -1471,7 +1485,7 @@
 
   function closeWidget() {
     clearInterval(widgetPoll);
-    clearInterval(widgetTick);
+    cancelAnimationFrame(widgetTick);
     widgetPoll = widgetTick = 0;
     widget = null;
     els.widget.hidden = true;
@@ -1499,7 +1513,7 @@
       const ask = () => invoke("widget_act", { index, action: "report" }).catch(() => {});
       ask();
       widgetPoll = setInterval(() => shown && widget && ask(), 1000);
-      widgetTick = setInterval(tickTime, 250);
+      runDeck();
     } else if (info.widget.kind === "folder") {
       await renderFolder();
     } else if (info.widget.kind === "missing") {
@@ -1518,7 +1532,13 @@
     if (!widget) return;
     if (!onItsSite(state)) state = null;
     widget.info.state = state || null;
-    playing = state && state.media ? { ...state.media } : null;
+    const next = state && state.media ? { ...state.media } : null;
+    // the same song, still going, and within a second of where we have it: keep our clock
+    // (the page's reports lag a little; following each one would nudge the time back)
+    if (next && playing && next.title === playing.title && next.playing && playing.playing && Math.abs(next.t - currentTime()) < 1.2) {
+      next.t = currentTime();
+    }
+    playing = next;
     playingAt = performance.now();
   }
   listen("widget-state", (e) => {
@@ -1534,30 +1554,33 @@
   function renderWeb() {
     if (widget.player) return updatePlayer();
     widgetBody.innerHTML = `
+      <div class="w-stage">
       <div class="deck">
         <div class="turntable" aria-hidden="true">
           <div class="record"><div class="label"></div></div>
           <div class="arm"><i class="pivot"></i><i class="rod"></i><i class="head"></i></div>
         </div>
         <div class="deck-side">
-          <div class="np-title"></div>
-          <div class="np-sub"></div>
+          <div class="np-head"><div class="np-title"></div><div class="np-sub"></div></div>
           <input type="range" class="track" id="w-seek" min="0" max="1" step="1" value="0" aria-label="Position" />
           <div class="times"><span id="w-at"></span><span id="w-dur"></span></div>
-          <div class="transport">
-            <button class="icon-btn" id="w-prev" aria-label="Previous">${ICON.prev}</button>
-            <button class="icon-btn play" id="w-play" aria-label="Play"></button>
-            <button class="icon-btn" id="w-next" aria-label="Next">${ICON.next}</button>
+          <div class="controls">
+            <div class="transport">
+              <button class="icon-btn" id="w-prev" aria-label="Previous">${ICON.prev}</button>
+              <button class="icon-btn play" id="w-play" aria-label="Play"></button>
+              <button class="icon-btn" id="w-next" aria-label="Next">${ICON.next}</button>
+            </div>
+            <label class="volume" id="w-vol-row" aria-label="Volume">${ICON.volume}<input type="range" class="track" id="w-vol" min="0" max="1" step="0.01" /></label>
           </div>
         </div>
       </div>
+      <ul class="w-found" id="w-found"></ul>
+      </div>
       <div class="w-signin" id="w-signin" hidden><span>Sign in to use your own account</span><button class="btn tiny" id="w-signin-btn">Sign in</button></div>
-      <div class="w-vol-row" id="w-vol-row" hidden><label class="volume" aria-label="Volume">${ICON.volume}<input type="range" class="track" id="w-vol" min="0" max="1" step="0.01" /></label></div>
       <form class="w-search" id="w-search" data-luna>
         ${svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>')}
         <input type="text" id="w-q" autocomplete="off" spellcheck="false" />
-      </form>
-      <ul class="w-found" id="w-found" hidden></ul>`;
+      </form>`;
     $("w-q").placeholder = `Search ${widget.info.name}`;
     const act = (action, value, text) => invoke("widget_act", { index: widget.index, action, value, text }).catch((e) => showNote(String(e), 4000));
     $("w-prev").addEventListener("click", () => act("prev"));
@@ -1586,6 +1609,7 @@
     });
     const vol = $("w-vol");
     vol.addEventListener("input", () => {
+      volumeLater();
       fill(vol);
       if (playing) playing.volume = Number(vol.value);
       const now = performance.now();
@@ -1648,9 +1672,10 @@
     const key = current ? JSON.stringify(found) : "";
     if (ul.dataset.key === key) return;
     ul.dataset.key = key;
+    // it fades out with what it last showed (rebuilt only when it shows something new)
+    if (!current) return ul.classList.remove("open");
     ul.replaceChildren();
-    ul.hidden = !current || !kind;
-    if (ul.hidden) return;
+    ul.classList.add("open");
     const row = (cls) => {
       const li = document.createElement("li");
       li.className = cls;
@@ -1659,7 +1684,7 @@
     };
     if (kind === "searching") return (row("w-quiet").textContent = "Searching…");
     if (kind === "suggestions") {
-      if (!found.items.length) return (ul.hidden = true);
+      if (!found.items.length) return ul.classList.remove("open");
       for (const text of found.items) {
         const b = document.createElement("button");
         b.innerHTML = `${svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>')}<span></span>`;
@@ -1691,7 +1716,7 @@
         widget.act("pick", i);
         q.value = "";
         widget.searched = "";
-        ul.hidden = true;
+        ul.classList.remove("open");
       });
       row("w-res").append(b);
     });
@@ -1707,10 +1732,14 @@
     const welcome = widget.signedInAt && performance.now() - widget.signedInAt < 4000;
     const row = $("w-signin");
     if (widget.askingSignOut) return;
-    row.classList.toggle("done", !!welcome);
-    row.querySelector("span").textContent = welcome ? "Signed in. Play whatever you like." : "Sign in to use your own account";
-    $("w-signin-btn").hidden = !!welcome;
-    row.hidden = !(welcome || (st && st.signIn));
+    const showRow = !!(welcome || (st && st.signIn));
+    // a line that's leaving keeps its words while it folds away
+    if (showRow) {
+      row.classList.toggle("done", !!welcome);
+      row.querySelector("span").textContent = welcome ? "Signed in. Play whatever you like." : "Sign in to use your own account";
+      $("w-signin-btn").hidden = !!welcome;
+    }
+    setFolded(row, showRow);
     if (welcome && !widget.welcomeTimer) {
       widget.welcomeTimer = setTimeout(() => {
         if (!widget) return;
@@ -1724,31 +1753,45 @@
       }, 4000 - (performance.now() - widget.signedInAt));
     }
     const deck = widgetBody.querySelector(".deck");
-    deck.classList.toggle("spinning", !!(m && m.playing));
+    deck.classList.toggle("playing", !!(m && m.playing));
+    if (m && m.playing && !widgetTick) runDeck();
     deck.classList.toggle("idle", !m);
     // the record's label: the artwork, or a plain label with a note
     const label = widgetBody.querySelector(".label");
-    const img = label.querySelector("img");
-    if (m && m.art) {
-      if (!img || img.getAttribute("src") !== m.art) {
-        const el = document.createElement("img");
+    const art = (m && m.art) || "";
+    if (label.dataset.art !== art) {
+      label.dataset.art = art;
+      if (!art) {
+        for (const old of label.querySelectorAll("img")) old.classList.add("going");
+        setTimeout(() => label.querySelectorAll("img.going").forEach((x) => x.remove()), 400);
+      } else {
+        const el = new Image();
         el.alt = "";
-        el.src = m.art;
-        el.onerror = () => label.replaceChildren();
-        label.replaceChildren(el);
+        el.onload = () => {
+          if (label.dataset.art !== art) return;
+          for (const old of label.querySelectorAll("img")) old.classList.add("going");
+          label.append(el);
+          requestAnimationFrame(() => el.classList.add("in"));
+          setTimeout(() => label.querySelectorAll("img.going").forEach((x) => x.remove()), 400);
+        };
+        el.src = art;
       }
-    } else if (img) label.replaceChildren();
+    }
     widgetBody.querySelector(".np-title").textContent = m ? m.title || (st && st.title) || widget.info.name : st ? "Nothing playing" : "Starting";
     widgetBody.querySelector(".np-sub").textContent = m ? [m.artist, m.album].filter(Boolean).join(" · ") || (st && st.site) || "" : st ? "Search, or open it to browse" : "Getting ready";
     const play = $("w-play");
-    play.innerHTML = m && m.playing ? ICON.pause : ICON.play;
-    play.setAttribute("aria-label", m && m.playing ? "Pause" : "Play");
+    const showing = m && m.playing ? "pause" : "play";
+    if (play.dataset.icon !== showing) {
+      play.dataset.icon = showing;
+      play.innerHTML = ICON[showing];
+      play.setAttribute("aria-label", showing === "pause" ? "Pause" : "Play");
+    }
     play.disabled = !m;
     $("w-prev").disabled = !(m && m.canPrev);
     $("w-next").disabled = !(m && m.canNext);
     const seek = $("w-seek");
     seek.disabled = !(m && m.dur);
-    seek.max = Math.max(1, Math.round((m && m.dur) || 1));
+    seek.max = Math.max(1, (m && m.dur) || 1);
     $("w-dur").textContent = m ? (m.dur ? clock(m.dur) : "Live") : "";
     const vol = $("w-vol");
     if (m && document.activeElement !== vol) {
@@ -1768,7 +1811,7 @@
     const row = $("w-signin");
     if (!row) return;
     widget.askingSignOut = true;
-    row.hidden = false;
+    if (row.hidden || row.dataset.fold === "out") foldIn(row);
     row.classList.remove("done");
     const text = row.querySelector("span");
     const btn = $("w-signin-btn");
@@ -1802,47 +1845,134 @@
       updatePlayer();
     });
   });
-  // A line leaving a panel: its words fade, it folds shut, and the bubble's edge follows it
-  // exactly (no jump, nothing left to catch up). `done` runs once it's gone.
+  // A line coming into or leaving a panel folds open or shut (its words fading in after it
+  // opens, or out before it shuts), and the bubble's edge follows it exactly, frame by frame:
+  // nothing jumps and nothing is left to catch up.
+  const FOLD_MS = 420;
+  function follow(ms, then, el) {
+    const t0 = performance.now();
+    // the newest fold wins: an earlier one finishing late changes nothing
+    const token = el ? (el._fold = (el._fold || 0) + 1) : 0;
+    (function step() {
+      if (el && el._fold !== token) return;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      H = target = want();
+      V = 0;
+      applyH();
+      if (performance.now() - t0 < ms + 40) return requestAnimationFrame(step);
+      then();
+      snapHeight();
+    })();
+  }
+  function setFolded(el, show) {
+    const now = el.hidden ? "out" : "in";
+    const going = el.dataset.fold; // "in" / "out" while it moves
+    if ((going || now) === (show ? "in" : "out")) return;
+    show ? foldIn(el) : foldAway(el, () => {});
+  }
+  function foldIn(el) {
+    if (reduced.matches) return (el.hidden = false);
+    const gap = parseFloat(getComputedStyle(el.parentElement).rowGap) || 0;
+    // from wherever it is (it may be half folded away)
+    const from = el.hidden ? 0 : el.getBoundingClientRect().height;
+    el.dataset.fold = "in";
+    el.hidden = false;
+    el.classList.remove("folding");
+    el.style.height = el.style.marginTop = "";
+    const h = el.offsetHeight;
+    el.classList.add("folding", "still");
+    el.style.height = `${from}px`;
+    el.style.marginTop = from ? "0px" : `${-gap}px`;
+    void el.offsetHeight;
+    el.classList.remove("still", "folding");
+    el.style.height = `${h}px`;
+    el.style.marginTop = "0px";
+    follow(FOLD_MS, () => {
+      el.style.height = el.style.marginTop = "";
+      delete el.dataset.fold;
+    }, el);
+  }
   function foldAway(el, done) {
     if (reduced.matches || el.hidden) {
       el.hidden = true;
       return done();
     }
     const gap = parseFloat(getComputedStyle(el.parentElement).rowGap) || 0;
+    el.dataset.fold = "out";
     el.style.height = `${el.offsetHeight}px`;
     void el.offsetHeight;
     el.classList.add("folding");
     el.style.height = "0px";
     el.style.marginTop = `${-gap}px`;
-    const t0 = performance.now();
-    (function follow() {
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-      H = target = want();
-      V = 0;
-      applyH();
-      if (performance.now() - t0 < 460) return requestAnimationFrame(follow);
+    follow(FOLD_MS, () => {
       el.hidden = true;
       el.classList.remove("folding");
       el.style.height = el.style.marginTop = "";
+      delete el.dataset.fold;
       done();
-      snapHeight();
-    })();
+    }, el);
   }
   // the volume lives behind the speaker in the top bar (most of the time it isn't needed)
+  // the volume shows in place of the controls, and gives them back 3 s after you last touch it
+  let volumeBack = 0;
+  const volumeLater = () => {
+    clearTimeout(volumeBack);
+    volumeBack = setTimeout(() => {
+      const c = widgetBody.querySelector(".controls");
+      if (c && c.matches(":hover")) return volumeLater();
+      if (c) c.classList.remove("show-volume");
+    }, 3000);
+  };
   $("btn-widget-volume").addEventListener("click", () => {
-    const row = $("w-vol-row");
-    if (row) row.hidden = !row.hidden;
+    const controls = widgetBody.querySelector(".controls");
+    if (!controls) return;
+    controls.classList.toggle("show-volume");
+    if (controls.classList.contains("show-volume")) volumeLater();
   });
+  // Every frame while the widget is open: the record turns (it speeds up and slows down
+  // like a real one, rather than starting and stopping dead) and the time runs on.
+  const TURN_S = 6; // one turn every 6 s at full speed
+  let spin = 0, spinSpeed = 0, deckAt = 0;
+  function runDeck() {
+    cancelAnimationFrame(widgetTick);
+    deckAt = performance.now();
+    const frame = (t) => {
+      if (!widget) return;
+      const dt = Math.min(0.05, (t - deckAt) / 1000);
+      deckAt = t;
+      const want = playing && playing.playing && !reduced.matches ? 360 / TURN_S : 0;
+      // eased toward its speed: about half a second to spin up, a little longer to stop
+      spinSpeed += (want - spinSpeed) * (1 - Math.exp(-dt / (want ? 0.35 : 0.5)));
+      if (Math.abs(spinSpeed - want) < 0.05) spinSpeed = want;
+      if (spinSpeed) {
+        spin = (spin + spinSpeed * dt) % 360;
+        const rec = widgetBody.querySelector(".record");
+        if (rec) rec.style.transform = `rotate(${spin.toFixed(2)}deg)`;
+      }
+      tickTime();
+      // nothing turning or running: rest until something plays again (see updatePlayer)
+      if (!want && !spinSpeed) return (widgetTick = 0);
+      widgetTick = requestAnimationFrame(frame);
+    };
+    widgetTick = requestAnimationFrame(frame);
+  }
+  let shownSecond = -1;
   function tickTime() {
     if (!widget || !widget.player || !playing || seeking) return;
     const seek = $("w-seek");
     if (!seek) return;
     const t = currentTime();
-    seek.value = Math.round(t);
+    // the bar moves smoothly (fractions of a second); the clock changes once a second
+    seek.max = Math.max(1, playing.dur || 1);
+    seek.step = "any";
+    seek.value = t;
     fill(seek);
-    $("w-at").textContent = clock(t);
+    const sec = Math.floor(t);
+    if (sec !== shownSecond) {
+      shownSecond = sec;
+      $("w-at").textContent = clock(t);
+    }
   }
 
   // a folder: what's in it, newest first
