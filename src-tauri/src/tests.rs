@@ -399,7 +399,7 @@ for line in sys.stdin:
     m = json.loads(line)
     method, i, p = m.get("method"), m.get("id"), m.get("params", {})
     if method == "initialize":
-        out({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}}}}})
+        out({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "delete": {}}}}})
     elif method in ("session/new", "session/load"):
         if method == "session/load":
             update({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier question"}})
@@ -410,6 +410,9 @@ for line in sys.stdin:
     elif method == "session/set_config_option":
         model = p["value"]
         out({"jsonrpc": "2.0", "id": i, "result": {"configOptions": config()}})
+    elif method == "session/delete":
+        open(sys.argv[0] + ".deleted", "w").write(p["sessionId"])
+        out({"jsonrpc": "2.0", "id": i, "result": {}})
     elif method == "session/list":
         out({"jsonrpc": "2.0", "id": i, "result": {"sessions": [{"sessionId": "s1", "cwd": p["cwd"], "title": "Fix the login", "updatedAt": "2026-11-30T10:00:00Z"}]}})
     elif method == "session/prompt":
@@ -450,11 +453,15 @@ for line in sys.stdin:
     let list = a.conversations().unwrap();
     assert_eq!((list[0].id.as_str(), list[0].title.as_str()), ("s1", "Fix the login"));
     let snap = a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:acp".into(), conversation: "s1".into() });
-    assert!(snap.items.is_empty());
-    let s = wait_until(&a, 20, |s| s.items.len() >= 2);
+    let said: Vec<&str> = snap.items.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(said, ["Opening this conversation…"]);
+    let s = wait_until(&a, 20, |s| s.items.len() >= 2 && !s.items.iter().any(|i| i.role == "info"));
     let told: Vec<(&str, &str)> = s.items.iter().map(|i| (i.role.as_str(), i.text.as_str())).collect();
     assert_eq!(told, [("user", "earlier question"), ("assistant", "earlier answer")]);
-    assert!(s.items.iter().all(|i| i.meta["history"] == true));
+    assert!(s.items.iter().all(|i| i.meta["history"] == true), "and \"Opening…\" is gone once it's told");
+    // it says it can delete: it's asked to
+    a.acp_delete("s1").unwrap();
+    assert_eq!(std::fs::read_to_string(work.join("agent-cli.deleted")).unwrap(), "s1");
     a.shutdown();
 }
 
@@ -755,4 +762,47 @@ fn the_real_pi_lists_its_commands_and_settings() {
     a.send("/session".into()).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.text.contains("messages from you")));
     a.shutdown();
+}
+
+/// An agent you added deletes its conversations its own way: its own command (Gemini,
+/// OpenCode), or its file (Codex), as Luna does for Pi's and Claude Code's.
+#[cfg(unix)]
+#[test]
+fn agents_you_add_delete_their_conversations_their_own_way() {
+    use crate::config::CustomAgent;
+    use std::os::unix::fs::PermissionsExt;
+    let _env = env_lock();
+    let bin = temp_dir("own-delete-bin");
+    let work = temp_dir("own-delete-work");
+    let cwd = work.to_string_lossy().to_string();
+    // a stand-in "opencode": deletes s1 (and says nothing), refuses anything else
+    let tool = bin.join("opencode");
+    std::fs::write(&tool, "#!/bin/sh\n[ \"$1 $2 $3\" = \"session delete s1\" ] && touch deleted-$3 && exit 0\necho \"Session not found: $3\" >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+    let oc = CustomAgent { id: "oc".into(), name: "OpenCode".into(), command: "opencode".into(), args: "acp".into() };
+    crate::setup::delete_conversation(&oc, &cwd, "s1").unwrap();
+    assert!(work.join("deleted-s1").exists(), "it ran in the project folder");
+    assert_eq!(crate::setup::delete_conversation(&oc, &cwd, "s2").unwrap_err(), "Session not found: s2");
+    assert!(crate::setup::delete_conversation(&oc, &cwd, "../x").is_err(), "an id is never a path");
+    std::env::set_var("PATH", path);
+    // Codex: its file, wherever in its folder by date
+    let home = temp_dir("own-delete-home");
+    let day = home.join(".codex/sessions/2026/11/30");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-11-30T10-00-00-0199-abcd.jsonl"), "{}").unwrap();
+    let old_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &home);
+    let codex = CustomAgent { id: "codex".into(), name: "Codex".into(), command: "codex-acp".into(), args: String::new() };
+    crate::setup::delete_conversation(&codex, &cwd, "0199-abcd").unwrap();
+    assert!(!day.join("rollout-2026-11-30T10-00-00-0199-abcd.jsonl").exists());
+    assert!(crate::setup::delete_conversation(&codex, &cwd, "0199-abcd").is_err());
+    // a tool with no way to: says so
+    let other = CustomAgent { id: "z".into(), name: "Zed".into(), command: "zed-agent".into(), args: String::new() };
+    assert_eq!(crate::setup::delete_conversation(&other, &cwd, "s1").unwrap_err(), "Zed can't delete conversations yet.");
+    match old_home {
+        Some(h) => std::env::set_var("HOME", h),
+        None => std::env::remove_var("HOME"),
+    }
 }

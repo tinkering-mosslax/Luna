@@ -346,8 +346,11 @@ impl Agent {
         self.emit_reset(g);
         // an ACP agent tells its own conversation's story: open it, and it plays it back
         if proto_of(&g.cfg, &g.sel.agent) == Proto::Acp && !g.sel.conversation.is_empty() {
-            if let Err(e) = self.spawn(g) {
-                self.push(g, "error", e, Value::Null);
+            match self.spawn(g) {
+                Ok(()) => self.acp_opening(g),
+                Err(e) => {
+                    self.push(g, "error", e, Value::Null);
+                }
             }
         }
     }

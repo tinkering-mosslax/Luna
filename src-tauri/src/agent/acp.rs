@@ -26,7 +26,10 @@ pub struct Acp {
     queued: Option<String>,
     /// A conversation is being played back (its history, not new replies).
     replaying: bool,
+    /// "Opening this conversation…" while it's played back (its item).
+    opening: Option<u64>,
     listed: Option<Vec<Value>>,
+    deleted: Option<Result<(), String>>,
 }
 
 enum Call {
@@ -36,6 +39,7 @@ enum Call {
     /// A setting changed (`quiet`: Luna putting back what you chose before).
     Set { key: String, value: String, quiet: bool },
     List,
+    Delete,
 }
 
 /// One of the agent's settings, as a "/" command.
@@ -258,6 +262,42 @@ impl Agent {
         Ok(out)
     }
 
+    /// It can delete a conversation when asked (it says so when it starts).
+    pub fn acp_can_delete(&self, agent: &str) -> bool {
+        let g = lock(&self.inner);
+        g.sel.agent == agent && g.acp.caps.as_ref().map(|c| !c["sessionCapabilities"]["delete"].is_null()).unwrap_or(false)
+    }
+
+    /// Delete one of its conversations: by asking it, if it can be asked; otherwise its own
+    /// way (its own command, or its file), as Luna does for Pi's and Claude Code's.
+    pub fn acp_delete(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let (def, cwd, agent, can) = {
+            let g = lock(&self.inner);
+            let can = g.acp.caps.as_ref().map(|c| !c["sessionCapabilities"]["delete"].is_null());
+            (self.custom_def(&g)?, g.sel.worktree.clone(), g.sel.agent.clone(), can)
+        };
+        let own_way = !crate::setup::steps_for(&def).delete.is_empty();
+        // asking needs it running, so only when it can (or might) be asked
+        if can == Some(true) || (can.is_none() && !own_way) {
+            self.acp_ready()?;
+            if self.acp_can_delete(&agent) {
+                {
+                    let mut g = lock(&self.inner);
+                    g.acp.deleted = None;
+                    self.acp_call(&mut g, "session/delete", json!({ "sessionId": id }), Call::Delete)?;
+                }
+                return self.wait_for(20, |g| g.acp.deleted.take()).unwrap_or_else(|| Err(format!("{} didn't answer.", def.name)));
+            }
+        }
+        crate::setup::delete_conversation(&def, &cwd, id)
+    }
+
+    /// "Opening this conversation…", until it has been played back.
+    pub(super) fn acp_opening(&self, g: &mut Inner) {
+        let id = self.push(g, "info", "Opening this conversation…".into(), Value::Null);
+        g.acp.opening = Some(id);
+    }
+
     pub(super) fn acp_cancel(&self, g: &mut Inner) {
         let session = g.acp.session.clone();
         let _ = write_line(g, &json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } }));
@@ -316,6 +356,9 @@ impl Agent {
             },
             Call::Open { loading } => {
                 g.acp.replaying = false;
+                if let Some(note) = g.acp.opening.take() {
+                    g.items.retain(|i| i.id != note);
+                }
                 if let Some(e) = error {
                     if loading {
                         // that conversation is gone: start a new one
@@ -390,6 +433,7 @@ impl Agent {
                 }
             }
             Call::List => g.acp.listed = Some(result["sessions"].as_array().cloned().unwrap_or_default()),
+            Call::Delete => g.acp.deleted = Some(error.map_or(Ok(()), Err)),
         }
     }
 

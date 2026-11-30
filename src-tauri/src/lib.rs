@@ -681,7 +681,7 @@ struct AgentInfo {
     path: String,
     /// It keeps conversations you can come back to.
     conversations: bool,
-    /// They can be deleted from Luna (the agent's own files; ACP has no way to yet).
+    /// Its conversations can be deleted from Luna.
     can_delete: bool,
     /// It has commands and settings of its own (the "/" list).
     commands: bool,
@@ -714,7 +714,8 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
             available: found.is_some(),
             path: found.map(|p| p.display().to_string()).unwrap_or_default(),
             conversations: c.acp(),
-            can_delete: false,
+            // its own way (see `setup::Steps::delete`), or by asking it over ACP
+            can_delete: c.acp() && (!setup::steps_for(c).delete.is_empty() || agent.acp_can_delete(&format!("custom:{}", c.id))),
             commands: c.acp(),
         });
     }
@@ -765,13 +766,15 @@ fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str
     } else {
         1
     };
-    let mut result = sessions::delete_conversation(kind, cwd, id);
+    // Pi's and Claude Code's are their files; an agent you added deletes its own
+    let delete = || if kind == "acp" { state.acp_delete(id) } else { sessions::delete_conversation(kind, cwd, id) };
+    let mut result = delete();
     for _ in 1..tries {
         if result.is_ok() {
             break;
         }
         std::thread::sleep(Duration::from_millis(150));
-        result = sessions::delete_conversation(kind, cwd, id);
+        result = delete();
     }
     result
 }

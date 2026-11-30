@@ -17,24 +17,30 @@ pub struct Steps {
     /// Any of: `run:<command>` (succeeds; what it prints says how), `file:<path>` (exists),
     /// `env:<NAME>` (set), separated by `|`. Empty: unknown.
     pub check: String,
+    /// How it deletes one of its conversations (for a tool that can't be asked over ACP):
+    /// `run:<its command, with {id}>` (in the project folder), or `find:<folder>|<end of the
+    /// file's name, with {id}>` (to the Recycle Bin). Empty: it can't.
+    pub delete: String,
 }
 
 /// The steps for the well-known tools, by the program's name; for anything else, signing
 /// in is running the program once (most tools ask on their first run).
 pub fn steps_for(agent: &CustomAgent) -> Steps {
     let program = program(agent);
-    let s = |install: &str, login: &str, check: &str| Steps { install: install.into(), login: login.into(), check: check.into() };
+    let s = |install: &str, login: &str, check: &str, delete: &str| Steps { install: install.into(), login: login.into(), check: check.into(), delete: delete.into() };
     match program.as_str() {
-        // Codex speaks ACP through its adapter, and signs in with Codex itself
-        "codex-acp" => s("npm install -g @agentclientprotocol/codex-acp @openai/codex", "codex login", "run:codex login status"),
-        "gemini" => s("npm install -g @google/gemini-cli", "gemini", "file:~/.gemini/oauth_creds.json|env:GEMINI_API_KEY|env:GOOGLE_API_KEY"),
-        "opencode" => s("npm install -g opencode-ai", "opencode auth login", "file:~/.local/share/opencode/auth.json"),
+        // Codex speaks ACP through its adapter, signs in with Codex itself, and keeps each
+        // conversation in one file named after it
+        "codex-acp" => s("npm install -g @agentclientprotocol/codex-acp @openai/codex", "codex login", "run:codex login status", "find:~/.codex/sessions|-{id}.jsonl"),
+        "gemini" => s("npm install -g @google/gemini-cli", "gemini", "file:~/.gemini/oauth_creds.json|env:GEMINI_API_KEY|env:GOOGLE_API_KEY", "run:gemini --delete-session {id}"),
+        "opencode" => s("npm install -g opencode-ai", "opencode auth login", "file:~/.local/share/opencode/auth.json", "run:opencode session delete {id}"),
         "aider" => s(
             "python -m pip install aider-install; aider-install",
             "aider",
             "file:~/.aider/oauth-keys.env|env:OPENAI_API_KEY|env:ANTHROPIC_API_KEY|env:OPENROUTER_API_KEY|env:GEMINI_API_KEY|env:DEEPSEEK_API_KEY",
+            "",
         ),
-        _ => s("", agent.command.trim(), ""),
+        _ => s("", agent.command.trim(), "", ""),
     }
 }
 
@@ -128,35 +134,83 @@ pub fn sign_in_state(check: &str) -> (Option<bool>, Option<String>) {
     (Some(false), None)
 }
 
-/// Run a tool's own status check (hidden, at most 15 s): did it succeed, and its first line.
+/// Run a tool's own status check: did it succeed, and its first line.
 fn run_check(cmd: &str) -> Option<(bool, Option<String>)> {
-    let parts = crate::util::split_args(cmd);
+    let (ok, out, err) = run_tool(&crate::util::split_args(cmd), None)?;
+    Some((ok, first_words(&format!("{out}\n{err}"))))
+}
+
+/// Run one of a tool's own commands, hidden, for at most 30 s: did it succeed, and what it
+/// printed (output, errors).
+fn run_tool(parts: &[String], cwd: Option<&std::path::Path>) -> Option<(bool, String, String)> {
     let (prog, args) = parts.split_first()?;
     let exe = crate::util::find_executable(prog, "")?;
     let mut c = std::process::Command::new(exe);
     c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    if let Some(d) = cwd {
+        c.current_dir(d);
+    }
     crate::util::hide_console(&mut c);
     let mut child = c.spawn().ok()?;
     let start = std::time::Instant::now();
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            let mut out = String::new();
-            if let Some(mut o) = child.stdout.take() {
-                let _ = std::io::Read::read_to_string(&mut o, &mut out);
-            }
-            if let Some(mut e) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut e, &mut out);
-            }
-            // the tool's own words, without its warnings
-            let said = out.lines().map(str::trim).find(|l| !l.is_empty() && !l.to_uppercase().starts_with("WARNING")).map(String::from);
-            return Some((status.success(), said));
+            let read = |r: Option<&mut dyn std::io::Read>| {
+                let mut s = String::new();
+                if let Some(r) = r {
+                    let _ = r.read_to_string(&mut s);
+                }
+                s
+            };
+            let out = read(child.stdout.as_mut().map(|o| o as &mut dyn std::io::Read));
+            let err = read(child.stderr.as_mut().map(|e| e as &mut dyn std::io::Read));
+            return Some((status.success(), out, err));
         }
-        if start.elapsed() > std::time::Duration::from_secs(15) {
+        if start.elapsed() > std::time::Duration::from_secs(30) {
             let _ = child.kill();
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// A tool's own words: its first line that isn't a warning.
+fn first_words(said: &str) -> Option<String> {
+    said.lines().map(str::trim).find(|l| !l.is_empty() && !l.to_uppercase().starts_with("WARNING")).map(String::from)
+}
+
+/// Delete one of an agent's conversations its own way (see `Steps::delete`).
+pub fn delete_conversation(agent: &CustomAgent, cwd: &str, id: &str) -> Result<(), String> {
+    // an id is a name, never a path or more words
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) {
+        return Err("Couldn't find that conversation.".into());
+    }
+    let how = steps_for(agent).delete;
+    if let Some(cmd) = how.strip_prefix("run:") {
+        let parts: Vec<String> = crate::util::split_args(cmd).into_iter().map(|p| p.replace("{id}", id)).collect();
+        let (ok, out, err) = run_tool(&parts, Some(std::path::Path::new(cwd))).ok_or_else(|| format!("{} didn't answer.", agent.name))?;
+        // a tool that says nothing but an error didn't do it, whatever its exit code
+        if ok && !(out.trim().is_empty() && first_words(&err).is_some()) {
+            return Ok(());
+        }
+        return Err(first_words(&err).or_else(|| first_words(&out)).unwrap_or_else(|| format!("{} couldn't delete it.", agent.name)));
+    }
+    if let Some((dir, ending)) = how.strip_prefix("find:").and_then(|f| f.split_once('|')) {
+        let ending = ending.replace("{id}", id);
+        let mut stack = vec![expand_home(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.file_name().map(|n| n.to_string_lossy().ends_with(&ending)).unwrap_or(false) {
+                    return crate::util::to_recycle_bin(&p);
+                }
+            }
+        }
+        return Err("Couldn't find that conversation.".into());
+    }
+    Err(format!("{} can't delete conversations yet.", agent.name))
 }
 
 fn expand_home(p: &str) -> PathBuf {

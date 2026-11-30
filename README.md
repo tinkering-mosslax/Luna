@@ -33,7 +33,8 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Other agents (Codex, Gemini CLI, OpenCode, Aider, or any other) can be added in
   Settings → Your agents. Those that speak ACP (the Agent Client Protocol: Gemini CLI,
   OpenCode, Codex through its adapter, and many more) bring their own commands, settings,
-  approvals and conversations; a tool without it takes one message at a time (`{prompt}` in
+  approvals and conversations (opened, played back and deleted, like Pi's and Claude Code's);
+  a tool without it takes one message at a time (`{prompt}` in
   its arguments is your message). Each shows where it stands ("Not installed", "Sign in once",
   "Ready") with the one next step: **Install** or **Sign in** opens a terminal window that runs
   the tool's own install or sign-in, and Luna checks again when you close it. If an agent says
