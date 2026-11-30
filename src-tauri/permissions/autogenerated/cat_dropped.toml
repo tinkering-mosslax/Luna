@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cat-dropped"
+description = "Enables the cat_dropped command without any pre-configured scope."
+commands.allow = ["cat_dropped"]
+
+[[permission]]
+identifier = "deny-cat-dropped"
+description = "Denies the cat_dropped command without any pre-configured scope."
+commands.deny = ["cat_dropped"]

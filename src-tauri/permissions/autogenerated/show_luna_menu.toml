@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-show-luna-menu"
+description = "Enables the show_luna_menu command without any pre-configured scope."
+commands.allow = ["show_luna_menu"]
+
+[[permission]]
+identifier = "deny-show-luna-menu"
+description = "Denies the show_luna_menu command without any pre-configured scope."
+commands.deny = ["show_luna_menu"]

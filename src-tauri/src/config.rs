@@ -68,6 +68,9 @@ pub struct Config {
     pub custom_agents: Vec<CustomAgent>,
     /// Your own bubbles in Luna's menu (up to MAX_SHORTCUTS).
     pub shortcuts: Vec<Shortcut>,
+    /// The order of the bubbles in her menu, left to right, as you arranged them:
+    /// "chat", "orca", "settings", or one of yours by its target.
+    pub menu_order: Vec<String>,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
     /// Last cat position (physical pixels).
@@ -107,6 +110,7 @@ impl Default for Config {
             orca_path: String::new(),
             custom_agents: vec![],
             shortcuts: vec![],
+            menu_order: vec![],
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,
@@ -121,11 +125,40 @@ impl Default for Config {
     }
 }
 
+/// Luna's own folder (%APPDATA%\luna): her settings, log and what she keeps.
+pub fn config_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir().unwrap_or_else(crate::util::home_dir).join("luna"))
+}
+
 fn config_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(crate::util::home_dir)
-        .join("luna")
-        .join("config.json")
+    config_dir().unwrap_or_default().join("config.json")
+}
+
+/// The menu's order as item numbers (0 Chat, 1 Orca, 2 Settings, 3.. your bubbles).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_order_ids(saved: &[String], shortcuts: &[Shortcut]) -> Vec<usize> {
+    saved
+        .iter()
+        .filter_map(|k| match k.as_str() {
+            "chat" => Some(0),
+            "orca" => Some(1),
+            "settings" => Some(2),
+            t => shortcuts.iter().position(|s| s.target == t).map(|i| i + 3),
+        })
+        .collect()
+}
+
+/// ...and back, to save.
+pub fn menu_order_keys(order: &[usize], shortcuts: &[Shortcut]) -> Vec<String> {
+    order
+        .iter()
+        .filter_map(|&i| match i {
+            0 => Some("chat".to_string()),
+            1 => Some("orca".to_string()),
+            2 => Some("settings".to_string()),
+            k => shortcuts.get(k - 3).map(|s| s.target.clone()),
+        })
+        .collect()
 }
 
 pub fn load() -> Config {
@@ -420,5 +453,22 @@ mod autostart_tests {
         if let Ok(dir) = std::env::var("LUNA_PREVIEW_DIR") {
             std::fs::write(format!("{dir}/task.xml"), &xml).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_order_tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_order_is_saved_by_name_so_it_survives_changes() {
+        let sc = |t: &str| Shortcut { name: String::new(), target: t.into() };
+        let list = vec![sc("music.youtube.com"), sc("C:\\Notes")];
+        let keys = menu_order_keys(&[4, 0, 3, 1, 2], &list);
+        assert_eq!(keys, vec!["C:\\Notes", "chat", "music.youtube.com", "orca", "settings"]);
+        assert_eq!(menu_order_ids(&keys, &list), vec![4, 0, 3, 1, 2]);
+        // the first bubble removed: the rest keep their places
+        let fewer = vec![sc("C:\\Notes")];
+        assert_eq!(menu_order_ids(&keys, &fewer), vec![3, 0, 1, 2]);
     }
 }

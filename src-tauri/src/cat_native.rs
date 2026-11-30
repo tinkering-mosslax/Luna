@@ -1108,6 +1108,81 @@ pub fn pm(rgba: [u8; 4], opacity: u8) -> u32 {
     (a << 24) | (c(rgba[0]) << 16) | (c(rgba[1]) << 8) | c(rgba[2])
 }
 
+/// The order her menu bubbles sit in (left to right): your saved order, with anything new
+/// added at the end and anything gone left out. Items are 0 Chat, 1 Orca, 2 Settings, then
+/// your own bubbles.
+pub fn menu_order(saved: &[usize], n: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = vec![];
+    for &i in saved {
+        if i < n && !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    let missing: Vec<usize> = (0..n).filter(|i| !order.contains(i)).collect();
+    order.extend(missing);
+    order
+}
+
+/// Move `item` to `slot`, the others closing up around it.
+pub fn move_to_slot(order: &mut Vec<usize>, item: usize, slot: usize) {
+    if let Some(from) = order.iter().position(|&i| i == item) {
+        order.remove(from);
+        order.insert(slot.min(order.len()), item);
+    }
+}
+
+/// The slot nearest to `x`, for a row of `n` slots `pitch` apart centred on `mid`.
+pub fn slot_at(x: f64, mid: f64, pitch: f64, n: usize) -> usize {
+    let c = (n as f64 - 1.0) / 2.0;
+    ((x - mid) / pitch + c).round().clamp(0.0, n.saturating_sub(1) as f64) as usize
+}
+
+/// An app's colourful icon redrawn in Luna's style: white lines on her glass, like Chat and
+/// Settings. It keeps the icon's outline and whatever stands out from its main colour (the
+/// play triangle on a red disc, a note on a green circle), so it still reads as that app.
+pub fn themed_glyph(img: &[[u8; 4]], w: usize, h: usize) -> Vec<[u8; 4]> {
+    let lum = |p: &[u8; 4]| (0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64) / 255.0;
+    // the main colour's brightness: the median over the solid pixels
+    let mut ls: Vec<f64> = img.iter().filter(|p| p[3] > 160).map(lum).collect();
+    if ls.is_empty() {
+        return vec![[255, 255, 255, 0]; w * h];
+    }
+    ls.sort_by(|a, b| a.total_cmp(b));
+    let main = ls[ls.len() / 2];
+    let a = |x: i64, y: i64| -> f64 {
+        if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+            0.0
+        } else {
+            img[y as usize * w + x as usize][3] as f64 / 255.0
+        }
+    };
+    // outline: solid pixels near transparent ones, about 1/24 of the icon thick
+    let r = (w.max(h) as f64 / 24.0).round().max(1.0) as i64;
+    let mut out = vec![[255, 255, 255, 0]; w * h];
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            let here = a(x, y);
+            if here == 0.0 {
+                continue;
+            }
+            let mut lowest: f64 = 1.0;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy <= r * r {
+                        lowest = lowest.min(a(x + dx, y + dy));
+                    }
+                }
+            }
+            let edge = (here - lowest).clamp(0.0, 1.0);
+            let p = &img[y as usize * w + x as usize];
+            let detail = ((lum(p) - main).abs() - 0.14) / 0.22;
+            let v = edge.max(detail.clamp(0.0, 1.0) * here);
+            out[y as usize * w + x as usize][3] = (v * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
 /// A critically damped spring from 0 to 1 at time `t` s: it eases into place and never
 /// overshoots (things that simply appear shouldn't bounce; only a flick earns a bounce).
 /// `response` is how long it takes to look settled.
@@ -1352,7 +1427,7 @@ pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th:
 }
 
 /// The icons in Luna's menu, drawn as smooth strokes (no icon font needed).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Icon {
     Chat,
     Orca,
@@ -1360,6 +1435,7 @@ pub enum Icon {
     Folder,
     Globe,
     /// Something else you added (a file, a script): "open".
+    #[default]
     Open,
 }
 
@@ -1672,6 +1748,8 @@ mod win {
         farewell_req: Mutex<bool>,
         /// Extra bubbles you added in Settings (after Chat, Orca and Settings).
         shortcuts: Mutex<Vec<ShortcutBubble>>,
+        /// The order her menu bubbles sit in (yours, saved).
+        menu_order: Mutex<Vec<usize>>,
         /// Her goodbye has finished (she's walked off and faded out).
         gone: std::sync::atomic::AtomicBool,
         /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
@@ -1736,6 +1814,11 @@ mod win {
                 *s = list.into_iter().take(MAX_SHORTCUTS).collect();
             }
         }
+        pub fn set_menu_order(&self, order: Vec<usize>) {
+            if let Ok(mut o) = self.menu_order.lock() {
+                *o = order;
+            }
+        }
         /// Luna is quitting: she waves goodbye and walks off. `gone()` turns true when done.
         pub fn farewell(&self) {
             if let Ok(mut f) = self.farewell_req.lock() {
@@ -1785,6 +1868,8 @@ mod win {
         on_moment: Box<dyn Fn(Moment) + Send + Sync>,
         /// A bubble in her menu was clicked: 0 chat, 1 Orca, 2 settings.
         on_menu: Box<dyn Fn(usize) + Send + Sync>,
+        /// The menu bubbles were rearranged: their new order, left to right.
+        on_reorder: Box<dyn Fn(Vec<usize>) + Send + Sync>,
     }
 
     /// The three bubbles that pop out of Luna when you click her.
@@ -1803,6 +1888,26 @@ mod win {
         extra: Vec<ShortcutBubble>,
         hov_at: Instant,
         settled: bool,
+        /// Left to right: which item sits in each place (see `menu_order`).
+        order: Vec<usize>,
+        /// Each item's place in the row as it slides there (a fraction mid-move).
+        slot: Vec<f64>,
+        /// The row's centre and spacing, for working out where a dragged bubble belongs.
+        row: (f64, f64),
+        /// A bubble held to rearrange the row.
+        drag: Option<MenuDrag>,
+    }
+
+    /// A menu bubble being held: it follows the pointer, the others make room.
+    struct MenuDrag {
+        item: usize,
+        /// Where it was pressed (it only lifts once the pointer moves a little).
+        from: (i32, i32),
+        /// The pointer, now.
+        at: (f64, f64),
+        /// From the pointer to the bubble's centre, so it doesn't jump to the pointer.
+        grab: (f64, f64),
+        active: bool,
     }
 
     /// A straight-alpha RGBA picture and its size.
@@ -1810,11 +1915,15 @@ mod win {
     /// Text drawn once and kept: (key, size key, coverage, width, height).
     type CachedGlyphs = (String, i32, Vec<u8>, i32, i32);
 
-    /// A bubble you added: its icon, and the program whose own icon to show (for apps).
-    #[derive(Clone, Debug)]
+    /// A bubble you added. Its picture, in Luna's line style: the program's own icon (apps),
+    /// a website's icon once Luna has seen it (`picture`, PNG), else its first letter, else
+    /// `icon`.
+    #[derive(Clone, Debug, Default)]
     pub struct ShortcutBubble {
         pub icon: Icon,
         pub exe: Option<std::path::PathBuf>,
+        pub picture: Option<std::path::PathBuf>,
+        pub letter: Option<String>,
     }
 
     /// Up to three of your own bubbles, six in all: any more and it stops being a glance.
@@ -2226,16 +2335,44 @@ mod win {
             let cb = self.cb.clone();
             std::thread::spawn(move || (cb.on_menu)(99));
             let extra = self.shared.shortcuts.lock().map(|s| s.clone()).unwrap_or_default();
-            // your apps show their own icons, like Orca does
+            // your apps and sites show their own icons, drawn in her line style
             for e in &extra {
+                if let Some(pic) = &e.picture {
+                    if !self.app_icons.iter().any(|(p, _)| p == pic) {
+                        let glyph = std::fs::read(pic).ok().and_then(|b| decode_rgba(&b)).map(|(px, w, h)| (themed_glyph(&px, w, h), w, h));
+                        self.app_icons.push((pic.clone(), glyph));
+                    }
+                }
                 if let Some(exe) = &e.exe {
                     if !self.app_icons.iter().any(|(p, _)| p == exe) {
-                        self.app_icons.push((exe.clone(), app_icon(exe)));
+                        let glyph = app_icon(exe).map(|(px, w, h)| (themed_glyph(&px, w, h), w, h));
+                        self.app_icons.push((exe.clone(), glyph));
                     }
                 }
             }
             let n = 3 + extra.len();
-            self.menu = Some(Menu { since: now, closing: None, hover: None, pressed: None, last_active: now, above, hov: vec![0.0; n], extra, hov_at: now, settled: false });
+            let saved = self.shared.menu_order.lock().map(|o| o.clone()).unwrap_or_default();
+            let order = menu_order(&saved, n);
+            let mut slot = vec![0.0; n];
+            for (place, &item) in order.iter().enumerate() {
+                slot[item] = place as f64;
+            }
+            self.menu = Some(Menu {
+                since: now,
+                closing: None,
+                hover: None,
+                pressed: None,
+                last_active: now,
+                above,
+                hov: vec![0.0; n],
+                extra,
+                hov_at: now,
+                settled: false,
+                order,
+                slot,
+                row: (0.0, 1.0),
+                drag: None,
+            });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
         }
@@ -2699,7 +2836,7 @@ mod win {
                     ((now - m.since).as_secs_f64() * 120.0).min(200.0) as i32,
                     m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                     m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
-                    (m.pressed, m.hov.iter().map(|h| (h * 200.0) as i32).collect::<Vec<_>>()),
+                    (m.pressed, m.hov.iter().chain(&m.slot).map(|h| (h * 200.0) as i32).collect::<Vec<_>>(), m.drag.as_ref().map(|g| (g.at.0 as i32, g.at.1 as i32))),
                     self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
                 )
             });
@@ -2779,52 +2916,78 @@ mod win {
                         }
                         _ => 0.0,
                     };
-                    let target = if self.reduced_motion { 0.0 } else { target };
+                    let dragged = m.drag.as_ref().map(|d| d.active && d.item == i).unwrap_or(false);
+                    let target = if self.reduced_motion || dragged || m.drag.as_ref().map(|d| d.active).unwrap_or(false) { 0.0 } else { target };
                     m.hov[i] += (target - m.hov[i]) * k;
                     if (target - m.hov[i]).abs() > 0.004 {
                         settled = false;
                     }
+                    // slide toward its place in the row (the others make room for a held one)
+                    let place = m.order.iter().position(|&x| x == i).unwrap_or(i) as f64;
+                    let ks = if self.reduced_motion { 1.0 } else { 1.0 - (-dt * 18.0).exp() };
+                    m.slot[i] += (place - m.slot[i]) * ks;
+                    if (place - m.slot[i]).abs() > 0.002 {
+                        settled = false;
+                    } else {
+                        m.slot[i] = place;
+                    }
+                }
+                if m.drag.as_ref().map(|d| d.active).unwrap_or(false) {
+                    settled = false;
                 }
                 m.settled = settled;
             }
-            if let Some(m) = &self.menu {
+            let reduced = self.reduced_motion;
+            if let Some(m) = self.menu.as_mut() {
                 let d = MENU_D * dpi;
                 let gap = 10.0 * dpi;
                 let a = self.area;
                 let n = m.hov.len();
                 let half = (n as f64 - 1.0) / 2.0 * (d + gap) + d / 2.0;
                 let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + half + 8.0 * dpi, (a.x + a.w - half - 8.0 * dpi).max(a.x));
+                m.row = (mid, d + gap);
                 let row_y = if m.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
                 let c = (n as f64 - 1.0) / 2.0;
                 for i in 0..n {
+                    // its place in the row (sliding, if the row is being rearranged)
+                    let s = m.slot[i];
+                    let place = m.order.iter().position(|&x| x == i).unwrap_or(i);
                     // a gentle arc around her: the middle bubbles sit a little further out
-                    let u_ = if c > 0.0 { (i as f64 - c) / c } else { 0.0 };
+                    let u_ = if c > 0.0 { (s - c) / c } else { 0.0 };
                     let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
-                    let home = (mid + (i as f64 - c) * (d + gap), row_y + if m.above { -out } else { out });
-                    // pop out of her one after another, tuck back in reverse
-                    let (mut p, mut op) = if self.reduced_motion {
+                    let home = (mid + (s - c) * (d + gap), row_y + if m.above { -out } else { out });
+                    // pop out of her one after another (left to right), tuck back in reverse
+                    let (mut p, mut op) = if reduced {
                         (1.0, 1.0)
                     } else {
-                        let t = (now - m.since).as_secs_f64() - i as f64 * 0.03;
+                        let t = (now - m.since).as_secs_f64() - place as f64 * 0.03;
                         (settle(t, 0.3), smoothstep(t / 0.1))
                     };
                     if let Some(c) = m.closing {
-                        let t = ((now - c).as_secs_f64() - (n - 1 - i) as f64 * 0.025) / 0.13;
+                        let t = ((now - c).as_secs_f64() - (n - 1 - place) as f64 * 0.025) / 0.13;
                         let e = smoothstep(t);
                         p *= 1.0 - 0.35 * e;
                         op *= 1.0 - e;
                     }
                     let mut scale = 0.4 + 0.6 * p;
-                    // swell toward the pointer, Dock-style, eased (see `hov` below)
+                    // swell toward the pointer, Dock-style, eased (see `hov` above)
                     let h = m.hov[i];
                     scale *= 1.0 + 0.12 * h;
-                    if m.pressed == Some(i) {
+                    let held = m.drag.as_ref().filter(|g| g.active && g.item == i);
+                    if m.pressed == Some(i) && held.is_none() {
                         scale *= 0.92;
                     }
                     let k_in = 0.25 + 0.75 * p; // slides out from her centre
-                    let c = (origin.0 + (home.0 - origin.0) * k_in, origin.1 + (home.1 - origin.1) * k_in - 3.0 * dpi * m.hov[i]);
-                    btns.push(Btn { cx: c.0, cy: c.1, r: d / 2.0, scale, opacity: op.clamp(0.0, 1.0), hov: m.hov[i] });
+                    let mut c = (origin.0 + (home.0 - origin.0) * k_in, origin.1 + (home.1 - origin.1) * k_in - 3.0 * dpi * h);
+                    let mut lift = h;
+                    if let Some(g) = held {
+                        // held: it follows the pointer, a little larger and lifted
+                        c = (g.at.0 + g.grab.0, g.at.1 + g.grab.1);
+                        scale *= 1.12;
+                        lift = 1.0;
+                    }
+                    btns.push(Btn { cx: c.0, cy: c.1, r: d / 2.0, scale, opacity: op.clamp(0.0, 1.0), hov: lift });
                 }
             }
             self.menu_hits = btns.iter().map(|b| (b.cx, b.cy, b.r * b.scale)).collect();
@@ -2955,7 +3118,10 @@ mod win {
             if !btns.is_empty() {
                 let (dx, dy) = (left as f64, top as f64);
                 let theme = BubbleTheme::new(self.dark);
-                for (i, b) in btns.iter().enumerate() {
+                // a held bubble is drawn over the others
+                let held = self.menu.as_ref().and_then(|m| m.drag.as_ref().filter(|g| g.active).map(|g| g.item));
+                for i in (0..btns.len()).filter(|&i| Some(i) != held).chain(held) {
+                    let b = &btns[i];
                     if b.opacity <= 0.01 {
                         continue;
                     }
@@ -2982,16 +3148,26 @@ mod win {
                         2 => Icon::Settings,
                         _ => extra.as_ref().map(|e| e.icon).unwrap_or(Icon::Open),
                     };
+                    let mark = match extra.as_ref().and_then(|e| e.letter.clone()) {
+                        Some(l) => self.glyphs(&l, 15.0, 600),
+                        None => None,
+                    };
+                    let own = |p: &std::path::PathBuf| self.app_icons.iter().find(|(x, _)| x == p).and_then(|(_, i)| i.as_ref());
                     let image = match (&icon, &extra) {
                         // Orca's own app icon, straight from your Orca install
                         (Icon::Orca, _) => self.orca_icon.as_ref().and_then(|o| o.as_ref()),
-                        (_, Some(ShortcutBubble { exe: Some(exe), .. })) => self.app_icons.iter().find(|(p, _)| p == exe).and_then(|(_, i)| i.as_ref()),
+                        (_, Some(e)) => e.picture.as_ref().and_then(own).or_else(|| e.exe.as_ref().and_then(own)),
                         _ => None,
                     };
                     let color = theme.ink;
-                    match image {
-                        Some(im) => paint_image(&mut cv, im, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
-                        None => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
+                    match (image, mark) {
+                        (Some(im), _) => paint_image(&mut cv, im, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
+                        // a site Luna hasn't opened yet: its first letter, in her own type
+                        (None, Some((cov, tw, th))) => {
+                            let (tx, ty) = (b.cx - dx - tw as f64 / 2.0, b.cy - dy - th as f64 / 2.0);
+                            paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, color, false);
+                        }
+                        (None, None) => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
                     }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
                         let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
@@ -3064,10 +3240,14 @@ mod win {
                 GetCursorPos(&mut pt);
                 with_state(|s| {
                     if let Some(i) = s.menu_hit(pt.x, pt.y) {
-                        // pressing a menu bubble, not Luna
+                        // pressing a menu bubble, not Luna: a click, or held and moved, a drag
+                        // to rearrange the row
+                        let centre = s.menu_hits.get(i).map(|h| (h.0, h.1)).unwrap_or((pt.x as f64, pt.y as f64));
                         if let Some(m) = s.menu.as_mut() {
                             m.pressed = Some(i);
                             m.last_active = now;
+                            let at = (pt.x as f64, pt.y as f64);
+                            m.drag = Some(MenuDrag { item: i, from: (pt.x, pt.y), at, grab: (centre.0 - at.0, centre.1 - at.1), active: false });
                         }
                         return;
                     }
@@ -3084,6 +3264,24 @@ mod win {
                 GetCursorPos(&mut pt);
                 let mut said = vec![];
                 let track = with_state(|s| {
+                    if let Some(m) = s.menu.as_mut() {
+                        if let Some(g) = m.drag.as_mut() {
+                            g.at = (pt.x as f64, pt.y as f64);
+                            if !g.active && ((pt.x - g.from.0) as f64).hypot((pt.y - g.from.1) as f64) >= 6.0 {
+                                g.active = true;
+                                m.hover = None;
+                            }
+                            if g.active {
+                                let (mid, pitch) = m.row;
+                                let item = g.item;
+                                let place = slot_at(g.at.0 + g.grab.0, mid, pitch, m.order.len());
+                                move_to_slot(&mut m.order, item, place);
+                            }
+                            m.last_active = now;
+                            s.last_key = None;
+                            return false;
+                        }
+                    }
                     if let Some((p0, w0)) = s.pressed {
                         let (dx, dy) = ((pt.x - p0.x) as f64, (pt.y - p0.y) as f64);
                         if !s.dragging && dx.hypot(dy) >= 8.0 {
@@ -3128,8 +3326,23 @@ mod win {
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 let mut menu_action = None;
+                let mut reordered = None;
                 let mut woke = false;
                 let action = with_state(|s| {
+                    // a bubble that was held and moved: dropped into its new place
+                    if let Some(m) = s.menu.as_mut() {
+                        if m.drag.as_ref().map(|g| g.active).unwrap_or(false) {
+                            m.drag = None;
+                            m.pressed = None;
+                            m.last_active = now;
+                            reordered = Some((m.order.clone(), s.cb.clone()));
+                            s.last_key = None;
+                            return None;
+                        }
+                        if msg == WM_LBUTTONUP {
+                            m.drag = None;
+                        }
+                    }
                     if msg == WM_LBUTTONUP {
                         if let Some(i) = s.menu.as_mut().and_then(|m| m.pressed.take()) {
                             let mut pt = POINT { x: 0, y: 0 };
@@ -3191,6 +3404,9 @@ mod win {
                 if let Some((i, cb)) = menu_action {
                     std::thread::spawn(move || (cb.on_menu)(i));
                 }
+                if let Some((order, cb)) = reordered {
+                    std::thread::spawn(move || (cb.on_reorder)(order));
+                }
                 if let Some((clicked, p, cb)) = action {
                     std::thread::spawn(move || if clicked { (cb.on_click)() } else { (cb.on_dropped)(p.0, p.1) });
                 }
@@ -3236,6 +3452,7 @@ mod win {
         on_dropped: impl Fn(i32, i32) + Send + Sync + 'static,
         on_moment: impl Fn(Moment) + Send + Sync + 'static,
         on_menu: impl Fn(usize) + Send + Sync + 'static,
+        on_reorder: impl Fn(Vec<usize>) + Send + Sync + 'static,
     ) -> Result<Arc<Shared>, String> {
         let shared = Arc::new(Shared {
             inputs: Mutex::new(inputs),
@@ -3248,13 +3465,14 @@ mod win {
             hop_req: Mutex::new(false),
             farewell_req: Mutex::new(false),
             shortcuts: Mutex::new(Vec::new()),
+            menu_order: Mutex::new(Vec::new()),
             gone: std::sync::atomic::AtomicBool::new(false),
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
             bubble_size: Mutex::new((0, 0)),
             orca_exe: Mutex::new(None),
         });
-        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment), on_menu: Box::new(on_menu) });
+        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment), on_menu: Box::new(on_menu), on_reorder: Box::new(on_reorder) });
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let sh = shared.clone();
         std::thread::Builder::new()
@@ -4032,5 +4250,128 @@ mod bed_preview {
         e.set_color(png::ColorType::Rgba);
         e.set_depth(png::BitDepth::Eight);
         e.write_header().unwrap().write_image_data(&rgba).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod glyph_preview {
+    use super::*;
+
+    fn disc(n: usize, f: impl Fn(f64, f64) -> [u8; 4]) -> Vec<[u8; 4]> {
+        (0..n * n).map(|i| f((i % n) as f64 + 0.5 - n as f64 / 2.0, (i / n) as f64 + 0.5 - n as f64 / 2.0)).collect()
+    }
+
+    /// Icons like a music app's: a red disc with a white ring and play triangle, a green disc
+    /// with dark lines. The glyph keeps their marks and outline, in white.
+    fn music_like(n: usize) -> Vec<[u8; 4]> {
+        let r = n as f64 / 2.0 - 1.0;
+        disc(n, |x, y| {
+            let d = x.hypot(y);
+            if d > r {
+                return [0, 0, 0, 0];
+            }
+            let ring = (d - r * 0.55).abs() < r * 0.06;
+            let tri = x > -r * 0.18 && x < r * 0.3 && y.abs() < (r * 0.3 - x) * 0.6 && y.abs() < r * 0.28;
+            if ring || tri { [255, 255, 255, 255] } else { [255, 0, 0, 255] }
+        })
+    }
+
+    #[test]
+    fn a_coloured_icon_becomes_white_marks_with_its_outline() {
+        let n = 64;
+        let g = themed_glyph(&music_like(n), n, n);
+        let at = |x: usize, y: usize| g[y * n + x][3];
+        assert!(g.iter().all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255), "white only");
+        assert!(at(n / 2 + 3, n / 2) > 200, "the play mark shows");
+        assert!(at(n / 2, 1) > 120 || at(n / 2, 2) > 120, "the outline shows");
+        assert!(at(n / 2 - 8, n / 2 - 8) < 30, "the flat red fill is see-through");
+    }
+
+    #[test]
+    fn an_icon_without_marks_still_shows_its_outline() {
+        let n = 48;
+        let flat = disc(n, |x, y| if x.hypot(y) < 20.0 { [0, 160, 80, 255] } else { [0; 4] });
+        let g = themed_glyph(&flat, n, n);
+        assert!(g.iter().any(|p| p[3] > 200));
+        assert!(g[(n / 2) * n + n / 2][3] == 0, "hollow inside");
+    }
+
+    /// `LUNA_PREVIEW_DIR=... cargo test glyph_preview -- --ignored`: app icons as menu bubbles.
+    #[test]
+    #[ignore]
+    fn glyph_sheet() {
+        let dir = std::env::var("LUNA_PREVIEW_DIR").unwrap();
+        let mut icons: Vec<(Vec<[u8; 4]>, usize, usize)> = vec![(music_like(64), 64, 64)];
+        for path in std::env::var("LUNA_ICONS").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
+            let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+            let mut r = dec.read_info().unwrap();
+            let mut buf = vec![0; r.output_buffer_size().unwrap()];
+            let info = r.next_frame(&mut buf).unwrap();
+            let (w, h) = (info.width as usize, info.height as usize);
+            let px: Vec<[u8; 4]> = match info.color_type {
+                png::ColorType::Rgba => buf.chunks(4).take(w * h).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+                png::ColorType::Rgb => buf.chunks(3).take(w * h).map(|c| [c[0], c[1], c[2], 255]).collect(),
+                _ => continue,
+            };
+            icons.push((px, w, h));
+        }
+        let dpi = 2.0;
+        let d = 30.0 * dpi;
+        let cell = (d + 24.0) as i32;
+        let (w, h) = (cell * icons.len() as i32 + 12, cell * 2 + 12);
+        let mut px = vec![0xff101014u32; (w * h) as usize];
+        let mut cv = Canvas { px: &mut px, w, h };
+        let theme = BubbleTheme::new(true);
+        for (i, im) in icons.iter().enumerate() {
+            for row in 0..2 {
+                let (cx, cy) = (12.0 + i as f64 * cell as f64 + d / 2.0, 12.0 + row as f64 * cell as f64 + d / 2.0);
+                let r = d / 2.0;
+                let sh = BubbleShape { lift: 0.0, x: cx - r, y: cy - r, w: d, h: d, r, tip: (cx, cy), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi };
+                sh.paint(&mut cv, &theme);
+                if row == 0 {
+                    paint_image(&mut cv, im, cx, cy, 18.0 * dpi, 1.0);
+                } else {
+                    let g = (themed_glyph(&im.0, im.1, im.2), im.1, im.2);
+                    paint_image(&mut cv, &g, cx, cy, 18.0 * dpi, 1.0);
+                }
+            }
+        }
+        let mut rgba = Vec::new();
+        for p in cv.px.iter() {
+            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+        }
+        let f = std::fs::File::create(format!("{dir}/glyphs.png")).unwrap();
+        let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&rgba).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod menu_order_tests {
+    use super::*;
+
+    #[test]
+    fn your_order_is_kept_with_new_bubbles_added_at_the_end() {
+        assert_eq!(menu_order(&[], 4), vec![0, 1, 2, 3]);
+        assert_eq!(menu_order(&[3, 0, 2, 1], 4), vec![3, 0, 2, 1]);
+        // a bubble added since: at the end; one removed: gone; repeats ignored
+        assert_eq!(menu_order(&[2, 0, 1], 5), vec![2, 0, 1, 3, 4]);
+        assert_eq!(menu_order(&[4, 0, 0, 1, 2, 3], 4), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_dragged_bubble_takes_the_place_it_is_dropped_on() {
+        let mut o = vec![0, 1, 2, 3];
+        move_to_slot(&mut o, 3, 0);
+        assert_eq!(o, vec![3, 0, 1, 2]);
+        move_to_slot(&mut o, 3, 9);
+        assert_eq!(o, vec![0, 1, 2, 3]);
+        // the place under the pointer: four slots 40 px apart around x = 100
+        assert_eq!(slot_at(100.0 - 60.0, 100.0, 40.0, 4), 0);
+        assert_eq!(slot_at(100.0 + 61.0, 100.0, 40.0, 4), 3);
+        assert_eq!(slot_at(-500.0, 100.0, 40.0, 4), 0);
+        assert_eq!(slot_at(101.0, 100.0, 40.0, 4), 2);
     }
 }

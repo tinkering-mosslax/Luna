@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widgets",
+  "description": "A website shown in a widget may only report what it shows and plays",
+  "windows": [
+    "web-*"
+  ],
+  "remote": {
+    "urls": [
+      "https://*/*",
+      "http://*/*"
+    ]
+  },
+  "permissions": [
+    "allow-widget-state",
+    "allow-widget-icon"
+  ]
+}

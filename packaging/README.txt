@@ -20,6 +20,9 @@ USE
                             (click her again or elsewhere to tuck them away)
   - Ctrl+Alt+L           -> straight to the chat
   - "<" Back or Esc      -> one step back (ends at her three bubbles)
+  - Your own bubbles     -> widgets: a site plays inside Luna (search,
+                            play, skip, seek), a folder lists its files
+  - Hold and drag one    -> rearrange her bubbles
   - Drag Luna            -> put her anywhere, on any monitor (let go over a
                             window's top edge and she'll sit on it).
                             Flick her and she glides to a stop.

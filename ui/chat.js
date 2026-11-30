@@ -23,6 +23,7 @@
     send: $("btn-send"),
     note: $("composer-note"),
     settings: $("settings"),
+    widget: $("widget"),
   };
   const bubbleEl = $("bubble");
   const contentEl = $("content");
@@ -671,6 +672,7 @@
   let shown = !window.__LUNA_HIDDEN;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
+  const widgetBody = $("widget-body");
   const TAIL = 11, GAP = 12, TOP = 20;
   const maxH = () => window.innerHeight - GAP - TOP;
 
@@ -679,6 +681,8 @@
   // revealed from Luna's side, so it reads as the bubble growing out of her.
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   function want() {
+    // a widget is as tall as what it shows; Settings and the picker take the full height
+    if (!els.widget.hidden) return Math.min(maxH(), $("widget-head").offsetHeight + widgetBody.scrollHeight);
     return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
   }
   // jump straight to the right height (while out of sight)
@@ -725,6 +729,8 @@
     scheduleRegion();
   }
   new ResizeObserver(retarget).observe(contentEl);
+  // a widget's content changes without its box resizing (it's held to the bubble's height)
+  new MutationObserver(retarget).observe(widgetBody, { childList: true, subtree: true, characterData: true });
 
   // Only the bubble itself takes the mouse; elsewhere the window lets clicks through to
   // whatever is underneath (Luna's app does the hit-testing with this rectangle).
@@ -842,7 +848,7 @@
     }
     const full = shortcuts.length >= MAX_SHORTCUTS;
     $("shortcut-form").classList.toggle("full", full);
-    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${MAX_SHORTCUTS} of your own`;
+    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${MAX_SHORTCUTS} of your own. Hold one by Luna to move it.`;
   }
   $("btn-add-shortcut").addEventListener("click", () => {
     const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
@@ -943,6 +949,7 @@
   // Esc is Back, everywhere: one step at a time toward Luna.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (!els.widget.hidden) return goBackToLuna();
     if (!els.settings.hidden) return closeSettings();
     else if (els.context.classList.contains("open")) {
       els.context.classList.remove("open");
@@ -1142,6 +1149,283 @@
   }, true);
   for (const id of ["sel-project", "sel-worktree", "sel-conversation"]) enhanceSelect($(id));
 
+  // ---------- widgets: the bubbles you added ----------
+  // Each one is built from what it points at, never from which app it is: a site shows what
+  // it's playing (any site, from the standard media information), a folder what's in it,
+  // a program or file a way to open it.
+  const svg = (paths, cls = "") => `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ""}>${paths}</svg>`;
+  const ICON = {
+    prev: svg('<path d="M18 6 9 12l9 6Z" fill="currentColor" stroke="none"/><path d="M6 6v12"/>'),
+    next: svg('<path d="m6 6 9 6-9 6Z" fill="currentColor" stroke="none"/><path d="M18 6v12"/>'),
+    play: svg('<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/>'),
+    pause: svg('<rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/>'),
+    volume: svg('<path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4Z"/><path d="M15.5 9a4 4 0 0 1 0 6"/>'),
+    note: svg('<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>'),
+    folder: svg('<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>'),
+    file: svg('<path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Z"/><path d="M14 3.5V8h4"/>'),
+  };
+  const clock = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
+  };
+  const ago = (secs) => {
+    const d = Date.now() / 1000 - secs;
+    if (d < 3600) return `${Math.max(1, Math.round(d / 60))}m`;
+    if (d < 86400) return `${Math.round(d / 3600)}h`;
+    if (d < 86400 * 60) return `${Math.round(d / 86400)}d`;
+    return new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  };
+  let widget = null; // { index, info, player? }
+  let widgetPoll = 0, widgetTick = 0, seeking = false, lastVolumeSent = 0;
+  // what's playing, and when we heard (the time runs on smoothly in between)
+  let playing = null, playingAt = 0;
+
+  function closeWidget() {
+    clearInterval(widgetPoll);
+    clearInterval(widgetTick);
+    widgetPoll = widgetTick = 0;
+    widget = null;
+    els.widget.hidden = true;
+  }
+  async function openWidget(index) {
+    closeWidget();
+    let info;
+    try {
+      info = await invoke("widget_info", { index });
+    } catch (e) {
+      info = { name: "", widget: { kind: "missing" }, error: String(e) };
+    }
+    widget = { index, info };
+    $("widget-title").textContent = info.name || "";
+    $("btn-widget-open").hidden = info.widget.kind === "missing";
+    $("btn-widget-volume").hidden = info.widget.kind !== "web";
+    els.widget.hidden = false;
+    widgetBody.textContent = "";
+    if (info.widget.kind === "web") {
+      setPlaying(info.state);
+      renderWeb();
+      // the page reports when something changes; while you're looking, ask once a second too
+      // (a hidden page's own timers slow right down)
+      const ask = () => invoke("widget_act", { index, action: "report" }).catch(() => {});
+      ask();
+      widgetPoll = setInterval(() => shown && widget && ask(), 1000);
+      widgetTick = setInterval(tickTime, 250);
+    } else if (info.widget.kind === "folder") {
+      await renderFolder();
+    } else if (info.widget.kind === "missing") {
+      widgetBody.innerHTML = `<p class="widget-empty"></p>`;
+      widgetBody.firstChild.textContent = info.error || "That bubble was removed.";
+    } else {
+      renderOpener();
+    }
+    snapHeight();
+  }
+
+  function setPlaying(state) {
+    if (!widget) return;
+    widget.info.state = state || null;
+    playing = state && state.media ? { ...state.media } : null;
+    playingAt = performance.now();
+  }
+  listen("widget-state", (e) => {
+    const p = e.payload || {};
+    if (!widget || widget.info.label !== p.label) return;
+    setPlaying(p.state);
+    renderWeb();
+  });
+
+  // a site: a turntable. What's playing turns on the record (its artwork is the label) and
+  // the arm swings over while it plays; beside it the title, the time and the controls.
+  // Below, a search: it asks the site itself, and you pick from its results.
+  function renderWeb() {
+    if (widget.player) return updatePlayer();
+    widgetBody.innerHTML = `
+      <div class="deck">
+        <div class="turntable" aria-hidden="true">
+          <div class="record"><div class="label"></div></div>
+          <div class="arm"><i class="pivot"></i><i class="rod"></i><i class="head"></i></div>
+        </div>
+        <div class="deck-side">
+          <div class="np-title"></div>
+          <div class="np-sub"></div>
+          <input type="range" class="track" id="w-seek" min="0" max="1" step="1" value="0" aria-label="Position" />
+          <div class="times"><span id="w-at"></span><span id="w-dur"></span></div>
+          <div class="transport">
+            <button class="icon-btn" id="w-prev" aria-label="Previous">${ICON.prev}</button>
+            <button class="icon-btn play" id="w-play" aria-label="Play"></button>
+            <button class="icon-btn" id="w-next" aria-label="Next">${ICON.next}</button>
+          </div>
+        </div>
+      </div>
+      <div class="w-vol-row" id="w-vol-row" hidden><label class="volume" aria-label="Volume">${ICON.volume}<input type="range" class="track" id="w-vol" min="0" max="1" step="0.01" /></label></div>
+      <form class="w-search" id="w-search" data-luna>
+        ${svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>')}
+        <input type="text" id="w-q" autocomplete="off" spellcheck="false" />
+      </form>`;
+    $("w-q").placeholder = `Search ${widget.info.name}`;
+    const act = (action, value, text) => invoke("widget_act", { index: widget.index, action, value, text }).catch((e) => showNote(String(e), 4000));
+    $("w-prev").addEventListener("click", () => act("prev"));
+    $("w-next").addEventListener("click", () => act("next"));
+    $("w-play").addEventListener("click", () => {
+      if (!playing) return;
+      // answer at once; the page confirms a moment later
+      playing.playing = !playing.playing;
+      playing.t = currentTime();
+      playingAt = performance.now();
+      updatePlayer();
+      act(playing.playing ? "play" : "pause");
+    });
+    const seek = $("w-seek");
+    seek.addEventListener("input", () => {
+      seeking = true;
+      $("w-at").textContent = clock(seek.value);
+      fill(seek);
+    });
+    seek.addEventListener("change", () => {
+      seeking = false;
+      if (!playing) return;
+      playing.t = Number(seek.value);
+      playingAt = performance.now();
+      act("seek", Number(seek.value));
+    });
+    const vol = $("w-vol");
+    vol.addEventListener("input", () => {
+      fill(vol);
+      if (playing) playing.volume = Number(vol.value);
+      const now = performance.now();
+      if (now - lastVolumeSent > 60) {
+        lastVolumeSent = now;
+        act("volume", Number(vol.value));
+      }
+    });
+    vol.addEventListener("change", () => act("volume", Number(vol.value)));
+    // search: the site looks, then its page shows the results to choose from
+    $("w-search").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = $("w-q").value.trim();
+      if (!q) return;
+      act("search", null, q);
+      $("w-q").value = "";
+      setTimeout(openPage, 250);
+    });
+    widget.player = true;
+    updatePlayer();
+  }
+  const fill = (r) => r.style.setProperty("--fill", `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`);
+  const currentTime = () => (playing ? Math.min(playing.dur || Infinity, playing.t + (playing.playing ? (performance.now() - playingAt) / 1000 : 0)) : 0);
+  function updatePlayer() {
+    if (!widget || !widget.player) return;
+    const m = playing;
+    const st = widget.info.state;
+    const deck = widgetBody.querySelector(".deck");
+    deck.classList.toggle("spinning", !!(m && m.playing));
+    deck.classList.toggle("idle", !m);
+    // the record's label: the artwork, or a plain label with a note
+    const label = widgetBody.querySelector(".label");
+    const img = label.querySelector("img");
+    if (m && m.art) {
+      if (!img || img.getAttribute("src") !== m.art) {
+        const el = document.createElement("img");
+        el.alt = "";
+        el.src = m.art;
+        el.onerror = () => label.replaceChildren();
+        label.replaceChildren(el);
+      }
+    } else if (img) label.replaceChildren();
+    widgetBody.querySelector(".np-title").textContent = m ? m.title || (st && st.title) || widget.info.name : st ? "Nothing playing" : "Starting";
+    widgetBody.querySelector(".np-sub").textContent = m ? [m.artist, m.album].filter(Boolean).join(" · ") || (st && st.site) || "" : st ? "Search, or open it to browse" : "Getting ready";
+    const play = $("w-play");
+    play.innerHTML = m && m.playing ? ICON.pause : ICON.play;
+    play.setAttribute("aria-label", m && m.playing ? "Pause" : "Play");
+    play.disabled = !m;
+    $("w-prev").disabled = !(m && m.canPrev);
+    $("w-next").disabled = !(m && m.canNext);
+    const seek = $("w-seek");
+    seek.disabled = !(m && m.dur);
+    seek.max = Math.max(1, Math.round((m && m.dur) || 1));
+    $("w-dur").textContent = m ? (m.dur ? clock(m.dur) : "Live") : "";
+    const vol = $("w-vol");
+    if (m && document.activeElement !== vol) {
+      vol.value = m.volume;
+      fill(vol);
+    }
+    if (!m) {
+      seek.value = 0;
+      fill(seek);
+      $("w-at").textContent = "";
+    }
+    tickTime();
+  }
+  // the volume lives behind the speaker in the top bar (most of the time it isn't needed)
+  $("btn-widget-volume").addEventListener("click", () => {
+    const row = $("w-vol-row");
+    if (row) row.hidden = !row.hidden;
+  });
+  function tickTime() {
+    if (!widget || !widget.player || !playing || seeking) return;
+    const seek = $("w-seek");
+    if (!seek) return;
+    const t = currentTime();
+    seek.value = Math.round(t);
+    fill(seek);
+    $("w-at").textContent = clock(t);
+  }
+
+  // a folder: what's in it, newest first
+  async function renderFolder() {
+    let entries = [];
+    try {
+      entries = await invoke("widget_folder", { index: widget.index });
+    } catch (_) {}
+    if (!entries.length) {
+      widgetBody.innerHTML = `<p class="widget-empty"><strong>Empty</strong><span></span></p>`;
+      widgetBody.querySelector("span").textContent = widget.info.widget.path;
+      return;
+    }
+    const ul = document.createElement("ul");
+    ul.className = "entries";
+    for (const e of entries) {
+      const li = document.createElement("li");
+      li.innerHTML = `<button>${e.dir ? ICON.folder : ICON.file}<span class="name"></span><span class="when"></span></button>`;
+      li.querySelector(".name").textContent = e.name;
+      li.querySelector(".when").textContent = e.modified ? ago(e.modified) : "";
+      li.title = e.path;
+      li.querySelector("button").addEventListener("click", () =>
+        invoke("widget_open_item", { index: widget.index, path: e.path }).then(closeBubble, (err) => showNote(String(err), 4000))
+      );
+      ul.append(li);
+    }
+    widgetBody.replaceChildren(ul);
+  }
+
+  // a program or file: what it is, and Open
+  function renderOpener() {
+    widgetBody.innerHTML = `<p class="widget-path"></p><div class="widget-actions"><button class="btn primary" id="w-open">Open</button></div>`;
+    widgetBody.querySelector(".widget-path").textContent = widget.info.widget.path;
+    $("w-open").addEventListener("click", openPage);
+  }
+
+  // Open: a site's whole page, shown by Luna in place of the widget (it tucks away first);
+  // anything else opens the usual way
+  function openPage() {
+    if (!widget || closing) return;
+    const index = widget.index;
+    if (widget.info.widget.kind !== "web") {
+      invoke("widget_launch", { index }).catch(() => {});
+      return closeBubble();
+    }
+    closing = true;
+    bubbleEl.classList.add("settle");
+    setTimeout(async () => {
+      shown = false;
+      await invoke("tuck_away", { keep: true }).catch(() => {});
+      invoke("widget_page", { index }).catch((e) => showNote(String(e), 5000));
+    }, reduced.matches ? 0 : 330);
+  }
+  $("btn-widget-open").addEventListener("click", openPage);
+  $("btn-widget-back").addEventListener("click", () => goBackToLuna());
+
   // ---------- back: one step at a time, ending at Luna's three bubbles ----------
   let settingsFromMenu = window.__LUNA_MODE === "settings";
   // Back: the bubble tucks into Luna, then her three bubbles come out again. The page stays
@@ -1174,13 +1458,20 @@
     hideCommands();
     els.context.classList.remove("open");
     els.summary.setAttribute("aria-expanded", "false");
+    const w = /^widget:(\d+)$/.exec(mode || "");
+    if (!w) closeWidget();
     if (mode === "settings") {
       settingsFromMenu = true;
-      bubbleEl.classList.add("solo-settings");
+      bubbleEl.classList.add("solo");
       await openSettings();
+    } else if (w) {
+      settingsFromMenu = false;
+      bubbleEl.classList.add("solo");
+      els.settings.hidden = true;
+      await openWidget(Number(w[1]));
     } else {
       settingsFromMenu = false;
-      bubbleEl.classList.remove("solo-settings");
+      bubbleEl.classList.remove("solo");
       els.settings.hidden = true;
     }
     snapHeight();
@@ -1190,7 +1481,7 @@
     if (!reduced.matches) bubbleEl.classList.add("pop");
     lastRegion = "";
     scheduleRegion();
-    if (mode !== "settings") els.input.focus({ preventScroll: true });
+    if (mode === "chat") els.input.focus({ preventScroll: true });
   }
   bubbleEl.addEventListener("animationend", (e) => {
     if (e.target === bubbleEl && e.animationName === "morph-in") bubbleEl.classList.remove("pop");
@@ -1201,13 +1492,14 @@
     closing = false;
     shown = true;
     if (p.anchor) setAnchor(p.anchor);
-    await present(p.mode === "settings" ? "settings" : "chat");
+    await present(p.mode || "chat");
     invoke("mark_read").catch(() => {});
   });
   $("btn-back").addEventListener("click", goBackToLuna);
   listen("open-settings", () => {
     settingsFromMenu = true;
-    bubbleEl.classList.add("solo-settings");
+    closeWidget();
+    bubbleEl.classList.add("solo");
     openSettings();
   });
 
@@ -1253,8 +1545,8 @@
       renderStatus();
       updateNote();
     }
-    if (shown) await present(window.__LUNA_MODE === "settings" ? "settings" : "chat");
-    if (!sel.project && !settingsFromMenu) {
+    if (shown) await present(window.__LUNA_MODE || "chat");
+    if (!sel.project && !settingsFromMenu && els.widget.hidden) {
       els.context.classList.add("open");
       retarget();
     }

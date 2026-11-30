@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bring-cat-back"
+description = "Enables the bring_cat_back command without any pre-configured scope."
+commands.allow = ["bring_cat_back"]
+
+[[permission]]
+identifier = "deny-bring-cat-back"
+description = "Denies the bring_cat_back command without any pre-configured scope."
+commands.deny = ["bring_cat_back"]

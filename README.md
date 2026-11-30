@@ -6,6 +6,15 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Click Luna and she hops, and three round bubbles pop out of her: **Chat** (with Pi or your
   chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
   or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
+- Add up to three bubbles of your own (Settings → Bubbles): a website or web app, a folder,
+  a program or a file. Each one is a widget, worked out from what it points at, with
+  nothing written for particular apps. A site runs inside Luna, signed in as you: its widget
+  is a turntable showing what's playing (any site that plays media, from the information
+  it gives Windows' media keys), with play/pause, previous/next, seeking, volume and a
+  search that asks the site itself. **Open** shows the whole site inside Luna, and music keeps
+  playing when it's tucked away. A folder lists what's inside, newest first. Bubbles take
+  their app's or site's own icon, redrawn in Luna's white line style. Hold a bubble and
+  drag it to rearrange them; the order is kept.
 - The chat is a speech bubble on her head: just a text box at first, growing as the
   conversation does, and carried along with her. Every panel has the same top bar:
   **‹ Back** on the left (Esc does the same, one step at a time toward Luna), what it is in

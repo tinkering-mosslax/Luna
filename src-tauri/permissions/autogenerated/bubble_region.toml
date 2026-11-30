@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bubble-region"
+description = "Enables the bubble_region command without any pre-configured scope."
+commands.allow = ["bubble_region"]
+
+[[permission]]
+identifier = "deny-bubble-region"
+description = "Denies the bubble_region command without any pre-configured scope."
+commands.deny = ["bubble_region"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tuck-away"
+description = "Enables the tuck_away command without any pre-configured scope."
+commands.allow = ["tuck_away"]
+
+[[permission]]
+identifier = "deny-tuck-away"
+description = "Denies the tuck_away command without any pre-configured scope."
+commands.deny = ["tuck_away"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-icon"
+description = "Enables the widget_icon command without any pre-configured scope."
+commands.allow = ["widget_icon"]
+
+[[permission]]
+identifier = "deny-widget-icon"
+description = "Denies the widget_icon command without any pre-configured scope."
+commands.deny = ["widget_icon"]

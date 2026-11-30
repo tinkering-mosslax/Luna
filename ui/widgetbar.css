@@ -1,0 +1,51 @@
+/* The bar over a widget's page. The same tokens and Back as chat.css, on a solid surface
+   (the page under it is opaque). */
+:root {
+  --bar: #f4f4f7;
+  --text: #1c1c21;
+  --well: rgba(28, 28, 33, 0.06);
+  --hair: rgba(28, 28, 33, 0.09);
+  --move: cubic-bezier(0.2, 0, 0, 1);
+  --pixel: "Silkscreen", "Manrope", monospace;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bar: #141418;
+    --text: #f3f3f5;
+    --well: rgba(255, 255, 255, 0.08);
+    --hair: rgba(255, 255, 255, 0.09);
+  }
+}
+html, body { margin: 0; height: 100%; background: var(--bar); overflow: hidden; }
+body { font: 600 14px/1 "Manrope", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; -webkit-user-select: none; }
+.bar {
+  height: 100%;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 0 10px 0 6px;
+  box-shadow: inset 0 -1px 0 var(--hair);
+}
+h1 { grid-column: 2; margin: 0; font: 400 12px/1 var(--pixel); text-transform: uppercase; letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+.back-btn {
+  grid-column: 1;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  padding: 4px 9px 4px 3px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.16s var(--move);
+}
+.back-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.16s var(--move); }
+.back-btn:hover { background: var(--well); }
+.back-btn:hover svg { transform: translateX(-1.5px); }
+.back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
+.back-btn:focus-visible { outline: 1.5px solid var(--text); outline-offset: 1px; }

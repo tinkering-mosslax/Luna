@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-back-to-menu"
+description = "Enables the back_to_menu command without any pre-configured scope."
+commands.allow = ["back_to_menu"]
+
+[[permission]]
+identifier = "deny-back-to-menu"
+description = "Denies the back_to_menu command without any pre-configured scope."
+commands.deny = ["back_to_menu"]

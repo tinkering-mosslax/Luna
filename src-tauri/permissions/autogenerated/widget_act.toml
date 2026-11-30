@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-act"
+description = "Enables the widget_act command without any pre-configured scope."
+commands.allow = ["widget_act"]
+
+[[permission]]
+identifier = "deny-widget-act"
+description = "Denies the widget_act command without any pre-configured scope."
+commands.deny = ["widget_act"]

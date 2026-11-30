@@ -18,7 +18,7 @@ fn temp_dir(name: &str) -> PathBuf {
 
 /// Tests that point environment variables somewhere take turns: the variables are shared by
 /// the whole test run, so two at once would read each other's folders.
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+pub fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
