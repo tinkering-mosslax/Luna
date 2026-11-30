@@ -918,8 +918,6 @@
     $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
     setSize(settings.catScale);
-    $("set-autostart").checked = settings.autostart;
-    $("set-autostart").disabled = !settings.isWindows;
     $("set-claude-path").value = settings.claudePath;
     $("set-pi-path").value = settings.piPath;
     const a = agents.find((x) => x.id === "claude");
@@ -1001,7 +999,6 @@
       perch: $("set-perch").checked,
       speed: parseFloat($("set-speed").value),
       catScale: chosenSize,
-      autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
       piPath: $("set-pi-path").value.trim(),
       customAgents,

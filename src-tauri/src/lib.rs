@@ -899,10 +899,7 @@ fn mark_read(agent: State<SharedAgent>) {
 #[tauri::command]
 fn get_settings(agent: State<SharedAgent>) -> Value {
     let g = lock(&agent.inner);
-    let mut v = serde_json::to_value(&g.cfg).unwrap_or(json!({}));
-    v["autostart"] = json!(config::autostart_enabled());
-    v["isWindows"] = json!(cfg!(windows));
-    v
+    serde_json::to_value(&g.cfg).unwrap_or(json!({}))
 }
 
 #[tauri::command]
@@ -931,11 +928,6 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         // New permission mode / program path takes effect on the next message.
         let sel = lock(&agent.inner).sel.clone();
         agent.select(sel);
-    }
-    if let Some(a) = settings.get("autostart").and_then(|v| v.as_bool()) {
-        if a != config::autostart_enabled() {
-            config::set_autostart(a)?;
-        }
     }
     if let Some(cat) = app.get_webview_window("cat") {
         let (w, h) = cat_size(&lock(&agent.inner).cfg);

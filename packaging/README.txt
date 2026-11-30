@@ -7,7 +7,7 @@ INSTALL
      (If Windows asks about running scripts, choose "Run once" / "Yes".)
   3. Luna appears near the bottom-right of your screen, and she will
      start automatically every time you sign in to Windows. (Turn that off
-     in the tray menu > "Start with Windows", or in Settings.)
+     in the tray menu > "Start with Windows".)
 
   No admin rights needed. It installs to %LOCALAPPDATA%\Programs\Luna
   and adds a Start menu shortcut.
