@@ -40,6 +40,8 @@
     <div class="agent-setup" id="agent-setup" hidden><span id="agent-setup-text"></span><button class="btn tiny" id="agent-setup-btn"></button></div>
 
     <footer class="composer">
+      <!-- what goes with your message: pasted pictures, files dropped on the chat or on Luna -->
+      <div class="attachments" id="attachments" hidden></div>
       <div class="composer-box">
         <textarea id="input" rows="1" placeholder="Ask Pi…" aria-label="Message"></textarea>
         <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
@@ -56,6 +58,9 @@
       <h2>Chat with</h2>
     </div>
     <div class="picker" id="picker">
+      <!-- every conversation, with every agent, in every project -->
+      <label class="conv-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input type="text" id="conv-search" placeholder="Search all conversations" autocomplete="off" spellcheck="false" /></label>
+      <div class="found" id="found" hidden></div>
       <p class="group-title">Agent</p>
       <div class="group">
         <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup"></div></div>
@@ -152,8 +157,21 @@
   <div class="note-line" aria-live="polite"></div>
   </div>
 
+  <!-- what the agent is waiting on (from Luna's "Needs OK"): its approvals and questions, and nothing else -->
+  <div class="sheet fit" id="approve" hidden>
+    <div class="sheet-head">
+      <button class="back-btn" id="btn-approve-back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
+      <h2>Needs your OK</h2>
+      <div class="head-end">
+        <button class="icon-btn" id="btn-approve-chat" title="Open the chat" aria-label="Open the chat"><svg viewBox="0 0 24 24"><path d="M5 18.5V6a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 19 6v8a1.5 1.5 0 0 1-1.5 1.5H8Z"/></svg></button>
+      </div>
+    </div>
+    <div class="approve-body" id="approve-body"></div>
+    <div class="note-line" aria-live="polite"></div>
+  </div>
+
   <!-- the widget of a bubble you added: built from what it points at (a site, a folder, an app) -->
-  <div class="sheet" id="widget" hidden>
+  <div class="sheet fit" id="widget" hidden>
     <div class="sheet-head">
       <button class="back-btn" id="btn-widget-back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
       <h2 id="widget-title"></h2>

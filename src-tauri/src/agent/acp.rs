@@ -23,7 +23,7 @@ pub struct Acp {
     config: Vec<Value>,
     modes: Value,
     /// A message sent while the session was still opening.
-    queued: Option<String>,
+    queued: Option<(String, Vec<Attachment>)>,
     /// A conversation is being played back (its history, not new replies).
     replaying: bool,
     /// "Opening this conversation…" while it's played back (its item).
@@ -140,7 +140,7 @@ impl Agent {
         let params = json!({
             "protocolVersion": 1,
             // the agent reads and writes files and runs commands itself
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "elicitation": { "form": {}, "url": {} } },
             "clientInfo": { "name": "luna", "version": env!("CARGO_PKG_VERSION") },
         });
         self.acp_call(g, "initialize", params, Call::Initialize)
@@ -161,16 +161,36 @@ impl Agent {
         self.acp_call(g, "session/new", base, Call::Open { loading: false })
     }
 
-    pub(super) fn acp_prompt(&self, g: &mut Inner, text: &str) -> Result<(), String> {
+    /// Your message as the agent takes it: its words, pictures (if it takes them), and files
+    /// as links to where they are.
+    pub(super) fn acp_prompt(&self, g: &mut Inner, text: &str, files: &[Attachment]) -> Result<(), String> {
         if let Some(why) = g.acp.failed.clone() {
             return Err(why);
         }
         g.streaming = None;
         if !g.acp.open {
-            g.acp.queued = Some(text.to_string());
+            g.acp.queued = Some((text.to_string(), files.to_vec()));
             return Ok(());
         }
-        let params = json!({ "sessionId": g.acp.session, "prompt": [{ "type": "text", "text": text }] });
+        let pictures = g.acp.caps.as_ref().map(|c| c["promptCapabilities"]["image"] == true).unwrap_or(false);
+        let mut prompt = vec![];
+        if !text.is_empty() {
+            prompt.push(json!({ "type": "text", "text": text }));
+        }
+        for f in files {
+            match f.image().filter(|_| pictures) {
+                Some(img) => {
+                    let (mime, data) = img?;
+                    prompt.push(json!({ "type": "image", "mimeType": mime, "data": data }));
+                }
+                None if !f.path.is_empty() => {
+                    let uri = format!("file:///{}", f.path.trim_start_matches('/').replace('\\', "/"));
+                    prompt.push(json!({ "type": "resource_link", "name": f.name, "uri": uri }));
+                }
+                None => return Err(format!("{} can't take pictures pasted in. Save it as a file and attach that.", g.cfg.spoken_name(&g.sel.agent))),
+            }
+        }
+        let params = json!({ "sessionId": g.acp.session, "prompt": prompt });
         self.acp_call(g, "session/prompt", params, Call::Prompt)
     }
 
@@ -325,6 +345,7 @@ impl Agent {
         let method = v["method"].as_str().unwrap_or("").to_string();
         match (v.get("id"), method.as_str()) {
             (Some(id), "session/request_permission") => self.acp_permission(g, id.clone(), &v["params"]),
+            (Some(id), "elicitation/create") => self.acp_question(g, id.clone(), &v["params"]),
             (Some(id), m) if !m.is_empty() => {
                 // something Luna doesn't offer (files, terminals): say so, so it carries on
                 let _ = write_line(g, &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Not available in Luna" } }));
@@ -387,8 +408,8 @@ impl Agent {
                         let _ = self.acp_apply(g, &s, &value.clone(), true);
                     }
                 }
-                if let Some(text) = g.acp.queued.take() {
-                    if let Err(e) = self.acp_prompt(g, &text) {
+                if let Some((text, files)) = g.acp.queued.take() {
+                    if let Err(e) = self.acp_prompt(g, &text, &files) {
                         self.push(g, "error", e, Value::Null);
                         self.finish_turn(g);
                     }
@@ -528,6 +549,58 @@ fn played_back(g: &mut Inner, role: &str, text: &str) {
     g.next_id += 1;
     let text = if role == "tool" { one_line(text, 200) } else { text.to_string() };
     g.items.push(Item { id, role: role.into(), text, meta: json!({ "history": true }) });
+}
+
+/// Ask an agent you added for all its conversations (in every folder), without disturbing a
+/// chat with it: a short run of its own. As it lists them: id, folder, title, when.
+pub fn list_everywhere(def: &CustomAgent) -> Result<Vec<Value>, String> {
+    let exe = find_program(def)?;
+    let mut cmd = Command::new(exe);
+    cmd.env("NO_COLOR", "1");
+    let home = crate::util::home_dir().to_string_lossy().to_string();
+    let mut child = start_piped(cmd, &crate::util::split_args(&def.args), &home).map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    if let Some(e) = child.stderr.take() {
+        keep_tail(e); // read, so it never fills up and stalls
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut ask = |id: u64, method: &str, params: Value| -> Option<Value> {
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n";
+        stdin.write_all(line.as_bytes()).ok()?;
+        loop {
+            let v = rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok()?;
+            if v["id"] == id && v.get("method").is_none() {
+                return Some(v["result"].clone());
+            }
+        }
+    };
+    let mut all = vec![];
+    let init = ask(1, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": { "name": "luna", "version": env!("CARGO_PKG_VERSION") } }));
+    if init.as_ref().map(|i| !i["agentCapabilities"]["sessionCapabilities"]["list"].is_null()).unwrap_or(false) {
+        let mut cursor = Value::Null;
+        for page in 0..5u64 {
+            let params = if cursor.is_null() { json!({}) } else { json!({ "cursor": cursor }) };
+            let Some(r) = ask(2 + page, "session/list", params) else { break };
+            all.extend(r["sessions"].as_array().cloned().unwrap_or_default());
+            cursor = r["nextCursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+    }
+    kill_tree(&mut child);
+    init.map(|_| all).ok_or_else(|| format!("{} didn't answer.", def.name))
 }
 
 #[cfg(test)]

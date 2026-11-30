@@ -32,6 +32,10 @@ USE
                             Worktree > Conversation (Pi is the default)
   - Type / in the chat   -> everything your agent offers: its skills and
                             commands, and its settings (/model, /thinking...)
+  - Paste a picture, or drop files on the chat or on Luna -> they go with
+                            your next message
+  - Keep typing while it works -> it goes when the agent can take it
+  - Search at the top of "Chat with" -> every conversation, every agent
   - Pencil (top right)   -> new chat
   - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.
@@ -42,7 +46,8 @@ USE
   ACP bring their own commands, settings and conversations.
 
   Over Luna while the chat is closed: "..." working, "Reply", "Needs OK".
-  Click it to open the chat.
+  Point at "Reply" for the gist of it; click it for the chat. "Needs OK"
+  opens just what's waiting for your answer.
   She also greets you, tells you when your agent is done, and gently
   reminds you to stretch now and then. She stays visible over full-screen
   videos and games, but keeps quiet then.

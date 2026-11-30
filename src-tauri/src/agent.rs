@@ -14,13 +14,15 @@
 //! closed to free memory, and the next message resumes the same conversation.
 
 mod acp;
+pub use acp::list_everywhere as acp_list_everywhere;
+mod questions;
 
 use crate::config::{self, Config, CustomAgent, Selection};
 use crate::sessions;
 use crate::util::{find_executable, hide_console, now_ms, one_line};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -68,6 +70,54 @@ pub fn proto_of(cfg: &Config, agent: &str) -> Proto {
     }
 }
 
+/// Something you attached to a message: a picture or a file, from where it is (`path`)
+/// or pasted (`data`, base64).
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Attachment {
+    pub name: String,
+    pub path: String,
+    pub mime: String,
+    pub data: String,
+}
+
+/// Pictures up to this size go with a message (agents take a few MB at most).
+const MAX_IMAGE: u64 = 8 * 1024 * 1024;
+
+impl Attachment {
+    pub fn is_image(&self) -> bool {
+        let ext = self.path.rsplit('.').next().unwrap_or("").to_lowercase();
+        self.mime.starts_with("image/") || ["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.as_str())
+    }
+
+    /// A picture as (type, base64): pasted, or read from its file. None: not a picture.
+    pub fn image(&self) -> Option<Result<(String, String), String>> {
+        if !self.is_image() {
+            return None;
+        }
+        let ext = self.path.rsplit('.').next().unwrap_or("").to_lowercase();
+        let mime = if self.mime.starts_with("image/") { self.mime.clone() } else { format!("image/{}", if ext == "jpg" { "jpeg" } else { &ext }) };
+        if !self.data.is_empty() {
+            return Some(Ok((mime, self.data.clone())));
+        }
+        let too_big = std::fs::metadata(&self.path).map(|m| m.len() > MAX_IMAGE).unwrap_or(false);
+        if too_big {
+            return Some(Err(format!("{} is too big to send (pictures up to 8 MB).", self.name)));
+        }
+        Some(std::fs::read(&self.path).map(|b| (mime, base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b))).map_err(|e| format!("Couldn't read {}: {e}", self.name)))
+    }
+}
+
+/// Your words, with where the files are (`sent`: the ones that go another way, as pictures).
+fn with_paths(text: &str, files: &[Attachment], sent: fn(&Attachment) -> bool) -> String {
+    let paths: Vec<&str> = files.iter().filter(|f| !sent(f) && !f.path.is_empty()).map(|f| f.path.as_str()).collect();
+    match (text.is_empty(), paths.is_empty()) {
+        (_, true) => text.to_string(),
+        (true, false) => format!("Attached:\n{}", paths.join("\n")),
+        (false, false) => format!("{text}\n\nAttached:\n{}", paths.join("\n")),
+    }
+}
+
 struct Proc {
     proto: Proto,
     child: Child,
@@ -87,6 +137,10 @@ pub struct Inner {
     tool_items: HashMap<String, u64>,
     /// Approvals waiting for you, by request: how to answer each (it differs per agent).
     pending_perms: HashMap<String, Value>,
+    /// Questions the agent asked you, by question: how to answer each.
+    questions: HashMap<String, Value>,
+    /// Messages you sent while it was working, waiting for the reply to finish (and their items).
+    waiting: VecDeque<(String, Vec<Attachment>, u64)>,
     pub unread: bool,
     pub chat_open: bool,
     last_activity: Instant,
@@ -138,6 +192,8 @@ impl Agent {
                 streaming: None,
                 tool_items: HashMap::new(),
                 pending_perms: HashMap::new(),
+                questions: HashMap::new(),
+                waiting: VecDeque::new(),
                 unread: false,
                 chat_open: false,
                 last_activity: Instant::now(),
@@ -233,7 +289,7 @@ impl Agent {
                 "kind": "status",
                 "busy": g.busy,
                 "unread": g.unread,
-                "waitingForYou": !g.pending_perms.is_empty(),
+                "waitingForYou": !g.pending_perms.is_empty() || !g.questions.is_empty(),
                 "selection": g.sel,
                 "agentName": g.cfg.spoken_name(&g.sel.agent),
             }),
@@ -326,6 +382,7 @@ impl Agent {
         }
         self.stop_proc(g);
         g.busy = false;
+        g.waiting.clear(); // they were for the conversation you left
         g.sel = sel;
         g.cfg.last = g.sel.clone();
         config::save(&g.cfg);
@@ -546,60 +603,113 @@ impl Agent {
         })
     }
 
-    pub fn send(self: &Arc<Self>, text: String) -> Result<(), String> {
+    /// Your message (and anything you attached). While the agent is working it still goes:
+    /// Pi takes it at once ("steer": before its next step), Claude Code queues it itself, and
+    /// for the others Luna holds it until the reply is done.
+    pub fn send(self: &Arc<Self>, text: String, files: Vec<Attachment>) -> Result<(), String> {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && files.is_empty() {
             return Ok(());
         }
         let mut g = lock(&self.inner);
-        if g.busy {
-            return Err("Still working · press Stop first".into());
-        }
         let proto = proto_of(&g.cfg, &g.sel.agent);
-        self.push(&mut g, "user", text.clone(), Value::Null);
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        let meta = if names.is_empty() { Value::Null } else { json!({ "files": names }) };
+        let native = g.busy && g.proc.is_some() && command_in(&text).is_none() && matches!(proto, Proto::Pi | Proto::Claude);
+        if g.busy && !native {
+            let mut meta = meta;
+            meta["queued"] = json!(true);
+            let item = self.push(&mut g, "user", text.clone(), meta);
+            g.waiting.push_back((text, files, item));
+            return Ok(());
+        }
+        self.push(&mut g, "user", text.clone(), meta);
+        let result = self.deliver(&mut g, proto, &text, &files);
+        g.last_activity = Instant::now();
+        self.emit_status(&g);
+        result
+    }
+
+    /// Hand a message to the agent (starting it if need be); an error is said in the chat.
+    fn deliver(self: &Arc<Self>, g: &mut Inner, proto: Proto, text: &str, files: &[Attachment]) -> Result<(), String> {
         let result = if proto == Proto::OneShot {
-            self.run_custom(&mut g, &text)
-        } else if let Err(e) = if g.proc.is_none() { self.spawn(&mut g) } else { Ok(()) } {
+            self.run_custom(g, &with_paths(text, files, |_| false))
+        } else if let Err(e) = if g.proc.is_none() { self.spawn(g) } else { Ok(()) } {
             Err(e)
         } else {
-            match command_in(&text) {
+            match command_in(text) {
                 // a command Luna carries out with the agent (Pi's built-ins, an ACP agent's settings)
-                Some((name, arg)) if proto == Proto::Pi && PI_COMMANDS.iter().any(|c| c.0 == name) => self.pi_command(&mut g, name, arg),
-                Some((name, arg)) if proto == Proto::Acp && acp::setting(&g.acp, name).is_some() => self.acp_set(&mut g, name, arg),
+                Some((name, arg)) if proto == Proto::Pi && PI_COMMANDS.iter().any(|c| c.0 == name) => self.pi_command(g, name, arg),
+                Some((name, arg)) if proto == Proto::Acp && acp::setting(&g.acp, name).is_some() => self.acp_set(g, name, arg),
                 // everything else is the agent's own: it runs it, skills and all
                 command => {
                     if let (Proto::Claude, Some((name, arg))) = (proto, command) {
-                        remember_claude_choice(&mut g, name, arg);
+                        remember_claude_choice(g, name, arg);
                     }
-                    let sent = self.prompt(&mut g, proto, &text);
+                    let sent = self.prompt(g, proto, text, files);
                     if sent.is_err() {
-                        self.stop_proc(&mut g); // it stopped listening: start afresh next time
+                        self.stop_proc(g); // it stopped listening: start afresh next time
                     }
                     sent
                 }
             }
         };
-        if let Err(e) = result {
-            self.push(&mut g, "error", e.clone(), Value::Null);
-            self.emit_status(&g);
-            return Err(e);
+        if let Err(e) = &result {
+            self.push(g, "error", e.clone(), Value::Null);
         }
-        g.last_activity = Instant::now();
-        self.emit_status(&g);
-        Ok(())
+        result
     }
 
-    /// Your message, to the agent.
-    fn prompt(&self, g: &mut Inner, proto: Proto, text: &str) -> Result<(), String> {
+    /// The reply is done: the next message you sent meanwhile goes now.
+    fn send_waiting(self: &Arc<Self>, g: &mut Inner) {
+        if g.busy {
+            return;
+        }
+        let Some((text, files, item)) = g.waiting.pop_front() else { return };
+        self.update(g, item, |i| {
+            i.meta.as_object_mut().map(|m| m.remove("queued"));
+        });
+        let proto = proto_of(&g.cfg, &g.sel.agent);
+        let _ = self.deliver(g, proto, &text, &files);
+        g.last_activity = Instant::now();
+        self.emit_status(g);
+    }
+
+    /// Your message, to the agent: its words, with pictures the way it takes them and files
+    /// as where they are (it reads them itself).
+    fn prompt(&self, g: &mut Inner, proto: Proto, text: &str, files: &[Attachment]) -> Result<(), String> {
         g.req_counter += 1;
+        let steer = g.busy;
+        let images: Vec<(String, String)> = files.iter().filter_map(Attachment::image).collect::<Result<_, _>>()?;
         let record = match proto {
-            Proto::Pi => json!({ "id": format!("luna-{}", g.req_counter), "type": "prompt", "message": text }),
-            Proto::Acp => return self.acp_prompt(g, text).map(|_| g.busy = true),
-            _ => json!({ "type": "user", "message": { "role": "user", "content": text } }),
+            Proto::Pi => {
+                let mut r = json!({ "id": format!("luna-{}{}", if steer { "steer-" } else { "" }, g.req_counter), "type": "prompt", "message": with_paths(text, files, Attachment::is_image) });
+                if !images.is_empty() {
+                    r["images"] = json!(images.iter().map(|(mime, data)| json!({ "type": "image", "data": data, "mimeType": mime })).collect::<Vec<_>>());
+                }
+                if steer {
+                    r["streamingBehavior"] = json!("steer");
+                }
+                r
+            }
+            Proto::Acp => return self.acp_prompt(g, text, files).map(|_| g.busy = true),
+            _ => {
+                let words = with_paths(text, files, Attachment::is_image);
+                let content = if images.is_empty() {
+                    json!(words)
+                } else {
+                    let mut blocks = vec![json!({ "type": "text", "text": words })];
+                    blocks.extend(images.iter().map(|(mime, data)| json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } })));
+                    json!(blocks)
+                };
+                json!({ "type": "user", "message": { "role": "user", "content": content } })
+            }
         };
         write_line(g, &record).map_err(|e| format!("Couldn't talk to the agent ({e}). Try again."))?;
         g.busy = true;
-        g.streaming = None;
+        if !steer {
+            g.streaming = None;
+        }
         Ok(())
     }
 
@@ -885,7 +995,7 @@ impl Agent {
 
     // ---------- reading agent output ----------
 
-    fn on_exit(&self, gen: u64) {
+    fn on_exit(self: &Arc<Self>, gen: u64) {
         let mut g = lock(&self.inner);
         if g.generation != gen {
             return; // we stopped it on purpose
@@ -909,7 +1019,7 @@ impl Agent {
                 self.push(&mut g, if code == Some(0) { "info" } else { "error" }, msg, Value::Null);
             }
             self.finish_turn(&mut g);
-            return;
+            return self.send_waiting(&mut g);
         }
         let was_busy = g.busy;
         g.busy = false;
@@ -928,6 +1038,7 @@ impl Agent {
             }
         }
         self.emit_status(&g);
+        self.send_waiting(&mut g);
     }
 
     fn on_record(self: &Arc<Self>, gen: u64, proto: Proto, v: Value) {
@@ -942,8 +1053,9 @@ impl Agent {
             Proto::Acp => self.on_acp(&mut g, v),
             Proto::OneShot => {}
         }
-        // whoever is waiting for what it said (see `wait_for`)
+        // whoever is waiting for what it said (see `wait_for`), and the message you sent meanwhile
         self.heard.notify_all();
+        self.send_waiting(&mut g);
     }
 
     fn remember_conversation(&self, g: &mut Inner, id: String) {
@@ -1018,7 +1130,10 @@ impl Agent {
             "control_request" => {
                 let req = &v["request"];
                 let request_id = v["request_id"].as_str().unwrap_or("").to_string();
-                if req["subtype"] == "can_use_tool" {
+                if req["subtype"] == "can_use_tool" && req["tool_name"] == "AskUserQuestion" {
+                    // a question for you, not an approval: its answers go back with the "yes"
+                    self.claude_question(g, &request_id, &req["input"]);
+                } else if req["subtype"] == "can_use_tool" {
                     let tool = req["tool_name"].as_str().unwrap_or("tool");
                     let input = req.get("input").cloned().unwrap_or(json!({}));
                     let suggestions = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
@@ -1080,6 +1195,7 @@ impl Agent {
     }
 
     fn expire_permissions(&self, g: &mut Inner) {
+        self.expire_questions(g);
         g.pending_perms.clear();
         let ids: Vec<u64> = g
             .items
@@ -1108,6 +1224,12 @@ impl Agent {
                     g.answers.insert(id, v);
                 } else if let Some(act) = g.pi_acts.remove(&id) {
                     self.pi_command_done(g, &act, &v);
+                } else if cmd == "prompt" && id.starts_with("luna-steer-") {
+                    // a message sent while it worked: only a refusal needs saying
+                    if !ok {
+                        let msg = v["error"].as_str().unwrap_or("Pi didn't take that message.").to_string();
+                        self.push(g, "error", msg, Value::Null);
+                    }
                 } else if cmd == "prompt" {
                     if !ok {
                         let msg = v["error"].as_str().unwrap_or("Pi rejected the message.").to_string();
@@ -1177,16 +1299,15 @@ impl Agent {
                     self.push(g, "error", msg, Value::Null);
                 }
             }
-            "agent_settled" => self.finish_turn(g),
+            "agent_settled" => {
+                self.expire_questions(g);
+                self.finish_turn(g);
+            }
             "extension_ui_request" => {
-                let id = v["id"].as_str().unwrap_or("").to_string();
                 match v["method"].as_str().unwrap_or("") {
-                    "select" | "confirm" | "input" | "editor" => {
-                        // Luna has no UI for extension dialogs yet: decline so Pi doesn't wait forever.
-                        let _ = write_line(g, &json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
-                        let title = v["title"].as_str().unwrap_or("a question");
-                        self.push(g, "info", format!("A Pi extension asked \"{}\" — answer it in Orca; Luna skipped it.", one_line(title, 80)), Value::Null);
-                    }
+                    "select" | "confirm" | "input" | "editor" => self.pi_question(g, &v),
+                    // it puts words in your message box
+                    "set_editor_text" => self.tell_chat(json!({ "kind": "draft", "text": v["text"] })),
                     "notify" => {
                         if let Some(m) = v["message"].as_str() {
                             self.push(g, "info", one_line(m, 300), Value::Null);

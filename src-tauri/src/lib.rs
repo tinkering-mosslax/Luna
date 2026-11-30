@@ -130,7 +130,7 @@ fn sync_cat_status(n: &NativeCat, payload: &Value) {
             let snap = &payload["snapshot"];
             let waiting = snap["items"]
                 .as_array()
-                .map(|a| a.iter().any(|i| i["role"] == "permission" && i["meta"]["status"] == "pending"))
+                .map(|a| a.iter().any(|i| (i["role"] == "permission" || i["role"] == "question") && i["meta"]["status"] == "pending"))
                 .unwrap_or(false);
             (snap["busy"].as_bool().unwrap_or(false), snap["unread"].as_bool().unwrap_or(false), waiting)
         }
@@ -636,6 +636,22 @@ fn save_menu_order(app: &AppHandle, order: &[usize]) {
     config::save(&g.cfg);
 }
 
+/// Files dropped on Luna, waiting for the chat to pick them up (`take_dropped`).
+static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Files dropped on Luna: the chat opens with them ready to go with your next message.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn files_dropped(app: &AppHandle, paths: Vec<String>) {
+    DROPPED.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
+    let _ = open_bubble(app, "chat");
+    let _ = app.emit_to("chat", "dropped", ());
+}
+
+#[tauri::command]
+fn take_dropped() -> Vec<String> {
+    std::mem::take(&mut *DROPPED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// Where the bubble is inside its window (logical pixels). Outside it the window lets the
 /// mouse through to whatever is underneath.
 #[tauri::command]
@@ -742,6 +758,52 @@ async fn list_conversations(state: State<'_, SharedAgent>, agent: String, cwd: S
     .map_err(|e| e.to_string())?
 }
 
+/// Search every conversation, with every agent, in every folder: Pi's and Claude Code's by
+/// what was said, and the agents you added by their titles (each asked once in a while).
+#[tauri::command]
+async fn search_conversations(state: State<'_, SharedAgent>, query: String) -> R<Vec<sessions::Found>> {
+    let added: Vec<config::CustomAgent> = lock(&state.inner).cfg.custom_agents.iter().filter(|a| a.acp()).cloned().collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+        // the agents you added are asked side by side while Luna reads Pi's and Claude Code's
+        let asked: Vec<_> = added.into_iter().map(|def| std::thread::spawn(move || (acp_conversations(&def), def.id))).collect();
+        let mut found = sessions::search(&query);
+        for (list, id) in asked.into_iter().filter_map(|t| t.join().ok()) {
+            for c in list {
+                let title = c["title"].as_str().unwrap_or("").to_string();
+                if words.is_empty() || !sessions::matches(&title, &words) {
+                    continue;
+                }
+                let updated_ms = c["updatedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or(0);
+                let cwd = util::native_path(c["cwd"].as_str().unwrap_or(""));
+                found.push(sessions::Found { agent: format!("custom:{id}"), cwd, id: c["sessionId"].as_str().unwrap_or("").to_string(), title, updated_ms, snippet: String::new() });
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.updated_ms));
+        found.truncate(sessions::MAX_FOUND);
+        found
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// An agent you added: all its conversations as it lists them, kept for two minutes.
+fn acp_conversations(def: &config::CustomAgent) -> Vec<Value> {
+    type Listed = std::collections::HashMap<String, (std::time::Instant, Vec<Value>)>;
+    static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
+    let key = format!("{}|{}|{}", def.id, def.command, def.args);
+    if let Some((at, list)) = LISTED.lock().ok().and_then(|l| l.as_ref().and_then(|l| l.get(&key).cloned())) {
+        if at.elapsed() < Duration::from_secs(120) {
+            return list;
+        }
+    }
+    let list = agent::acp_list_everywhere(def).unwrap_or_default();
+    if let Ok(mut l) = LISTED.lock() {
+        l.get_or_insert_with(Default::default).insert(key, (std::time::Instant::now(), list.clone()));
+    }
+    list
+}
+
 /// Delete a conversation (to the Recycle Bin). Not the one she's busy answering in.
 #[tauri::command]
 async fn delete_conversation(state: State<'_, SharedAgent>, agent: String, cwd: String, id: String) -> R<()> {
@@ -789,9 +851,11 @@ fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
     agent.snapshot()
 }
 
+/// Your message, and what you attached (pictures are read and sent off the main thread).
 #[tauri::command]
-fn send_message(agent: State<SharedAgent>, text: String) -> R<()> {
-    agent.inner().send(text)
+async fn send_message(agent: State<'_, SharedAgent>, text: String, files: Option<Vec<agent::Attachment>>) -> R<()> {
+    let a = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || a.send(text, files.unwrap_or_default())).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -802,6 +866,12 @@ fn stop_agent(agent: State<SharedAgent>) {
 #[tauri::command]
 fn answer_permission(agent: State<SharedAgent>, request_id: String, decision: String) -> R<()> {
     agent.answer_permission(&request_id, &decision)
+}
+
+/// Your answer to a question the agent asked (`answer`: none if you skipped it).
+#[tauri::command]
+fn answer_question(agent: State<SharedAgent>, id: String, answer: Option<Value>) -> R<()> {
+    agent.answer_question(&id, answer)
 }
 
 #[tauri::command]
@@ -1065,6 +1135,11 @@ pub fn run() {
                             sync_cat_agent(n, &payload);
                         }
                         voice.on_chat_event(&payload);
+                        // a reply waiting for you: its gist, for her "Reply" bubble
+                        #[cfg(windows)]
+                        if let (Some(n), Some(unread)) = (cat_slot.get(), payload["unread"].as_bool()) {
+                            n.set_reply(if unread { voice.reply_gist() } else { None });
+                        }
                     }
                     // only the bubble listens: Luna's other pages (sites in widgets) never get the chat
                     let _ = emitter.emit_to("chat", event, payload);
@@ -1079,15 +1154,20 @@ pub fn run() {
                 let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
                 let start = cfg.cat_x.zip(cfg.cat_y);
                 let voice = companion.clone();
-                match cat_native::start(
-                    start,
-                    cat_inputs(&cfg),
-                    move || toggle_chat_window(&h1),
-                    move |x, y| save_cat_xy(&h2, x, y),
-                    move |m| voice.moment(m),
-                    move |i| menu_action(&h3, i),
-                    move |order| save_menu_order(&h4, &order),
-                ) {
+                let (h5, h6) = (handle.clone(), handle.clone());
+                let handlers = cat_native::Handlers {
+                    on_click: Box::new(move || toggle_chat_window(&h1)),
+                    on_dropped: Box::new(move |x, y| save_cat_xy(&h2, x, y)),
+                    on_moment: Box::new(move |m| voice.moment(m)),
+                    on_menu: Box::new(move |i| menu_action(&h3, i)),
+                    on_reorder: Box::new(move |order: Vec<usize>| save_menu_order(&h4, &order)),
+                    // "Needs OK": straight to what it's asking; anything else: the chat
+                    on_status: Box::new(move |needs_you| {
+                        let _ = open_bubble(&h5, if needs_you { "approve" } else { "chat" });
+                    }),
+                    on_files: Box::new(move |paths| files_dropped(&h6, paths)),
+                };
+                match cat_native::start(start, cat_inputs(&cfg), handlers) {
                     Ok(n) => {
                         n.set_agent(&cfg.spoken_name(&cfg.last.agent));
                         // Orca's own icon for the middle bubble (looked up off the main thread)
@@ -1148,11 +1228,14 @@ pub fn run() {
             get_worktrees,
             get_agents,
             list_conversations,
+            search_conversations,
             select,
             get_snapshot,
             send_message,
             stop_agent,
             answer_permission,
+            answer_question,
+            take_dropped,
             mark_read,
             get_settings,
             save_settings,

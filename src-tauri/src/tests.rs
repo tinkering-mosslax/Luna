@@ -119,7 +119,7 @@ fn claude_code_end_to_end() {
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "claude".into(), ..Default::default() });
 
     // 1. A command needs approval; approve it from "the UI".
-    a.send("Use the Bash tool to run exactly this command: echo luna-ok > out.txt   Then reply with only the word DONE.".into())
+    a.send("Use the Bash tool to run exactly this command: echo luna-ok > out.txt   Then reply with only the word DONE.".into(), vec![])
         .unwrap();
     let s = wait_until(&a, 120, |s| s.items.iter().any(|i| i.role == "permission") || !s.busy);
     let perm = s.items.iter().find(|i| i.role == "permission").expect("expected an approval request");
@@ -141,14 +141,14 @@ fn claude_code_end_to_end() {
     let snap = a.select(s.selection.clone());
     assert!(!snap.running);
     assert!(snap.items.iter().any(|i| i.role == "user" && i.text.contains("luna-ok")), "{:#?}", snap.items);
-    a.send("What single word did you reply with in your previous message? Answer with just that word.".into()).unwrap();
+    a.send("What single word did you reply with in your previous message? Answer with just that word.".into(), vec![]).unwrap();
     let s = wait_until(&a, 120, |s| !s.busy);
     let last = s.items.iter().rev().find(|i| i.role == "assistant").unwrap();
     assert!(last.text.contains("DONE"), "resume lost context: {:#?}", s.items);
     assert_eq!(s.selection.conversation, session_id, "resume should keep the same session");
 
     // 4. Denying works too.
-    a.send("Use the Bash tool to run: echo second > second.txt".into()).unwrap();
+    a.send("Use the Bash tool to run: echo second > second.txt".into(), vec![]).unwrap();
     let s = wait_until(&a, 120, |s| s.items.iter().any(|i| i.role == "permission" && i.meta["status"] == "pending") || !s.busy);
     if let Some(p) = s.items.iter().find(|i| i.role == "permission" && i.meta["status"] == "pending") {
         a.answer_permission(p.meta["requestId"].as_str().unwrap(), "deny").unwrap();
@@ -157,7 +157,7 @@ fn claude_code_end_to_end() {
     assert!(!work.join("second.txt").exists());
 
     // 5. Stop button interrupts a long reply.
-    a.send("Count slowly from 1 to 300, one number per line.".into()).unwrap();
+    a.send("Count slowly from 1 to 300, one number per line.".into(), vec![]).unwrap();
     wait_until(&a, 60, |s| s.items.last().map(|i| i.role == "assistant" && i.text.len() > 20).unwrap_or(false));
     a.interrupt();
     let s = wait_until(&a, 60, |s| !s.busy);
@@ -176,7 +176,7 @@ fn pi_rpc_basics() {
     let cwd = work.to_string_lossy().to_string();
     let a = new_agent(Config::default());
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
-    a.send("Say hello".into()).unwrap();
+    a.send("Say hello".into(), vec![]).unwrap();
     // Without an API key Pi reports an error — the point is that we get a clean
     // answer back and don't hang.
     let s = wait_until(&a, 90, |s| !s.busy);
@@ -225,7 +225,7 @@ for line in sys.stdin:
     let cfg = Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() };
     let a = new_agent(cfg);
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
-    a.send("hi".into()).unwrap();
+    a.send("hi".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
     let texts: Vec<(&str, &str)> = s.items.iter().map(|i| (i.role.as_str(), i.text.as_str())).collect();
     assert!(texts.contains(&("assistant", "Hello there")), "{texts:?}");
@@ -234,7 +234,7 @@ for line in sys.stdin:
     assert_eq!(tool.meta["failed"], true);
     assert_eq!(s.selection.conversation, "/tmp/fake-session.jsonl");
     // Second message on the same process works.
-    a.send("again".into()).unwrap();
+    a.send("again".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
     assert_eq!(s.items.iter().filter(|i| i.role == "assistant").count(), 2);
     a.shutdown();
@@ -295,17 +295,17 @@ for line in sys.stdin:
     assert_eq!(model["choices"][1]["value"], "openai/gpt");
     assert_eq!(cmds[1]["choices"].as_array().unwrap().len(), 3);
     // a built-in is Pi's RPC call, and the choice is kept for next time
-    a.send("/model openai/gpt".into()).unwrap();
+    a.send("/model openai/gpt".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "Pi uses GPT from now on."));
     assert_eq!(s.items.iter().rfind(|i| i.role == "user").unwrap().text, "/model openai/gpt");
     assert_eq!(lock(&a.inner).cfg.options("pi")["model"], "openai/gpt");
-    a.send("/session".into()).unwrap();
+    a.send("/session".into(), vec![]).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.text.starts_with("2 messages from you") && i.text.contains("12k tokens · $0.05") && i.text.contains("9k of 200k")));
-    a.send("/copy".into()).unwrap();
+    a.send("/copy".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "Copied the last reply."));
     assert_eq!(s.items.last().unwrap().meta["copy"], "the last reply");
     // a skill goes to Pi exactly as typed, for Pi to expand (as in Orca)
-    a.send("/skill:review the auth module".into()).unwrap();
+    a.send("/skill:review the auth module".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy && s.items.iter().any(|i| i.role == "assistant"));
     assert!(s.items.iter().any(|i| i.role == "assistant" && i.text == "got: /skill:review the auth module"), "{:?}", s.items);
     a.shutdown();
@@ -356,12 +356,12 @@ for line in sys.stdin:
     assert_eq!(cmds[1]["choices"].as_array().unwrap().len(), 3, "[low|medium|high] are its choices");
     assert_eq!(cmds[2]["choices"][1]["name"], "Haiku");
     assert_eq!(cmds[2]["current"], "default");
-    a.send("/model haiku".into()).unwrap();
+    a.send("/model haiku".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy && s.items.iter().any(|i| i.role == "assistant"));
     assert!(s.items.iter().any(|i| i.role == "assistant" && i.text == "ran /model haiku"), "{:?}", s.items);
     assert_eq!(lock(&a.inner).cfg.options("claude")["model"], "haiku");
     // a typo isn't kept
-    a.send("/effort hgh".into()).unwrap();
+    a.send("/effort hgh".into(), vec![]).unwrap();
     wait_until(&a, 20, |s| !s.busy);
     assert!(!lock(&a.inner).cfg.options("claude").contains_key("effort"));
     // next time it starts on the model you chose
@@ -437,11 +437,11 @@ for line in sys.stdin:
     assert_eq!(cmds[0]["current"], "fast");
     assert_eq!(cmds[1]["hint"], "what to plan");
     // a setting: the agent's own call, and kept for next time
-    a.send("/model smart".into()).unwrap();
+    a.send("/model smart".into(), vec![]).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "Model: Smart, from now on."));
     assert_eq!(lock(&a.inner).cfg.options("custom:acp")["model"], "smart");
     // a message, an approval, and the answer streaming in
-    a.send("/plan the release".into()).unwrap();
+    a.send("/plan the release".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.role == "permission"));
     let perm = s.items.iter().find(|i| i.role == "permission").unwrap();
     assert_eq!(perm.text, "Edit main.rs");
@@ -530,7 +530,7 @@ for line in sys.stdin:
     std::env::set_var("ORCA_AGENT_HOOK_PORT", "4567");
     let a = new_agent(Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() });
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
-    a.send("hi".into()).unwrap();
+    a.send("hi".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
     std::env::remove_var("ORCA_PANE_KEY");
     std::env::remove_var("ORCA_AGENT_HOOK_PORT");
@@ -635,7 +635,7 @@ for line in sys.stdin:
     );
     let _ = agent_slot.set(a.clone());
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
-    a.send("hi".into()).unwrap();
+    a.send("hi".into(), vec![]).unwrap();
     wait_until(&a, 10, |s| !s.busy);
     // the agent is still responsive and Luna announced the reply
     let t = Instant::now();
@@ -678,13 +678,13 @@ sys.stdout.write("cwd=" + os.path.basename(os.getcwd()) + "\n")"#,
     };
     let a = new_agent(cfg);
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:x".into(), ..Default::default() });
-    a.send("hello there".into()).unwrap();
+    a.send("hello there".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
     let reply = s.items.iter().find(|i| i.role == "assistant").map(|i| i.text.clone()).unwrap_or_default();
     assert_eq!(reply, format!("thinking about: hello there\ncwd={}", work.file_name().unwrap().to_string_lossy()), "{:#?}", s.items);
     assert!(!s.items.iter().any(|i| i.role == "error"));
     // a second message works too (a fresh run)
-    a.send("again".into()).unwrap();
+    a.send("again".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
     assert_eq!(s.items.iter().filter(|i| i.role == "assistant").count(), 2);
 }
@@ -704,7 +704,7 @@ fn custom_agent_failure_is_reported() {
     };
     let a = new_agent(cfg);
     a.select(Selection { project: cwd.clone(), worktree: cwd, agent: "custom:z".into(), ..Default::default() });
-    a.send("hi".into()).unwrap();
+    a.send("hi".into(), vec![]).unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
     let err = s.items.iter().find(|i| i.role == "error").map(|i| i.text.clone()).unwrap_or_default();
     assert!(err.contains("not logged in"), "{:#?}", s.items);
@@ -728,12 +728,12 @@ fn the_real_claude_code_lists_and_runs_its_own_commands() {
     let model = cmds.iter().find(|c| c["name"] == "model").expect("/model is Claude Code's own");
     assert!(model["choices"].as_array().unwrap().iter().any(|c| c["value"] == "haiku"));
     assert!(cmds.iter().any(|c| c["name"] == "compact") && cmds.iter().any(|c| c["name"] == "context"));
-    a.send("/model haiku".into()).unwrap();
+    a.send("/model haiku".into(), vec![]).unwrap();
     let s = wait_until(&a, 60, |s| !s.busy && s.items.iter().any(|i| i.role == "assistant"));
     eprintln!("{:?}", s.items.iter().map(|i| (&i.role, &i.text)).collect::<Vec<_>>());
     assert!(s.items.iter().any(|i| i.role == "assistant" && i.text.contains("Haiku")));
     assert_eq!(lock(&a.inner).cfg.options("claude")["model"], "haiku");
-    a.send("/context".into()).unwrap();
+    a.send("/context".into(), vec![]).unwrap();
     let s = wait_until(&a, 60, |s| !s.busy && s.items.iter().filter(|i| i.role == "assistant").count() >= 2);
     assert!(s.items.iter().any(|i| i.role == "assistant" && i.text.contains("Context")));
     a.shutdown();
@@ -751,15 +751,15 @@ fn the_real_pi_lists_its_commands_and_settings() {
     let choices = model["choices"].as_array().unwrap();
     assert!(!choices.is_empty() && !model["current"].as_str().unwrap().is_empty());
     let other = choices.iter().map(|c| c["value"].as_str().unwrap().to_string()).find(|v| *v != model["current"]).unwrap();
-    a.send(format!("/model {other}")).unwrap();
+    a.send(format!("/model {other}"), vec![]).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.text.ends_with("from now on.")));
     assert_eq!(lock(&a.inner).cfg.options("pi")["model"], other);
-    a.send("/model nowhere/none".into()).unwrap();
+    a.send("/model nowhere/none".into(), vec![]).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.role == "error"));
     assert_eq!(lock(&a.inner).cfg.options("pi")["model"], other, "a model Pi doesn't have isn't kept");
     let levels = cmds.iter().find(|c| c["name"] == "thinking").unwrap();
     assert!(levels["choices"].as_array().map(|c| !c.is_empty()).unwrap_or(false));
-    a.send("/session".into()).unwrap();
+    a.send("/session".into(), vec![]).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.text.contains("messages from you")));
     a.shutdown();
 }
@@ -805,4 +805,243 @@ fn agents_you_add_delete_their_conversations_their_own_way() {
         Some(h) => std::env::set_var("HOME", h),
         None => std::env::remove_var("HOME"),
     }
+}
+
+/// When the agent asks you something, it's a question in the chat, and your answer goes
+/// back in the agent's own words: Pi's extensions, Claude Code's AskUserQuestion, an ACP form.
+#[cfg(unix)]
+#[test]
+fn agents_questions_are_asked_and_answered_in_the_chat() {
+    use crate::config::CustomAgent;
+    use std::os::unix::fs::PermissionsExt;
+    let _env = isolate_config();
+    let work = temp_dir("questions");
+    let cwd = work.to_string_lossy().to_string();
+    let say = |a: &SharedAgent| {
+        wait_until(a, 20, |s| s.items.iter().any(|i| i.role == "assistant")).items.iter().rfind(|i| i.role == "assistant").map(|i| i.text.clone()).unwrap()
+    };
+    let question = |a: &SharedAgent| wait_until(a, 20, |s| s.items.iter().any(|i| i.role == "question" && i.meta["status"] == "pending")).items.into_iter().rfind(|i| i.role == "question").unwrap();
+
+    // Pi: an extension's choice
+    let pi = work.join("fake-pi");
+    std::fs::write(&pi, r#"#!/usr/bin/env python3
+import json, sys
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] == "prompt":
+        out({"id": c.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        out({"type": "extension_ui_request", "id": "q1", "method": "select", "title": "Deploy where?", "options": ["Staging", "Production"]})
+    elif c["type"] == "extension_ui_response":
+        out({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "deploying to " + c.get("value", "nowhere")}})
+        out({"type": "agent_settled"})
+"#).unwrap();
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let a = new_agent(Config { pi_path: pi.to_string_lossy().to_string(), ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    a.send("ship it".into(), vec![]).unwrap();
+    let q = question(&a);
+    assert_eq!(q.text, "Deploy where?");
+    assert_eq!(q.meta["fields"][0]["kind"], "choice");
+    assert_eq!(q.meta["fields"][0]["options"][1]["value"], "Production");
+    assert!(wait_until(&a, 5, |s| s.busy).items.iter().any(|i| i.role == "question"), "she's waiting for you");
+    a.answer_question(q.meta["questionId"].as_str().unwrap(), Some(serde_json::json!({ "answer": "Staging" }))).unwrap();
+    assert_eq!(say(&a), "deploying to Staging");
+    let s = wait_until(&a, 20, |s| !s.busy);
+    let q = s.items.iter().find(|i| i.role == "question").unwrap();
+    assert_eq!((q.meta["status"].as_str(), q.meta["answer"].as_str()), (Some("answered"), Some("Staging")));
+    a.shutdown();
+
+    // Claude Code: AskUserQuestion, answered with its options (or your own words)
+    let claude = work.join("fake-claude");
+    std::fs::write(&claude, r#"#!/usr/bin/env python3
+import json, sys
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] == "user":
+        out({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Which database?", "header": "Database", "multiSelect": False, "options": [{"label": "Postgres", "description": "Relational"}, {"label": "SQLite", "description": "A file"}]}]}}})
+    elif c["type"] == "control_response":
+        r = c["response"]["response"]
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": r["behavior"] + ": " + json.dumps(r.get("updatedInput", {}).get("answers"))}}})
+        out({"type": "result", "is_error": False})
+"#).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let a = new_agent(Config { claude_path: claude.to_string_lossy().to_string(), ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "claude".into(), ..Default::default() });
+    a.send("set it up".into(), vec![]).unwrap();
+    let q = question(&a);
+    assert_eq!(q.text, "Database");
+    assert_eq!(q.meta["fields"][0]["key"], "Which database?");
+    assert_eq!(q.meta["fields"][0]["other"], true, "your own words are an answer too");
+    a.answer_question("r1", Some(serde_json::json!({ "Which database?": "SQLite" }))).unwrap();
+    assert_eq!(say(&a), r#"allow: {"Which database?": "SQLite"}"#);
+    a.shutdown();
+
+    // an ACP agent's form: a choice, a yes or no and a number, back as the form says
+    let acp = custom_agent_script(&work, r#"
+import json
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    method, i = m.get("method"), m.get("id")
+    if method == "initialize":
+        assert m["params"]["clientCapabilities"]["elicitation"]["form"] == {}
+        out({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        out({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        turn = i
+        out({"jsonrpc": "2.0", "id": 70, "method": "elicitation/create", "params": {"sessionId": "s1", "mode": "form", "message": "A few details", "requestedSchema": {"type": "object", "properties": {
+            "size": {"type": "string", "title": "Size", "enum": ["small", "large"]}, "tests": {"type": "boolean", "title": "Run tests"}, "count": {"type": "integer", "title": "How many"}}}}})
+    elif i == 70:
+        out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": json.dumps(m["result"], sort_keys=True)}}}})
+        out({"jsonrpc": "2.0", "id": turn, "result": {"stopReason": "end_turn"}})
+"#);
+    let a = new_agent(Config { custom_agents: vec![CustomAgent { id: "f".into(), name: "Form".into(), command: acp, args: String::new() }], ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:f".into(), ..Default::default() });
+    a.send("go".into(), vec![]).unwrap();
+    let q = question(&a);
+    let kinds: Vec<&str> = q.meta["fields"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["choice", "yesno", "number"]);
+    assert_eq!(q.meta["message"], "A few details");
+    a.answer_question(q.meta["questionId"].as_str().unwrap(), Some(serde_json::json!({ "size": "large", "tests": true, "count": "3" }))).unwrap();
+    assert_eq!(say(&a), r#"{"action": "accept", "content": {"count": 3.0, "size": "large", "tests": true}}"#);
+    a.shutdown();
+}
+
+/// While the agent works you can still send: Pi takes it at once (steer); an ACP agent gets
+/// it when its reply is done. Pictures and files go the way each agent takes them.
+#[cfg(unix)]
+#[test]
+fn messages_while_it_works_and_what_you_attach() {
+    use crate::agent::Attachment;
+    use crate::config::CustomAgent;
+    use std::os::unix::fs::PermissionsExt;
+    let _env = isolate_config();
+    let work = temp_dir("while-busy");
+    let cwd = work.to_string_lossy().to_string();
+    let picture = work.join("shot.png");
+    std::fs::write(&picture, b"\x89PNG fake").unwrap();
+    let notes = work.join("notes.txt");
+    std::fs::write(&notes, "hello").unwrap();
+    let files = || vec![
+        Attachment { name: "shot.png".into(), path: picture.display().to_string(), ..Default::default() },
+        Attachment { name: "notes.txt".into(), path: notes.display().to_string(), ..Default::default() },
+    ];
+    let replies = |a: &SharedAgent, n: usize| wait_until(a, 20, |s| !s.busy && s.items.iter().filter(|i| i.role == "assistant").count() >= n).items.into_iter().filter(|i| i.role == "assistant").map(|i| i.text).collect::<Vec<_>>();
+
+    // Pi: the second message steers the first; the picture goes as an image, the file as its path
+    let pi = work.join("fake-pi");
+    std::fs::write(&pi, r#"#!/usr/bin/env python3
+import json, sys
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    c = json.loads(line)
+    if c["type"] != "prompt": continue
+    out({"id": c.get("id"), "type": "response", "command": "prompt", "success": True, "data": {"disposition": "queued" if c.get("streamingBehavior") else "started"}})
+    if c.get("streamingBehavior") == "steer":
+        out({"type": "message_update", "assistantMessageEvent": {"type": "text_start"}})
+        out({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "steered by " + c["message"]}})
+        out({"type": "agent_settled"})
+    else:
+        out({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "%d image(s); %s" % (len(c.get("images", [])), c["message"].replace("\n", " | "))}})
+"#).unwrap();
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let a = new_agent(Config { pi_path: pi.to_string_lossy().to_string(), ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
+    a.send("look".into(), files()).unwrap();
+    wait_until(&a, 20, |s| s.busy && s.items.iter().any(|i| i.role == "assistant"));
+    a.send("smaller please".into(), vec![]).unwrap();
+    let r = replies(&a, 2);
+    assert_eq!(r[0], format!("1 image(s); look |  | Attached: | {}", notes.display()));
+    assert_eq!(r[1], "steered by smaller please");
+    let s = a.snapshot();
+    assert_eq!(s.items.iter().find(|i| i.role == "user").unwrap().meta["files"], serde_json::json!(["shot.png", "notes.txt"]));
+    a.shutdown();
+
+    // an ACP agent: what you send meanwhile waits (and says so), then goes when it's done
+    let acp = custom_agent_script(&work, r#"
+import json, time
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    method, i, p = m.get("method"), m.get("id"), m.get("params", {})
+    if method == "initialize":
+        out({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}}}})
+    elif method == "session/new":
+        out({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        time.sleep(0.6)
+        kinds = "+".join(b["type"] for b in p["prompt"])
+        text = " ".join(b.get("text", b.get("uri", "")) for b in p["prompt"] if b["type"] != "image")
+        out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": kinds + ": " + text}}}})
+        out({"jsonrpc": "2.0", "id": i, "result": {"stopReason": "end_turn"}})
+"#);
+    let a = new_agent(Config { custom_agents: vec![CustomAgent { id: "q".into(), name: "Queue".into(), command: acp, args: String::new() }], ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:q".into(), ..Default::default() });
+    a.send("first".into(), files()).unwrap();
+    wait_until(&a, 20, |s| s.busy);
+    a.send("second".into(), vec![]).unwrap();
+    let s = a.snapshot();
+    assert_eq!(s.items.iter().rfind(|i| i.role == "user").unwrap().meta["queued"], true, "it says it's waiting");
+    let r = replies(&a, 2);
+    assert_eq!(r[0], format!("text+image+resource_link: first file://{}", notes.display()));
+    assert_eq!(r[1], "text: second");
+    assert!(a.snapshot().items.iter().all(|i| i.meta.get("queued").is_none()), "and then that it went");
+    a.shutdown();
+}
+
+/// One search over every conversation: Pi's and Claude Code's by what was said (in any
+/// folder), an agent you added by the titles it lists.
+#[cfg(unix)]
+#[test]
+fn search_finds_conversations_everywhere() {
+    use crate::config::CustomAgent;
+    let _env = env_lock();
+    let pi_root = temp_dir("search-pi");
+    let claude_root = temp_dir("search-claude");
+    std::env::set_var("PI_CODING_AGENT_SESSION_DIR", &pi_root);
+    std::env::set_var("CLAUDE_CONFIG_DIR", &claude_root);
+    let pi_dir = pi_root.join(sessions::pi_folder_name("/work/notes"));
+    std::fs::create_dir_all(&pi_dir).unwrap();
+    std::fs::write(pi_dir.join("2026-11-28T10-00-00-000Z_a.jsonl"), [
+        r#"{"type":"session","version":3,"id":"a","cwd":"/work/notes"}"#,
+        r#"{"type":"message","id":"m1","message":{"role":"user","content":"Tidy my notes"}}"#,
+        r#"{"type":"message","id":"m2","message":{"role":"assistant","content":[{"type":"text","text":"I moved the recipes into a Kitchen folder and renamed the rest by date."}]}}"#,
+    ].join("\n")).unwrap();
+    let claude_dir = claude_root.join("projects").join(sessions::claude_folder_name("/work/shop"));
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    std::fs::write(claude_dir.join("c-1.jsonl"), [
+        r#"{"type":"user","cwd":"/work/shop","message":{"role":"user","content":"Fix the checkout total"}}"#,
+        r#"{"type":"assistant","cwd":"/work/shop","message":{"role":"assistant","content":[{"type":"text","text":"The total forgot the shipping fee; fixed in cart.rs."}]}}"#,
+    ].join("\n")).unwrap();
+    // what was said, any case, every word
+    let f = sessions::search("RECIPES kitchen");
+    assert_eq!(f.len(), 1);
+    assert_eq!((f[0].agent.as_str(), f[0].cwd.as_str(), f[0].title.as_str()), ("pi", "/work/notes", "Tidy my notes"));
+    assert!(f[0].snippet.contains("recipes into a Kitchen"), "{}", f[0].snippet);
+    let f = sessions::search("shipping");
+    assert_eq!((f[0].agent.as_str(), f[0].id.as_str(), f[0].cwd.as_str()), ("claude", "c-1", "/work/shop"));
+    // a title match needs no snippet
+    assert_eq!(sessions::search("checkout")[0].snippet, "");
+    assert!(sessions::search("recipes shipping").is_empty(), "every word, in one conversation");
+    // an agent you added: its own list, from every folder
+    let work = temp_dir("search-acp");
+    let script = custom_agent_script(&work, r#"
+import json
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        out({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"list": {}}}}})
+    elif m.get("method") == "session/list":
+        assert "cwd" not in m["params"]
+        out({"jsonrpc": "2.0", "id": m["id"], "result": {"sessions": [{"sessionId": "g1", "cwd": "/work/api", "title": "Rate limits for the API", "updatedAt": "2026-11-29T09:00:00Z"}]}})
+"#);
+    let list = crate::agent::acp_list_everywhere(&CustomAgent { id: "g".into(), name: "Gem".into(), command: script, args: String::new() }).unwrap();
+    assert_eq!((list[0]["sessionId"].as_str(), list[0]["cwd"].as_str()), (Some("g1"), Some("/work/api")));
+    std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
 }

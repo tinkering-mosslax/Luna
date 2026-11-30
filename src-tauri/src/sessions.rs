@@ -388,6 +388,104 @@ fn pi_title(path: &Path) -> Option<String> {
         .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
 
+// ---------- searching every conversation ----------
+
+/// A conversation that matches a search: whose it is, where, and the words that matched.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub agent: String,
+    pub cwd: String,
+    pub id: String,
+    pub title: String,
+    pub updated_ms: u64,
+    /// The part of it that matched (empty when it was the title).
+    pub snippet: String,
+}
+
+/// Each conversation's words (what you and the agent said), kept while its file is unchanged.
+type Words = std::collections::HashMap<PathBuf, (u64, std::sync::Arc<Vec<String>>)>;
+static WORDS: std::sync::Mutex<Option<Words>> = std::sync::Mutex::new(None);
+
+fn words_of(agent: &str, path: &Path, mtime: u64) -> std::sync::Arc<Vec<String>> {
+    if let Some((m, w)) = WORDS.lock().ok().and_then(|c| c.as_ref().and_then(|c| c.get(path).cloned())) {
+        if m == mtime {
+            return w;
+        }
+    }
+    let said: Vec<String> = history_of(agent, path, usize::MAX).into_iter().filter(|h| h.role != "tool").map(|h| h.text).collect();
+    let said = std::sync::Arc::new(said);
+    if let Ok(mut c) = WORDS.lock() {
+        c.get_or_insert_with(Default::default).insert(path.to_path_buf(), (mtime, said.clone()));
+    }
+    said
+}
+
+/// Does every word appear (any case)?
+pub fn matches(text: &str, words: &[String]) -> bool {
+    let t = text.to_lowercase();
+    words.iter().all(|w| t.contains(w.as_str()))
+}
+
+/// The words around where `word` is in `text`, on one line.
+fn around(text: &str, word: &str) -> String {
+    let flat = one_line(text, usize::MAX);
+    let lower: Vec<char> = flat.to_lowercase().chars().collect();
+    let chars: Vec<char> = flat.chars().collect();
+    let w: Vec<char> = word.chars().collect();
+    let at = (0..lower.len().saturating_sub(w.len() - 1)).find(|&i| lower[i..].starts_with(&w)).unwrap_or(0);
+    // lowercasing can change a text's length; where it does, start from the beginning
+    let at = if lower.len() == chars.len() { at } else { 0 };
+    let start = at.saturating_sub(40);
+    let start = (start..at).find(|&i| i == 0 || chars[i - 1] == ' ').unwrap_or(start);
+    let piece: String = chars[start..].iter().take(140).collect();
+    let piece = if chars.len() - start > 140 { format!("{}…", piece.trim_end()) } else { piece };
+    if start > 0 { format!("…{piece}") } else { piece }
+}
+
+/// Every Pi and Claude Code conversation (in any folder) where all the words appear: in its
+/// title, or in what was said. Newest first.
+pub fn search(query: &str) -> Vec<Found> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![];
+    type TitleOf = fn(&Path) -> Option<String>;
+    let kinds: [(&str, PathBuf, TitleOf); 2] = [("pi", pi_sessions_dir(), pi_title), ("claude", claude_projects_dir(), claude_title)];
+    for (agent, root, title_of) in kinds {
+        let Ok(dirs) = std::fs::read_dir(&root) else { continue };
+        for dir in dirs.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            for (f, updated_ms) in newest_first(&dir) {
+                let Some(title) = cached_title(&f, title_of) else { continue };
+                let said = words_of(agent, &f, updated_ms);
+                let everything = format!("{title}\n{}", said.join("\n"));
+                if !matches(&everything, &words) {
+                    continue;
+                }
+                let Some(cwd) = cwd_in_file(&f) else { continue };
+                // the line that says the most of what you looked for
+                let best = said.iter().max_by_key(|t| {
+                    let l = t.to_lowercase();
+                    words.iter().filter(|w| l.contains(w.as_str())).count()
+                });
+                let snippet = match best.filter(|t| !matches(&title, &words) && t.to_lowercase().contains(words[0].as_str())) {
+                    Some(t) => around(t, &words[0]),
+                    None => String::new(),
+                };
+                let id = if agent == "pi" { f.to_string_lossy().to_string() } else { f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() };
+                out.push(Found { agent: agent.into(), cwd: crate::util::native_path(&cwd), id, title, updated_ms, snippet });
+            }
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.updated_ms));
+    out.truncate(MAX_FOUND);
+    out
+}
+
+/// How many results a search shows.
+pub const MAX_FOUND: usize = 60;
+
 /// Where a conversation's file lives (Claude: by session id; Pi: the id is the path).
 fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
     match agent {
@@ -443,8 +541,12 @@ pub fn folders_with_conversations() -> Vec<String> {
 // ---------- history (shown when you resume a conversation) ----------
 
 pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<HistoryItem> {
-    let Some(path) = conversation_path(agent, cwd, id) else { return vec![] };
-    let Ok(mut f) = File::open(&path) else { return vec![] };
+    conversation_path(agent, cwd, id).map(|p| history_of(agent, &p, limit)).unwrap_or_default()
+}
+
+/// What was said in a conversation file (the latest `limit` of it).
+fn history_of(agent: &str, path: &Path, limit: usize) -> Vec<HistoryItem> {
+    let Ok(mut f) = File::open(path) else { return vec![] };
     // Only the recent part matters; skip the start of very large files.
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut reader = if len > HISTORY_TAIL_BYTES {

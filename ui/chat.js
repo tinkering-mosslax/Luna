@@ -23,6 +23,7 @@
     note: $("composer-note"),
     settings: $("settings"),
     widget: $("widget"),
+    approve: $("approve"),
   };
   const bubbleEl = $("bubble");
   const contentEl = $("content");
@@ -122,7 +123,7 @@
   // A short note slides out for a moment, then tucks away again: at the bottom of whatever
   // you're looking at (under the chat box, or at the foot of the panel in front).
   function noteLine() {
-    const front = [els.widget, els.settings].find((s) => !s.hidden) || (els.context.classList.contains("open") ? els.context : null);
+    const front = [els.widget, els.approve, els.settings].find((s) => !s.hidden) || (els.context.classList.contains("open") ? els.context : null);
     return front ? front.querySelector(".note-line") : els.note;
   }
   function showNote(text, ms = 4000) {
@@ -178,8 +179,21 @@
     const meta = item.meta || {};
     switch (item.role) {
       case "user":
-        el.className = "msg user";
+        el.className = "msg user" + (meta.queued ? " queued" : "");
         el.textContent = item.text;
+        // what went with it, and (sent while it worked) that it's waiting its turn
+        if (meta.files) {
+          const f = document.createElement("div");
+          f.className = "msg-files";
+          for (const n of meta.files) f.append(fileChip(n));
+          el.append(f);
+        }
+        if (meta.queued) {
+          const w = document.createElement("div");
+          w.className = "msg-waiting";
+          w.textContent = "Sends when this reply is done";
+          el.append(w);
+        }
         break;
       case "assistant":
         el.className = "msg assistant";
@@ -228,6 +242,27 @@
         }
         break;
       }
+      case "question": {
+        // the agent asks you something: a choice, yes or no, a few words…
+        const status = meta.status || "pending";
+        el.className = "perm question" + (status === "pending" ? "" : " done");
+        el.innerHTML = `<div class="perm-title"></div>`;
+        el.querySelector(".perm-title").textContent = item.text;
+        if (meta.message) {
+          const m = document.createElement("div");
+          m.className = "q-message";
+          m.textContent = meta.message;
+          el.append(m);
+        }
+        if (status === "pending") el.append(questionForm(meta));
+        else {
+          const r = document.createElement("div");
+          r.className = `perm-result ${status === "answered" ? "allowed" : "expired"}`;
+          r.textContent = { answered: meta.answer || "Answered", skipped: "Skipped", expired: "No longer needed" }[status] || status;
+          el.append(r);
+        }
+        break;
+      }
       case "error":
         el.className = "error";
         el.textContent = item.text;
@@ -246,6 +281,103 @@
     }
     if (meta.history) el.classList.add("history");
     return el;
+  }
+
+  // A question's fields, and your answer back to the agent. One choice and nothing more to
+  // say: a tap is the answer. Otherwise choose and type, then Send (or Skip).
+  function questionForm(meta) {
+    const fields = meta.fields || [];
+    const box = document.createElement("div");
+    box.className = "q-form";
+    const values = {};
+    const controls = () => box.querySelectorAll("button, input, textarea");
+    const answer = (a) => {
+      controls().forEach((x) => (x.disabled = true));
+      invoke("answer_question", { id: meta.questionId, answer: a }).catch((e) => {
+        showNote(String(e));
+        controls().forEach((x) => (x.disabled = false));
+      });
+    };
+    const quick = fields.length === 1 && ["choice", "yesno"].includes(fields[0].kind);
+    let typedIn = false;
+    for (const f of fields) {
+      const wrap = document.createElement("div");
+      wrap.className = "q-field";
+      if (f.label && fields.length > 1) {
+        const l = document.createElement("div");
+        l.className = "q-label";
+        l.textContent = f.label;
+        wrap.append(l);
+      }
+      if (["choice", "multi", "yesno"].includes(f.kind)) {
+        const opts = f.kind === "yesno" ? [{ value: true, label: "Yes" }, { value: false, label: "No" }] : f.options || [];
+        const list = document.createElement("div");
+        list.className = "q-opts" + (f.kind === "yesno" ? " row" : "");
+        for (const o of opts) {
+          const b = document.createElement("button");
+          b.className = "q-opt";
+          b.setAttribute("aria-pressed", "false");
+          b.innerHTML = "<span></span><small></small>";
+          b.firstChild.textContent = o.label || String(o.value);
+          b.lastChild.textContent = o.detail || "";
+          if (o.value === f.value) b.setAttribute("aria-pressed", "true");
+          b.addEventListener("click", () => {
+            if (quick) return answer({ [f.key]: o.value });
+            const on = b.getAttribute("aria-pressed") !== "true";
+            if (f.kind !== "multi") list.querySelectorAll(".q-opt").forEach((x) => x.setAttribute("aria-pressed", "false"));
+            b.setAttribute("aria-pressed", String(f.kind === "multi" ? on : true));
+            const chosen = opts.filter((_, i) => list.children[i].getAttribute("aria-pressed") === "true").map((x) => x.value);
+            values[f.key] = f.kind === "multi" ? chosen : chosen[0];
+          });
+          list.append(b);
+        }
+        wrap.append(list);
+        if (f.value !== undefined && f.value !== null) values[f.key] = f.value;
+      }
+      if (["text", "long", "number"].includes(f.kind) || f.other) {
+        const t = document.createElement(f.kind === "long" ? "textarea" : "input");
+        if (f.kind !== "long") t.type = f.kind === "number" ? "number" : "text";
+        t.className = "q-text";
+        t.placeholder = f.placeholder || (f.other ? "Or in your own words" : "");
+        if (typeof f.value === "string" || typeof f.value === "number") {
+          t.value = f.value;
+          values[f.key] = f.value;
+        }
+        t.addEventListener("input", () => {
+          // your own words stand in for a choice
+          if (f.other) wrap.querySelectorAll(".q-opt").forEach((x) => x.setAttribute("aria-pressed", "false"));
+          values[f.key] = t.value;
+        });
+        if (f.kind !== "long") t.addEventListener("keydown", (e) => e.key === "Enter" && (e.preventDefault(), answer(values)));
+        wrap.append(t);
+        typedIn = true;
+      }
+      if (f.kind === "link") {
+        const b = document.createElement("button");
+        b.className = "btn primary";
+        b.textContent = "Open";
+        b.title = f.url || "";
+        b.addEventListener("click", () => answer({}));
+        wrap.append(b);
+      }
+      box.append(wrap);
+    }
+    const actions = document.createElement("div");
+    actions.className = "perm-actions";
+    if (!quick || typedIn) {
+      const send = document.createElement("button");
+      send.className = "btn primary";
+      send.textContent = "Send";
+      send.addEventListener("click", () => answer(values));
+      if (!fields.every((f) => f.kind === "link")) actions.append(send);
+    }
+    const skip = document.createElement("button");
+    skip.className = "btn";
+    skip.textContent = "Skip";
+    skip.addEventListener("click", () => answer(null));
+    actions.append(skip);
+    box.append(actions);
+    return box;
   }
 
   // Nothing said yet: the bubble is just the input, a small thought balloon above Luna.
@@ -282,7 +414,8 @@
     }
     renderTyping();
     setCompact();
-    if (stick) scrollDown(true);
+    // something waiting for your answer always comes into view
+    if (stick || (!existing && (item.role === "question" || item.role === "permission"))) scrollDown(true);
   }
 
   function renderTyping() {
@@ -312,14 +445,23 @@
     else if (busy) text = "Working";
     els.status.textContent = text;
     els.status.className = "status " + cls;
-    els.send.classList.toggle("stop", busy);
-    els.send.title = busy ? "Stop" : "Send (Enter)";
-    els.send.setAttribute("aria-label", busy ? "Stop" : "Send");
-    els.send.innerHTML = busy
-      ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>'
-      : '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
-    els.send.classList.toggle("idle", !busy && !els.input.value.trim());
+    sendButton();
     renderTyping();
+  }
+  // Send, or (working, with nothing typed) Stop: while it works you can still send
+  const somethingToSend = () => !!els.input.value.trim() || attached.length > 0;
+  function sendButton() {
+    const stop = busy && !somethingToSend();
+    if (els.send.dataset.icon !== String(stop)) {
+      els.send.dataset.icon = String(stop);
+      els.send.innerHTML = stop
+        ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    }
+    els.send.classList.toggle("stop", stop);
+    els.send.title = stop ? "Stop" : busy ? "Send (it goes when it can)" : "Send (Enter)";
+    els.send.setAttribute("aria-label", stop ? "Stop" : "Send");
+    els.send.classList.toggle("idle", !busy && !somethingToSend());
   }
 
   // ---------- pickers ----------
@@ -516,6 +658,111 @@
     renderConversations();
     await applySelection();
   });
+  // ---------- searching every conversation ----------
+  // At the top of "Chat with": every agent, every project. Pi's and Claude Code's by what was
+  // said; the agents you added by their titles. Picking one opens it, where it lives.
+  const searchBox = $("conv-search");
+  const foundEl = $("found");
+  let searchTimer = 0, searchSeq = 0;
+  // the words you looked for, picked out (safely: everything else is plain text)
+  function marked(text, words) {
+    const span = document.createElement("span");
+    const re = words.length ? new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi") : null;
+    for (const part of re ? text.split(re) : [text]) {
+      if (!part) continue;
+      if (re && words.some((w) => w.toLowerCase() === part.toLowerCase())) {
+        const m = document.createElement("mark");
+        m.textContent = part;
+        span.append(m);
+      } else span.append(part);
+    }
+    return span;
+  }
+  // a path's last part: a file's name, a folder's name
+  const lastPart = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+  function foundNote(text) {
+    foundEl.replaceChildren(Object.assign(document.createElement("div"), { className: "note", textContent: text }));
+  }
+  async function runSearch() {
+    const q = searchBox.value.trim();
+    const words = q.split(/\s+/).filter(Boolean);
+    $("picker").classList.toggle("searching", !!q);
+    foundEl.hidden = !q;
+    retarget();
+    if (!q) return;
+    const seq = ++searchSeq;
+    if (!foundEl.firstChild) foundNote("Searching…");
+    let list = [];
+    try {
+      list = await invoke("search_conversations", { query: q });
+    } catch (e) {
+      return seq === searchSeq && foundNote(String(e));
+    }
+    if (seq !== searchSeq) return; // you've typed on since
+    if (!list.length) return foundNote("Nothing matches");
+    foundEl.replaceChildren(
+      ...list.map((f) => {
+        const b = document.createElement("button");
+        b.className = "found-row";
+        const t = document.createElement("b");
+        t.append(marked(f.title, words));
+        const where = document.createElement("span");
+        where.className = "found-where";
+        where.textContent = [agentName(f.agent), lastPart(f.cwd), rel(f.updatedMs)].filter(Boolean).join(" · ");
+        b.append(t, where);
+        if (f.snippet) {
+          const said = document.createElement("span");
+          said.className = "found-said";
+          said.append(marked(f.snippet, words));
+          b.append(said);
+        }
+        b.title = f.cwd;
+        b.addEventListener("click", () => openFound(f));
+        return b;
+      })
+    );
+    retarget();
+  }
+  searchBox.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, searchBox.value.trim() ? 220 : 0);
+  });
+  searchBox.addEventListener("keydown", (e) => {
+    // Esc clears the search first, then (next time) goes back
+    if (e.key === "Escape" && searchBox.value) {
+      e.stopPropagation();
+      searchBox.value = "";
+      runSearch();
+    }
+  });
+  const samePath = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+  // open a result: its agent, the project it's in (or its folder), its worktree, itself
+  async function openFound(f) {
+    const inside = (p) => samePath(f.cwd, p.path) || f.cwd.toLowerCase().startsWith(p.path.replace(/[\\/]+$/, "").toLowerCase() + (f.cwd.includes("\\") ? "\\" : "/"));
+    let project = projects.find(inside);
+    if (!project) {
+      project = { path: f.cwd, name: lastPart(f.cwd), source: "found" };
+      projects.push(project);
+      renderProjects();
+    }
+    sel = { ...sel, agent: f.agent, project: project.path };
+    els.project.value = project.path;
+    await loadWorktrees();
+    if (!worktrees.some((w) => samePath(w.path, f.cwd))) {
+      worktrees.push({ path: f.cwd, name: lastPart(f.cwd) });
+      renderWorktrees();
+    }
+    sel.worktree = (worktrees.find((w) => samePath(w.path, f.cwd)) || {}).path || f.cwd;
+    sel.conversation = f.id;
+    els.worktree.value = sel.worktree;
+    await loadConversations();
+    await applySelection();
+    searchBox.value = "";
+    runSearch();
+    setPicker(false);
+    els.input.focus({ preventScroll: true });
+  }
+
   // The picker opens the same way however it's asked for (its chip, Send with no
   // project yet, the very first time), with everything in it up to date.
   const pickerOpen = () => els.context.classList.contains("open");
@@ -671,7 +918,7 @@
   function autosize() {
     els.input.style.height = "auto";
     els.input.style.height = Math.min(120, els.input.scrollHeight) + "px";
-    els.send.classList.toggle("idle", !busy && !els.input.value.trim());
+    sendButton();
   }
   els.input.addEventListener("input", autosize);
   els.input.addEventListener("keydown", (e) => {
@@ -680,32 +927,96 @@
       send();
     }
   });
-  els.send.addEventListener("click", () => (busy ? invoke("stop_agent") : send()));
+  els.send.addEventListener("click", () => (busy && !somethingToSend() ? invoke("stop_agent") : send()));
 
   async function send() {
     const text = els.input.value;
-    if (!text.trim()) return;
-    if (busy) {
-      showNote("Still working · press Stop to interrupt");
-      return;
-    }
+    if (!somethingToSend()) return;
     if (!sel.worktree) {
       setPicker(true);
       showNote("Pick a project first");
       return;
     }
+    const files = attached.map(({ name, path, mime, data }) => ({ name, path, mime, data }));
     els.input.value = "";
+    setAttached([]);
     autosize();
     if (pickerOpen() && projects.length) setPicker(false);
     // a command may change what the agent offers (or what its settings are on)
     if (text.startsWith("/")) commands = null;
     try {
-      await invoke("send_message", { text });
+      await invoke("send_message", { text, files });
     } catch (e) {
-      if (String(e).startsWith("Still working")) els.input.value = text;
       showNote(String(e), 6000);
     }
   }
+
+  // ---------- what goes with a message ----------
+  // Paste a picture, or drop files on the chat (or on Luna): they wait above the box, and go
+  // with your next message the way the agent takes them.
+  let attached = []; // { name, path?, mime?, data? (base64), thumb? }
+  const FILE_ICON = '<svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Z"/><path d="M14 3.5V8h4"/></svg>';
+  function fileChip(name, thumb) {
+    const c = document.createElement("span");
+    c.className = "file-chip";
+    c.innerHTML = thumb ? `<img alt="">` : FILE_ICON;
+    if (thumb) c.firstChild.src = thumb;
+    const n = document.createElement("span");
+    n.textContent = name;
+    c.append(n);
+    c.title = name;
+    return c;
+  }
+  function setAttached(list) {
+    attached = list;
+    const box = $("attachments");
+    box.replaceChildren();
+    attached.forEach((a, i) => {
+      const chip = fileChip(a.name, a.thumb);
+      const x = document.createElement("button");
+      x.className = "icon-btn";
+      x.setAttribute("aria-label", `Remove ${a.name}`);
+      x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      x.addEventListener("click", () => setAttached(attached.filter((_, j) => j !== i)));
+      chip.append(x);
+      box.append(chip);
+    });
+    box.hidden = !attached.length;
+    sendButton();
+    retarget();
+  }
+  function attachPaths(paths) {
+    const fresh = (paths || []).filter((p) => !attached.some((a) => a.path === p));
+    if (!fresh.length) return;
+    setAttached(attached.concat(fresh.map((p) => ({ name: lastPart(p), path: p }))));
+    els.input.focus({ preventScroll: true });
+  }
+  // a picture you paste (a screenshot, say) goes as itself
+  els.input.addEventListener("paste", (e) => {
+    const pics = [...(e.clipboardData ? e.clipboardData.items : [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter(Boolean);
+    if (!pics.length) return;
+    e.preventDefault();
+    for (const f of pics) {
+      const r = new FileReader();
+      r.onload = () => {
+        const url = String(r.result);
+        setAttached(attached.concat({ name: f.name && f.name !== "image.png" ? f.name : "Pasted picture", mime: f.type, data: url.slice(url.indexOf(",") + 1), thumb: url }));
+      };
+      r.readAsDataURL(f);
+    }
+  });
+  // files dropped on the chat (Windows gives their paths); the bubble shows it's ready for them
+  const chatInFront = () => els.widget.hidden && els.settings.hidden && els.approve.hidden;
+  listen("tauri://drag-enter", () => chatInFront() && bubbleEl.classList.add("drop-ready"));
+  listen("tauri://drag-leave", () => bubbleEl.classList.remove("drop-ready"));
+  listen("tauri://drag-drop", (e) => {
+    bubbleEl.classList.remove("drop-ready");
+    if (!chatInFront()) return showNote("Drop files on the chat");
+    attachPaths((e.payload || {}).paths);
+  });
+  // files dropped on Luna herself, waiting for the chat to open
+  const takeDropped = () => invoke("take_dropped").then(attachPaths, () => {});
+  listen("dropped", takeDropped);
 
   // ---------- events from the backend ----------
   let convRefresh = null;
@@ -733,6 +1044,12 @@
       pendingRender.delete(p.item.id);
       upsertItem(p.item);
     }
+    // the agent put words in your message box (a Pi extension, say)
+    if (p.kind === "draft" && typeof p.text === "string") {
+      els.input.value = p.text;
+      autosize();
+      els.input.focus({ preventScroll: true });
+    }
     if (p.kind === "delta") {
       const it = items.get(p.id);
       if (it) {
@@ -740,6 +1057,7 @@
         scheduleRender(p.id);
       }
     }
+    if (!els.approve.hidden && (p.kind === "item" || p.kind === "reset")) queueMicrotask(renderApprove);
     if (p.kind === "reset") {
       sel = p.snapshot.selection;
       busy = p.snapshot.busy;
@@ -783,7 +1101,8 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   function want() {
     // a widget is as tall as what it shows; Settings and the picker take the full height
-    if (!els.widget.hidden) return Math.min(maxH(), els.widget.offsetHeight);
+    const fit = [els.widget, els.approve].find((x) => !x.hidden);
+    if (fit) return Math.min(maxH(), fit.offsetHeight);
     return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
   }
   // jump straight to the right height (while out of sight)
@@ -849,6 +1168,7 @@
   const sized = new ResizeObserver(retarget);
   sized.observe(contentEl);
   sized.observe(els.widget);
+  sized.observe(els.approve);
   // a widget's content changes without its box resizing (it's held to the bubble's height)
   new MutationObserver(retarget).observe(widgetBody, { childList: true, subtree: true, characterData: true });
 
@@ -1221,7 +1541,7 @@
   // Esc is Back, everywhere: one step at a time toward Luna.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (!els.widget.hidden) return goBackToLuna();
+    if (!els.widget.hidden || !els.approve.hidden) return goBackToLuna();
     if (!els.settings.hidden) return closeSettings();
     if (pickerOpen()) return setPicker(false);
     goBackToLuna();
@@ -2071,6 +2391,22 @@
   $("btn-widget-open").addEventListener("click", openPage);
   $("btn-widget-back").addEventListener("click", () => goBackToLuna());
 
+  // ---------- "Needs OK": what the agent is waiting on, straight from Luna ----------
+  // Its approvals and questions, the same cards as in the chat. Answer them and the card
+  // tucks back into her; or open the whole chat.
+  const pendingAsks = () => [...items.values()].filter((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");
+  let approveDone = 0;
+  function renderApprove() {
+    const body = $("approve-body");
+    const asks = pendingAsks();
+    body.replaceChildren(...asks.map(renderItem));
+    clearTimeout(approveDone);
+    // all answered: a moment to see it went through, then back into Luna
+    if (!asks.length && !els.approve.hidden) approveDone = setTimeout(closeBubble, 500);
+  }
+  $("btn-approve-back").addEventListener("click", () => goBackToLuna());
+  $("btn-approve-chat").addEventListener("click", () => present("chat"));
+
   // ---------- back: one step at a time, ending at Luna's three bubbles ----------
   let settingsFromMenu = window.__LUNA_MODE === "settings";
   // Back: the bubble tucks into Luna, then her three bubbles come out again. The page stays
@@ -2104,7 +2440,15 @@
     setPicker(false, { still: true });
     const w = /^widget:(\d+)(:signed-in)?$/.exec(mode || "");
     if (!w) closeWidget();
-    if (mode === "settings") {
+    // "Needs OK" with nothing waiting any more (it was answered meanwhile): the chat
+    if (mode === "approve" && !pendingAsks().length) mode = "chat";
+    els.approve.hidden = mode !== "approve";
+    if (mode === "approve") {
+      settingsFromMenu = false;
+      bubbleEl.classList.add("solo");
+      els.settings.hidden = true;
+      renderApprove();
+    } else if (mode === "settings") {
       settingsFromMenu = true;
       bubbleEl.classList.add("solo");
       await openSettings();
@@ -2138,6 +2482,7 @@
     if (p.anchor) setAnchor(p.anchor);
     await present(p.mode || "chat");
     invoke("mark_read").catch(() => {});
+    takeDropped();
   });
   $("btn-back").addEventListener("click", goBackToLuna);
 
@@ -2149,7 +2494,7 @@
     const snap = await invoke("get_snapshot");
     sel = snap.selection;
     busy = snap.busy;
-    waiting = (snap.items || []).some((i) => i.role === "permission" && i.meta && i.meta.status === "pending");
+    waiting = (snap.items || []).some((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");
 
     let changed = false;
     if (!projects.some((p) => p.path === sel.project)) {
@@ -2186,5 +2531,6 @@
     if (shown) await present(window.__LUNA_MODE || "chat");
     if (!sel.project && !settingsFromMenu && els.widget.hidden) setPicker(true);
     invoke("mark_read").catch(() => {});
+    takeDropped();
   })();
 })();

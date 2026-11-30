@@ -1682,7 +1682,7 @@ pub const Z_GLYPH_FULL: [&str; 4] = ["####", "..#.", ".#..", "####"];
 pub const HEART: [&str; 4] = [".#.#.", "#####", ".###.", "..#.."];
 
 #[cfg(windows)]
-pub use win::{quiet_mode, start, user_idle_secs, Shared, ShortcutBubble};
+pub use win::{quiet_mode, start, user_idle_secs, Handlers, Shared, ShortcutBubble};
 
 #[cfg(windows)]
 mod win {
@@ -1715,7 +1715,7 @@ mod win {
         RegisterClassW, SetCursor, SetWindowPos, ShowWindow, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, WM_HOTKEY, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND,
         MA_NOACTIVATE, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
         WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -1770,6 +1770,8 @@ mod win {
         agent: Mutex<String>,
         /// Things she might say when you rest the pointer on her (from the companion).
         hover_lines: Mutex<Vec<String>>,
+        /// The gist of the reply waiting for you (shown on "Reply" when you point at her).
+        reply: Mutex<Option<String>>,
         hop_req: Mutex<bool>,
         farewell_req: Mutex<bool>,
         /// Extra bubbles you added in Settings (after Chat, Orca and Settings).
@@ -1841,6 +1843,11 @@ mod win {
                 *o = Some(exe);
             }
         }
+        pub fn set_reply(&self, gist: Option<String>) {
+            if let Ok(mut r) = self.reply.lock() {
+                *r = gist;
+            }
+        }
         pub fn set_hover_lines(&self, lines: Vec<String>) {
             if let Ok(mut l) = self.hover_lines.lock() {
                 *l = lines;
@@ -1904,14 +1911,21 @@ mod win {
 
     type Frames = Vec<(AnimId, Vec<(Vec<[u8; 4]>, usize, usize)>)>;
 
-    struct Callbacks {
-        on_click: Box<dyn Fn() + Send + Sync>,
-        on_dropped: Box<dyn Fn(i32, i32) + Send + Sync>,
-        on_moment: Box<dyn Fn(Moment) + Send + Sync>,
+    /// What Luna tells the app.
+    pub struct Handlers {
+        /// Clicked her (or Ctrl+Alt+L): the chat.
+        pub on_click: Box<dyn Fn() + Send + Sync>,
+        /// Put down somewhere after being carried: where.
+        pub on_dropped: Box<dyn Fn(i32, i32) + Send + Sync>,
+        pub on_moment: Box<dyn Fn(Moment) + Send + Sync>,
         /// A bubble in her menu was clicked: 0 chat, 1 Orca, 2 settings.
-        on_menu: Box<dyn Fn(usize) + Send + Sync>,
+        pub on_menu: Box<dyn Fn(usize) + Send + Sync>,
         /// The menu bubbles were rearranged: their new order, left to right.
-        on_reorder: Box<dyn Fn(Vec<usize>) + Send + Sync>,
+        pub on_reorder: Box<dyn Fn(Vec<usize>) + Send + Sync>,
+        /// Her status bubble was clicked (true: it says the agent needs your OK).
+        pub on_status: Box<dyn Fn(bool) + Send + Sync>,
+        /// Files dropped on her: their paths.
+        pub on_files: Box<dyn Fn(Vec<String>) + Send + Sync>,
     }
 
     /// The three bubbles that pop out of Luna when you click her.
@@ -1994,7 +2008,7 @@ mod win {
 
     struct State {
         shared: Arc<Shared>,
-        cb: Arc<Callbacks>,
+        cb: Arc<Handlers>,
         hwnd: HWND,
         brain: Brain,
         inputs: Inputs,
@@ -2042,6 +2056,8 @@ mod win {
         status_hit: Option<(f64, f64, f64, f64)>,
         /// It's being pressed (it dips a little, like her menu bubbles).
         status_pressed: bool,
+        /// The pointer is on it.
+        status_hover: bool,
         /// Where Luna was drawn (x, y, w, h), for telling her apart from her menu.
         cat_box: (i32, i32, i32, i32),
         /// The mouse is being tracked for WM_MOUSELEAVE.
@@ -2845,6 +2861,8 @@ mod win {
             // What appears above her head: something she says, a hover hint, or her status.
             let dpi = self.ui();
             let status = view.status.map(|(st, _)| st);
+            // pointing at her status bubble: it says what it's about (a reply: its gist)
+            let on_status = self.status_hover && status.is_some();
             let hover_ok = self.brain.hovering && !self.dragging && self.menu.is_none() && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
             let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
             let agent = if agent.is_empty() { "your agent".to_string() } else { agent };
@@ -2861,10 +2879,14 @@ mod win {
                 let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
                 let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
                 Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
-            } else if hover_ok {
+            } else if hover_ok || (on_status && self.menu.is_none()) {
                 let text = match status {
                     Some(Status::Dots) => format!("{agent} is working on it…"),
-                    Some(Status::Alert) => format!("{agent} replied · click me"),
+                    // what it said, so you know whether to open it now
+                    Some(Status::Alert) => match self.shared.reply.lock().ok().and_then(|r| r.clone()) {
+                        Some(gist) => format!("{agent}: {gist}"),
+                        None => format!("{agent} replied · click me"),
+                    },
                     Some(Status::Ask) => format!("{agent} needs your OK"),
                     None => {
                         // something of her own, picked once per visit of the pointer
@@ -2980,6 +3002,8 @@ mod win {
             });
             self.status_hit = match (&over, &shape) {
                 (Some(Over::Dots | Over::Pill { .. }), Some(sh)) => Some((sh.x, sh.y, sh.w, sh.h)),
+                // its words while you point at it are still it (and still open the chat)
+                (Some(Over::Words { .. }), Some(sh)) if on_status => Some((sh.x, sh.y, sh.w, sh.h)),
                 _ => None,
             };
 
@@ -3405,6 +3429,11 @@ mod win {
                             }
                             m.last_active = now;
                         }
+                        let on_status = s.on_status(pt.x, pt.y);
+                        if on_status != s.status_hover {
+                            s.status_hover = on_status;
+                            s.last_key = None;
+                        }
                         let (x, y, w, h) = s.cat_box;
                         let on_cat = pt.x >= x && pt.x < x + w && pt.y >= y && pt.y < y + h;
                         if on_cat != s.brain.hovering {
@@ -3426,6 +3455,7 @@ mod win {
                 let mut menu_action = None;
                 let mut reordered = None;
                 let mut woke = false;
+                let mut status_click = None;
                 let action = with_state(|s| {
                     // a bubble that was held and moved: dropped into its new place
                     if let Some(m) = s.menu.as_mut() {
@@ -3446,7 +3476,10 @@ mod win {
                         s.last_key = None;
                         let mut pt = POINT { x: 0, y: 0 };
                         GetCursorPos(&mut pt);
-                        return (msg == WM_LBUTTONUP && s.on_status(pt.x, pt.y)).then(|| (true, (0, 0), s.cb.clone()));
+                        if msg == WM_LBUTTONUP && s.on_status(pt.x, pt.y) {
+                            status_click = Some((s.brain.status(&s.inputs) == Some(Status::Ask), s.cb.clone()));
+                        }
+                        return None;
                     }
                     if msg == WM_LBUTTONUP {
                         if let Some(i) = s.menu.as_mut().and_then(|m| m.pressed.take()) {
@@ -3512,8 +3545,28 @@ mod win {
                 if let Some((order, cb)) = reordered {
                     std::thread::spawn(move || (cb.on_reorder)(order));
                 }
+                if let Some((needs_you, cb)) = status_click {
+                    std::thread::spawn(move || (cb.on_status)(needs_you));
+                }
                 if let Some((clicked, p, cb)) = action {
                     std::thread::spawn(move || if clicked { (cb.on_click)() } else { (cb.on_dropped)(p.0, p.1) });
+                }
+                0
+            }
+            WM_DROPFILES => {
+                use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+                let drop = wparam as HDROP;
+                let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
+                let paths: Vec<String> = (0..count)
+                    .filter_map(|i| {
+                        let len = DragQueryFileW(drop, i, std::ptr::null_mut(), 0) as usize;
+                        let mut buf = vec![0u16; len + 1];
+                        (DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32) > 0).then(|| String::from_utf16_lossy(&buf[..len]))
+                    })
+                    .collect();
+                DragFinish(drop);
+                if let (Some(cb), false) = (with_state(|s| s.cb.clone()), paths.is_empty()) {
+                    std::thread::spawn(move || (cb.on_files)(paths));
                 }
                 0
             }
@@ -3527,6 +3580,8 @@ mod win {
             WM_MOUSELEAVE => {
                 with_state(|s| {
                     s.tracking = false;
+                    s.status_hover = false;
+                    s.last_key = None;
                     s.brain.set_hover(false, now);
                     if let Some(m) = s.menu.as_mut() {
                         m.hover = None;
@@ -3549,15 +3604,7 @@ mod win {
     }
 
     /// Create Luna's window on its own thread. Returns an error if Windows refuses.
-    pub fn start(
-        start_pos: Option<(i32, i32)>,
-        inputs: Inputs,
-        on_click: impl Fn() + Send + Sync + 'static,
-        on_dropped: impl Fn(i32, i32) + Send + Sync + 'static,
-        on_moment: impl Fn(Moment) + Send + Sync + 'static,
-        on_menu: impl Fn(usize) + Send + Sync + 'static,
-        on_reorder: impl Fn(Vec<usize>) + Send + Sync + 'static,
-    ) -> Result<Arc<Shared>, String> {
+    pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) -> Result<Arc<Shared>, String> {
         let shared = Arc::new(Shared {
             inputs: Mutex::new(inputs),
             hwnd: AtomicIsize::new(0),
@@ -3566,6 +3613,7 @@ mod win {
             speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
             agent: Mutex::new(String::new()),
             hover_lines: Mutex::new(Vec::new()),
+            reply: Mutex::new(None),
             hop_req: Mutex::new(false),
             farewell_req: Mutex::new(false),
             shortcuts: Mutex::new(Vec::new()),
@@ -3577,7 +3625,7 @@ mod win {
             bubble_size: Mutex::new((0, 0, 0)),
             orca_exe: Mutex::new(None),
         });
-        let cb = Arc::new(Callbacks { on_click: Box::new(on_click), on_dropped: Box::new(on_dropped), on_moment: Box::new(on_moment), on_menu: Box::new(on_menu), on_reorder: Box::new(on_reorder) });
+        let cb = Arc::new(handlers);
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let sh = shared.clone();
         std::thread::Builder::new()
@@ -3618,6 +3666,8 @@ mod win {
                 sh.hwnd.store(hwnd as isize, Ordering::SeqCst);
                 // Ctrl+Alt+L toggles the chat bubble (ignored if another app already owns it)
                 RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'L' as u32);
+                // files dropped on her go with your next message
+                windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
                 let now = Instant::now();
                 let frames: Frames = [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held]
                     .iter()
@@ -3663,6 +3713,7 @@ mod win {
                     menu_hits: Vec::new(),
                     status_hit: None,
                     status_pressed: false,
+                    status_hover: false,
                     cat_box: (0, 0, 0, 0),
                     tracking: false,
                     bubble_last: (0, 0, 0),
