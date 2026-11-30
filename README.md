@@ -27,7 +27,7 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   wiggles and pounces on it. Stroke the pointer back and forth over her and she purrs.
   A click wakes her from a nap.
 - Projects are in the chat's "Chat with" panel (the chip at the top of the chat): Orca's
-  projects, plus any folder you add with **Add a folder** (Windows' folder picker opens).
+  projects, plus any folder you add with **Add a project** (Windows' folder picker opens).
   Its worktree shows in the chip too. Conversations are listed by what they were about and
   when, so you can pick one up again. Orca's location only appears there if Luna can't find it.
 - Quitting, she says goodbye, a little bed appears beside her, and she curls up in it
@@ -69,7 +69,7 @@ See `packaging/README.txt` for details and uninstalling.
 
 | What | Where it comes from |
 |---|---|
-| Projects | Orca's own list: `%APPDATA%\orca\profiles\<active profile>\profile-state.db`, row `repos` (read-only; safe while Orca runs). Plus folders you add with "Add a folder" in the chat's picker. |
+| Projects | Orca's own list: `%APPDATA%\orca\profiles\<active profile>\profile-state.db`, row `repos` (read-only; safe while Orca runs). Plus folders you add with "Add a project" in the chat's picker. |
 | Worktrees | `git worktree list --porcelain` in the project folder |
 | Claude Code conversations | `%USERPROFILE%\.claude\projects\<folder>\<session-id>.jsonl` |
 | Pi conversations | `%USERPROFILE%\.pi\agent\sessions\--<folder>--\*.jsonl` |

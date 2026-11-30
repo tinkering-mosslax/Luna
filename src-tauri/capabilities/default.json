@@ -46,6 +46,7 @@
     "allow-widget-folder",
     "allow-widget-open-item",
     "allow-widget-launch",
-    "allow-pick-folder"
+    "allow-pick-folder",
+    "allow-delete-conversation"
   ]
 }

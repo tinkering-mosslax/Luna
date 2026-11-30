@@ -39,6 +39,7 @@ const COMMANDS: &[&str] = &[
     "widget_open_item",
     "widget_launch",
     "pick_folder",
+    "delete_conversation",
 ];
 
 fn main() {

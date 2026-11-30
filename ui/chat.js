@@ -15,9 +15,6 @@
     worktree: $("sel-worktree"),
     agent: $("sel-agent"),
     conversation: $("sel-conversation"),
-    forkRow: $("fork-row"),
-    fork: $("sel-fork"),
-    pickerHint: $("picker-hint"),
     messages: $("messages"),
     input: $("input"),
     send: $("btn-send"),
@@ -307,7 +304,7 @@
     // the worktree too, so you always know which copy of the project she's working in
     const wt = w && w.name !== p.name ? ` · ${esc(w.name)}` : "";
     els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
-    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}${sel.fork ? " (copy)" : ""}`;
+    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}`;
   }
 
   function renderProjects() {
@@ -363,40 +360,99 @@
     }
     els.conversation.value = sel.conversation;
     renderConvList();
-    els.forkRow.hidden = !sel.conversation;
-    els.fork.checked = !!sel.fork;
-    const recent = conversations.find((c) => c.id === sel.conversation && c.recent);
-    els.pickerHint.textContent = recent && !sel.fork ? "Used just now, maybe still open in Orca" : "";
     renderSummary();
   }
 
-  // the conversations as rows: what each was about (two lines) and when, the chosen one lit
+  // The conversations as rows: what each was about (two lines) and when, the chosen one lit.
+  // The five newest show; "Show all" lists the rest. Each one can be deleted (to the
+  // Recycle Bin), after a quick "Delete?" in the row itself.
+  const CONV_SHOWN = 5;
+  let convAll = false;
+  const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M10 7V5h4v2"/><path d="M7 7l1 12h8l1-12"/></svg>';
   function renderConvList() {
     const ul = $("conv-list");
     ul.innerHTML = "";
-    const rows = [{ id: "", title: "New conversation", meta: "" }].concat(
-      conversations.map((c) => ({ id: c.id, title: c.title, meta: rel(c.updatedMs) + (c.recent ? " · open in Orca" : "") }))
-    );
-    if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) rows.push({ id: sel.conversation, title: "Current conversation", meta: "" });
-    for (const r of rows) {
-      const li = document.createElement("li");
-      li.setAttribute("role", "option");
-      li.setAttribute("aria-selected", String(r.id === sel.conversation));
-      li.tabIndex = 0;
-      li.innerHTML = `<span class="conv-text"><span class="conv-title"></span><span class="conv-meta"></span></span><i class="conv-light"></i>`;
-      li.querySelector(".conv-title").textContent = r.title;
-      li.querySelector(".conv-meta").textContent = r.meta;
-      li.querySelector(".conv-meta").hidden = !r.meta;
-      li.title = r.title;
-      const choose = () => {
-        if (els.conversation.value === r.id) return;
-        els.conversation.value = r.id;
-        els.conversation.dispatchEvent(new Event("change"));
-      };
-      li.addEventListener("click", choose);
-      li.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), choose()));
-      ul.append(li);
+    const past = conversations.map((c) => ({ id: c.id, title: c.title, meta: rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""), past: true }));
+    let shown = convAll ? past : past.slice(0, CONV_SHOWN);
+    // the chosen one always shows, even when it's further down
+    const chosen = past.find((r) => r.id === sel.conversation);
+    if (chosen && !shown.includes(chosen)) shown = shown.concat(chosen);
+    const rows = [{ id: "", title: "New conversation", meta: "" }].concat(shown);
+    if (sel.conversation && !chosen) rows.push({ id: sel.conversation, title: "Current conversation", meta: "" });
+    for (const r of rows) ul.append(convRow(r));
+    if (past.length > CONV_SHOWN) {
+      const more = document.createElement("li");
+      more.className = "conv-more";
+      more.innerHTML = `<button class="item-action"></button>`;
+      more.firstChild.textContent = convAll ? "Show fewer" : `Show all ${past.length}`;
+      more.firstChild.addEventListener("click", () => {
+        convAll = !convAll;
+        renderConvList();
+      });
+      ul.append(more);
     }
+  }
+  function convRow(r) {
+    const li = document.createElement("li");
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(r.id === sel.conversation));
+    li.tabIndex = 0;
+    li.innerHTML = `<span class="conv-text"><span class="conv-title"></span><span class="conv-meta"></span></span>${r.past ? `<button class="icon-btn conv-del" aria-label="Delete" title="Delete">${TRASH}</button>` : ""}<i class="conv-light"></i>`;
+    li.querySelector(".conv-title").textContent = r.title;
+    li.querySelector(".conv-meta").textContent = r.meta;
+    li.querySelector(".conv-meta").hidden = !r.meta;
+    li.title = r.title;
+    const choose = () => {
+      if (li.classList.contains("asking") || els.conversation.value === r.id) return;
+      els.conversation.value = r.id;
+      els.conversation.dispatchEvent(new Event("change"));
+    };
+    li.addEventListener("click", choose);
+    li.addEventListener("keydown", (e) => {
+      if (e.target !== li) return;
+      if (e.key === "Enter" || e.key === " ") (e.preventDefault(), choose());
+      if (e.key === "Delete" && r.past) askDelete(li, r);
+    });
+    const del = li.querySelector(".conv-del");
+    if (del) del.addEventListener("click", (e) => {
+      e.stopPropagation();
+      askDelete(li, r);
+    });
+    return li;
+  }
+  // "Delete?" right in the row: Keep puts it back, Delete sends it to the Recycle Bin
+  function askDelete(li, r) {
+    if (li.classList.contains("asking")) return;
+    li.classList.add("asking");
+    li.innerHTML = `<span class="conv-ask">Delete this conversation?</span><button class="btn tiny" data-k>Keep</button><button class="btn tiny danger" data-d>Delete</button>`;
+    const keep = () => {
+      li.classList.remove("asking");
+      li.replaceWith(convRow(r));
+    };
+    li.querySelector("[data-k]").addEventListener("click", (e) => (e.stopPropagation(), keep()));
+    li.querySelector("[data-d]").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        await invoke("delete_conversation", { agent: sel.agent, cwd: sel.worktree, id: r.id });
+      } catch (err) {
+        showNote(String(err), 4000);
+        return keep();
+      }
+      // it folds away, then the list closes up
+      li.style.height = `${li.offsetHeight}px`;
+      void li.offsetHeight;
+      li.classList.add("leaving");
+      li.style.height = "0px";
+      conversations = conversations.filter((c) => c.id !== r.id);
+      setTimeout(async () => {
+        if (sel.conversation === r.id) {
+          els.conversation.value = "";
+          els.conversation.dispatchEvent(new Event("change"));
+        } else renderConversations();
+      }, reduced.matches ? 0 : 220);
+      showNote("Moved to the Recycle Bin", 2400);
+    });
+    li.querySelector("[data-d]").focus({ preventScroll: true });
   }
 
   async function loadProjects() {
@@ -416,6 +472,7 @@
   }
 
   async function loadConversations() {
+    convAll = false;
     conversations = sel.worktree ? await invoke("list_conversations", { agent: sel.agent, cwd: sel.worktree }) : [];
     renderConversations();
   }
@@ -461,11 +518,6 @@
   els.conversation.addEventListener("change", async () => {
     sel.conversation = els.conversation.value;
     sel.fork = false;
-    renderConversations();
-    await applySelection();
-  });
-  els.fork.addEventListener("change", async () => {
-    sel.fork = els.fork.checked;
     renderConversations();
     await applySelection();
   });
@@ -682,7 +734,6 @@
       waiting = p.waitingForYou;
       if (p.selection && p.selection.conversation !== sel.conversation) {
         sel.conversation = p.selection.conversation;
-        sel.fork = p.selection.fork;
         clearTimeout(convRefresh);
         convRefresh = setTimeout(loadConversations, 1200);
         renderConversations();

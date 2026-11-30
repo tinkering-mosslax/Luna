@@ -184,6 +184,40 @@ pub fn quiet_mode() -> bool {
     }
 }
 
+/// Move a file to the Recycle Bin (elsewhere: delete it).
+pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+        // a list of paths, each ending in a zero, and the list in one more
+        let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
+        from.extend([0, 0]);
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+        let r = unsafe { SHFileOperationW(&mut op) };
+        if r != 0 || op.fAnyOperationsAborted != 0 {
+            return Err("Couldn't delete it (is it still open somewhere?)".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+/// The program named at the start of a command or icon entry:
+/// `"C:\Apps\Orca\Orca.exe" --x` or `C:\Apps\Orca\Orca.exe,0` -> that .exe.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn exe_in(s: &str) -> Option<PathBuf> {
+    let s = s.trim();
+    let path = if let Some(rest) = s.strip_prefix('"') { rest.split('"').next()? } else { s.split(',').next()?.split(" --").next()? };
+    let path = path.trim();
+    path.to_lowercase().ends_with(".exe").then(|| PathBuf::from(path))
+}
+
 /// Where Orca is installed: (app, bundled `orca` CLI). Looks at the setting, Orca's usual
 /// install folders and Windows' list of installed apps.
 pub fn find_orca(override_path: &str) -> (Option<PathBuf>, Option<PathBuf>) {
@@ -217,8 +251,30 @@ pub fn find_orca(override_path: &str) -> (Option<PathBuf>, Option<PathBuf>) {
                             if !loc.is_empty() {
                                 apps.push(PathBuf::from(loc.trim_matches('"')).join("Orca.exe"));
                             }
+                            // installers often leave the location empty but name the icon:
+                            // "C:\...\Orca.exe,0"
+                            for v in ["DisplayIcon", "UninstallString"] {
+                                let icon: String = k.get_value(v).unwrap_or_default();
+                                if let Some(exe) = exe_in(&icon) {
+                                    apps.push(exe.with_file_name("Orca.exe"));
+                                }
+                            }
                         }
                     }
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Orca opens orca:// links, so Windows knows which program that is
+        use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
+        use winreg::RegKey;
+        for (hive, key) in [(HKEY_CURRENT_USER, r"Software\Classes\orca\shell\open\command"), (HKEY_CLASSES_ROOT, r"orca\shell\open\command")] {
+            if let Ok(k) = RegKey::predef(hive).open_subkey(key) {
+                let cmd: String = k.get_value("").unwrap_or_default();
+                if let Some(exe) = exe_in(&cmd) {
+                    apps.push(exe);
                 }
             }
         }
@@ -451,5 +507,18 @@ mod orca_cli_tests {
         assert_eq!(count_agents(&json!({"agents": []})), 0);
         // something we don't understand never counts as "none open"
         assert_eq!(count_agents(&json!({"ok": true})), usize::MAX);
+    }
+}
+
+#[cfg(test)]
+mod exe_in_tests {
+    use super::exe_in;
+
+    #[test]
+    fn finds_the_program_in_command_and_icon_entries() {
+        assert_eq!(exe_in(r#""C:\Users\Me\AppData\Local\Programs\Orca\Orca.exe" "%1""#).unwrap().to_string_lossy(), r"C:\Users\Me\AppData\Local\Programs\Orca\Orca.exe");
+        assert_eq!(exe_in(r"D:\Apps\Orca\Orca.exe,0").unwrap().to_string_lossy(), r"D:\Apps\Orca\Orca.exe");
+        assert_eq!(exe_in(r"D:\Apps\Orca\Uninstall Orca.exe /currentuser").map(|p| p.to_string_lossy().into_owned()), None);
+        assert_eq!(exe_in(""), None);
     }
 }

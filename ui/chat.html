@@ -62,10 +62,10 @@
       <div class="group">
         <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
         <label class="item"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
-        <!-- folders you added that aren't in Orca, and a way to add one -->
+        <!-- projects you added that aren't in Orca (any folder), and a way to add one -->
         <ul class="folder-list" id="extra-list"></ul>
-        <button class="item item-action" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a folder</button>
-        <label class="item" id="orca-path-row" hidden><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Not found · paste Orca.exe's location" /></label>
+        <button class="item item-action" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a project</button>
+        <label class="item" id="orca-path-row" hidden><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Paste where Orca.exe is" /></label>
       </div>
 
       <div id="conversation-row">
@@ -74,9 +74,7 @@
           <!-- each one: what it was about, and when; the native list stays underneath for the logic -->
           <select id="sel-conversation" hidden></select>
           <ul class="conv-list" id="conv-list" role="listbox" aria-label="Conversation"></ul>
-          <label class="item" id="fork-row" hidden><span class="item-label">Open as a copy</span><input type="checkbox" class="toggle" id="sel-fork" /></label>
         </div>
-        <p class="group-note" id="picker-hint"></p>
       </div>
     </div>
   </section>

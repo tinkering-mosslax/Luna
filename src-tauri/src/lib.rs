@@ -824,7 +824,7 @@ fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
 async fn pick_folder() -> Option<String> {
     #[cfg(windows)]
     {
-        rfd::AsyncFileDialog::new().set_title("Add a folder").pick_folder().await.map(|f| f.path().to_string_lossy().into_owned())
+        rfd::AsyncFileDialog::new().set_title("Add a project").pick_folder().await.map(|f| f.path().to_string_lossy().into_owned())
     }
     #[cfg(not(windows))]
     {
@@ -882,6 +882,18 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
 #[tauri::command]
 fn list_conversations(agent: String, cwd: String) -> Vec<sessions::Conversation> {
     sessions::list_conversations(&agent, &cwd)
+}
+
+/// Delete a conversation (to the Recycle Bin). Not the one she's busy answering in.
+#[tauri::command]
+fn delete_conversation(state: State<SharedAgent>, agent: String, cwd: String, id: String) -> R<()> {
+    {
+        let g = lock(&state.inner);
+        if g.busy && g.sel.conversation == id {
+            return Err("She's still answering in that one. Stop her first.".into());
+        }
+    }
+    sessions::delete_conversation(&agent, &cwd, &id)
 }
 
 #[tauri::command]
@@ -1674,7 +1686,8 @@ pub fn run() {
             widget_folder,
             widget_open_item,
             widget_launch,
-            pick_folder
+            pick_folder,
+            delete_conversation
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Luna")

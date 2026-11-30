@@ -397,6 +397,23 @@ fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
     }
 }
 
+/// Delete a conversation. Its file goes to the Recycle Bin (on Windows), so it can be put
+/// back from there; only files inside the agent's own conversation folder can go.
+pub fn delete_conversation(agent: &str, cwd: &str, id: &str) -> Result<(), String> {
+    let gone = || "Couldn't find that conversation.".to_string();
+    let root = match agent {
+        "pi" => pi_sessions_dir(),
+        "claude" => claude_projects_dir(),
+        _ => return Err(gone()),
+    };
+    let path = conversation_path(agent, cwd, id).ok_or_else(gone)?.canonicalize().map_err(|_| gone())?;
+    let root = root.canonicalize().map_err(|_| gone())?;
+    if !path.starts_with(&root) || path.extension().map(|e| e != "jsonl").unwrap_or(true) {
+        return Err(gone());
+    }
+    crate::util::to_recycle_bin(&path)
+}
+
 /// When the conversation was last written to (by anyone: Luna, Orca, a terminal).
 pub fn conversation_mtime(agent: &str, cwd: &str, id: &str) -> Option<u64> {
     let p = conversation_path(agent, cwd, id)?;
@@ -580,5 +597,32 @@ mod title_tests {
         let claude = "<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>src/lib.rs</command-args>";
         assert_eq!(readable(claude), "/review src/lib.rs");
         assert_eq!(readable("  Fix the flaky test  "), "Fix the flaky test");
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_only_reaches_the_agents_own_conversations() {
+        let _env = crate::tests::env_lock();
+        let root = std::env::temp_dir().join(format!("luna-pi-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("--proj--")).unwrap();
+        std::env::set_var("PI_CODING_AGENT_SESSION_DIR", &root);
+        let conv = root.join("--proj--").join("a.jsonl");
+        std::fs::write(&conv, "{}").unwrap();
+        let outside = std::env::temp_dir().join(format!("luna-outside-{}.jsonl", std::process::id()));
+        std::fs::write(&outside, "{}").unwrap();
+        // something outside Pi's folder is refused, and kept
+        assert!(delete_conversation("pi", "/proj", &outside.to_string_lossy()).is_err());
+        assert!(outside.is_file());
+        // a conversation of its own goes
+        delete_conversation("pi", "/proj", &conv.to_string_lossy()).unwrap();
+        assert!(!conv.exists());
+        std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
