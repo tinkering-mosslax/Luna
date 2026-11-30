@@ -1474,7 +1474,7 @@
     widget = null;
     els.widget.hidden = true;
   }
-  async function openWidget(index) {
+  async function openWidget(index, justSignedIn = false) {
     closeWidget();
     let info;
     try {
@@ -1482,7 +1482,7 @@
     } catch (e) {
       info = { name: "", widget: { kind: "missing" }, error: String(e) };
     }
-    widget = { index, info };
+    widget = { index, info, signedInAt: justSignedIn ? performance.now() : 0 };
     $("widget-title").textContent = info.name || "";
     $("btn-widget-open").hidden = info.widget.kind === "missing";
     $("btn-widget-volume").hidden = info.widget.kind !== "web";
@@ -1698,7 +1698,21 @@
     const m = playing;
     const st = widget.info.state;
     renderFound(st && st.found);
-    $("w-signin").hidden = !(st && st.signIn);
+    // just signed in: say so for a moment; otherwise offer sign-in while it's needed
+    const welcome = widget.signedInAt && performance.now() - widget.signedInAt < 4000;
+    const row = $("w-signin");
+    row.classList.toggle("done", !!welcome);
+    row.querySelector("span").textContent = welcome ? "Signed in. Play whatever you like." : "Sign in to use your own account";
+    $("w-signin-btn").hidden = !!welcome;
+    row.hidden = !(welcome || (st && st.signIn));
+    if (welcome && !widget.welcomeTimer) {
+      widget.welcomeTimer = setTimeout(() => {
+        if (!widget) return;
+        widget.signedInAt = 0;
+        widget.welcomeTimer = 0;
+        updatePlayer();
+      }, 4000 - (performance.now() - widget.signedInAt));
+    }
     const deck = widgetBody.querySelector(".deck");
     deck.classList.toggle("spinning", !!(m && m.playing));
     deck.classList.toggle("idle", !m);
@@ -1839,7 +1853,7 @@
     hideCommands();
     els.context.classList.remove("open");
     els.summary.setAttribute("aria-expanded", "false");
-    const w = /^widget:(\d+)$/.exec(mode || "");
+    const w = /^widget:(\d+)(:signed-in)?$/.exec(mode || "");
     if (!w) closeWidget();
     if (mode === "settings") {
       settingsFromMenu = true;
@@ -1849,7 +1863,7 @@
       settingsFromMenu = false;
       bubbleEl.classList.add("solo");
       els.settings.hidden = true;
-      await openWidget(Number(w[1]));
+      await openWidget(Number(w[1]), !!w[2]);
     } else {
       settingsFromMenu = false;
       bubbleEl.classList.remove("solo");

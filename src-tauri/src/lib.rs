@@ -1297,7 +1297,10 @@ fn widget_act(app: AppHandle, index: usize, action: String, value: Option<f64>, 
             let q = json!(text.unwrap_or_default().chars().take(200).collect::<String>());
             format!("window.__luna && window.__luna.{action}({q})")
         }
-        "signin" => "window.__luna && window.__luna.signIn()".to_string(),
+        "signin" => {
+            watch_sign_in(&app, &widgets::web_label(&url));
+            "window.__luna && window.__luna.signIn()".to_string()
+        }
         "pick" => format!("window.__luna && window.__luna.pick({})", value.filter(|v| v.is_finite()).unwrap_or(0.0) as usize),
         "play" | "pause" | "next" | "prev" | "seek" | "volume" => {
             format!("window.__luna && window.__luna.act({}, {})", json!(action), value.filter(|v| v.is_finite()).unwrap_or(0.0))
@@ -1357,6 +1360,8 @@ fn widget_back(app: AppHandle, label: String) -> R<()> {
         let _ = w.hide();
         page_put_away(&app, &w);
     }
+    // you came back without finishing: stop waiting for it
+    SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(l, _)| *l != label);
     let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
     let k = shortcuts.iter().position(|s| matches!(widget_of(s), widgets::Widget::Web { url } if widgets::web_label(&url) == label));
     if let Some(widgets::Widget::Web { url }) = k.and_then(|k| shortcuts.get(k)).map(widget_of) {
@@ -1365,6 +1370,63 @@ fn widget_back(app: AppHandle, label: String) -> R<()> {
     match k {
         Some(k) => open_bubble(&app, &format!("widget:{k}")),
         None => Ok(()),
+    }
+}
+
+/// Sign-ins under way: the site's page label, and how many reports in a row (from its own
+/// site) haven't offered "Sign in" any more.
+static SIGNING_IN: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+/// You pressed Sign in: watch for it to finish (the page asks itself once a second; it
+/// can't be relied on to say so by itself while Google's pages come and go).
+fn watch_sign_in(app: &AppHandle, label: &str) {
+    {
+        let mut s = SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner());
+        s.retain(|(l, _)| l != label);
+        s.push((label.to_string(), 0));
+    }
+    let (app, label) = (app.clone(), label.to_string());
+    std::thread::spawn(move || {
+        for _ in 0..900 {
+            std::thread::sleep(Duration::from_secs(1));
+            if !SIGNING_IN.lock().map(|s| s.iter().any(|(l, _)| *l == label)).unwrap_or(false) {
+                return;
+            }
+            if let Some(page) = app.get_window(&label).and_then(|w| w.get_webview(&label)) {
+                let _ = page.eval("window.__luna && window.__luna.report(true)");
+            }
+        }
+        SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(l, _)| *l != label);
+    });
+}
+
+/// One report from a site being signed in to: true once it's gone three in a row without
+/// offering "Sign in" (and then it's no longer being watched).
+fn sign_in_tick(watching: &mut Vec<(String, u32)>, label: &str, signed_out: bool) -> bool {
+    let Some(entry) = watching.iter_mut().find(|(l, _)| l == label) else { return false };
+    entry.1 = if signed_out { 0 } else { entry.1 + 1 };
+    let done = entry.1 >= 3;
+    if done {
+        watching.retain(|(l, _)| l != label);
+    }
+    done
+}
+
+/// Back on its own site, and three reports in a row without "Sign in": you're signed in.
+/// The page closes and the widget comes back, saying so.
+fn sign_in_progress(app: &AppHandle, label: &str, signed_out: bool) {
+    let done = sign_in_tick(&mut SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()), label, signed_out);
+    if !done {
+        return;
+    }
+    if let Some(w) = app.get_window(label) {
+        let _ = w.hide();
+        page_put_away(app, &w);
+    }
+    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
+    let k = shortcuts.iter().position(|s| matches!(widget_of(s), widgets::Widget::Web { url } if widgets::web_label(&url) == label));
+    if let Some(k) = k {
+        let _ = open_bubble(app, &format!("widget:{k}:signed-in"));
     }
 }
 
@@ -1387,6 +1449,11 @@ fn widget_state(app: AppHandle, label: String, state: serde_json::Value) {
         m.get_or_insert_with(Default::default).insert(label.clone(), state.clone());
     }
     let _ = app.emit_to("chat", "widget-state", json!({ "label": label, "state": state }));
+    // only the site's own address counts (not, say, a consent page on the same domain)
+    let exact = home.as_deref().map(|h| site.trim_start_matches("www.") == widgets::site_of(h).trim_start_matches("www.")).unwrap_or(false);
+    if exact {
+        sign_in_progress(&app, &label, state.get("signIn").and_then(|v| v.as_bool()).unwrap_or(false));
+    }
 }
 
 /// A site's own icon (PNG), kept for its bubble in Luna's menu.
@@ -1942,5 +2009,25 @@ mod permission_tests {
         }
         // websites only ever get the two reporting commands
         assert_eq!(remote.matches("\"allow-").count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::sign_in_tick;
+
+    #[test]
+    fn signed_in_only_after_the_site_stops_offering_sign_in_for_a_while() {
+        let mut w = vec![("web-1".to_string(), 0)];
+        // the page loads back on the site: not drawn yet, then "Sign in" still there
+        assert!(!sign_in_tick(&mut w, "web-1", false));
+        assert!(!sign_in_tick(&mut w, "web-1", true));
+        // three in a row without it: done, and no longer watched
+        assert!(!sign_in_tick(&mut w, "web-1", false));
+        assert!(!sign_in_tick(&mut w, "web-1", false));
+        assert!(sign_in_tick(&mut w, "web-1", false));
+        assert!(w.is_empty());
+        // a page nobody's signing in to is ignored
+        assert!(!sign_in_tick(&mut w, "web-2", false));
     }
 }
