@@ -637,10 +637,12 @@ fn close_chat_window(app: &AppHandle) {
             return;
         }
         let _ = app.emit_to("chat", "bubble-close", ());
-        // in case the page doesn't answer, close it anyway
+        // the page tucks itself away; if it doesn't answer (stuck), close it
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(450));
-            let _ = w.close();
+            std::thread::sleep(Duration::from_millis(900));
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.close();
+            }
         });
     }
 }
@@ -674,26 +676,37 @@ async fn list_commands(agent: State<'_, SharedAgent>) -> R<Vec<Value>> {
 /// is hidden, kept warm for coming back, and Luna's three bubbles return.
 #[tauri::command]
 fn back_to_menu(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("chat") {
-        let _ = w.hide();
-        let _ = w.set_ignore_cursor_events(false);
-        if !PREWARMED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            let agent = app.state::<SharedAgent>();
-            let mut g = lock(&agent.inner);
-            g.chat_open = false;
-            agent.emit_status(&g);
-            drop(g);
-            sync_cat_chat_open(&app, false);
-            #[cfg(windows)]
-            if let Some(n) = native_cat(&app) {
-                n.attach_bubble(0, (0, 0));
-            }
-        }
-        free_unused_bubble_later(&app);
-    }
+    tuck_away(app.clone(), false);
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
         n.show_menu();
+    }
+}
+
+/// You clicked outside the chat or Settings: it has tucked itself into Luna. Hide it (kept
+/// warm, so it reopens at once; with a draft typed, it's kept until you come back).
+#[tauri::command]
+fn tuck_away(app: AppHandle, keep: bool) {
+    let Some(w) = app.get_webview_window("chat") else { return };
+    let _ = w.hide();
+    let _ = w.set_ignore_cursor_events(false);
+    if !PREWARMED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let agent = app.state::<SharedAgent>();
+        let mut g = lock(&agent.inner);
+        g.chat_open = false;
+        agent.emit_status(&g);
+        drop(g);
+        sync_cat_chat_open(&app, false);
+        #[cfg(windows)]
+        if let Some(n) = native_cat(&app) {
+            n.attach_bubble(0, (0, 0));
+        }
+    }
+    if keep {
+        // a new generation cancels any pending "free it" timer
+        PREWARM_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    } else {
+        free_unused_bubble_later(&app);
     }
 }
 
@@ -914,13 +927,71 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     Ok(())
 }
 
-/// What a bubble you added points at: a program, a folder, a web address, or something else.
+/// What a bubble you added points at.
 #[derive(PartialEq, Debug)]
 enum TargetKind {
+    /// A program (.exe).
     App(std::path::PathBuf),
+    /// An app from the Start menu (a shortcut: installed web apps like YouTube Music, Store
+    /// apps, anything with a Start-menu entry).
+    Installed(std::path::PathBuf),
     Folder,
     Web(String),
     Other,
+}
+
+/// Where the Start menu's shortcuts live (yours, then everyone's).
+fn start_menu_dirs() -> Vec<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("LUNA_START_MENU") {
+        return vec![d.into()]; // tests
+    }
+    let mut v = vec![];
+    for var in ["APPDATA", "ProgramData"] {
+        if let Some(base) = std::env::var_os(var) {
+            v.push(std::path::PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+    }
+    v
+}
+
+/// The Start-menu shortcut for an app called `name`, if it's installed.
+fn start_menu_app(name: &str) -> Option<std::path::PathBuf> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    for root in start_menu_dirs() {
+        let mut stack = vec![(root, 0)];
+        while let Some((dir, depth)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if depth < 3 {
+                        stack.push((p, depth + 1));
+                    }
+                } else if p.extension().map(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("url")).unwrap_or(false)
+                    && p.file_stem().map(|s| s.to_string_lossy().to_lowercase() == want).unwrap_or(false)
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What a bubble opens. An installed app wins when the bubble is named after it: a
+/// "YouTube Music" bubble opens the YouTube Music app if you have it, else the website.
+fn resolve_shortcut(sc: &config::Shortcut) -> TargetKind {
+    let kind = target_kind(&sc.target);
+    match kind {
+        TargetKind::Web(_) | TargetKind::Other => {
+            let by_target = (kind == TargetKind::Other).then(|| start_menu_app(&sc.target)).flatten();
+            by_target.or_else(|| start_menu_app(&sc.name)).map(TargetKind::Installed).unwrap_or(kind)
+        }
+        k => k,
+    }
 }
 
 fn target_kind(target: &str) -> TargetKind {
@@ -929,7 +1000,7 @@ fn target_kind(target: &str) -> TargetKind {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return TargetKind::Web(t.to_string());
     }
-    if lower.starts_with("www.") || (!t.contains('\\') && !t.contains('/') && !t.contains(' ') && t.contains('.') && !lower.ends_with(".exe")) {
+    if lower.starts_with("www.") || (!t.contains('\\') && !t.contains('/') && !t.contains(' ') && t.contains('.') && !lower.ends_with(".exe") && !lower.ends_with(".lnk")) {
         return TargetKind::Web(format!("https://{t}"));
     }
     let p = std::path::PathBuf::from(t);
@@ -938,6 +1009,9 @@ fn target_kind(target: &str) -> TargetKind {
     }
     if lower.ends_with(".exe") {
         return TargetKind::App(p);
+    }
+    if lower.ends_with(".lnk") || lower.ends_with(".url") {
+        return TargetKind::Installed(p);
     }
     TargetKind::Other
 }
@@ -950,8 +1024,9 @@ fn sync_shortcuts(app: &AppHandle, list: &[config::Shortcut]) {
         use cat_native::{Icon, ShortcutBubble};
         n.set_shortcuts(
             list.iter()
-                .map(|s| match target_kind(&s.target) {
-                    TargetKind::App(exe) => ShortcutBubble { icon: Icon::Open, exe: Some(exe) },
+                .map(|s| match resolve_shortcut(s) {
+                    // programs and installed apps show their own icon
+                    TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p) },
                     TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, exe: None },
                     TargetKind::Web(_) => ShortcutBubble { icon: Icon::Globe, exe: None },
                     TargetKind::Other => ShortcutBubble { icon: Icon::Open, exe: None },
@@ -965,7 +1040,7 @@ fn sync_shortcuts(app: &AppHandle, list: &[config::Shortcut]) {
 fn open_shortcut(app: &AppHandle, k: usize) {
     let Some(sc) = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned()) else { return };
     let t = sc.target.trim().trim_matches('"').to_string();
-    let result = match target_kind(&t) {
+    let result = match resolve_shortcut(&sc) {
         TargetKind::App(exe) => {
             let mut c = std::process::Command::new(&exe);
             if let Some(dir) = exe.parent() {
@@ -973,7 +1048,8 @@ fn open_shortcut(app: &AppHandle, k: usize) {
             }
             c.spawn().map(|_| ())
         }
-        // Explorer opens folders, files and web addresses with whatever you use for them
+        // Explorer opens shortcuts, folders, files and web addresses the way Windows would
+        TargetKind::Installed(lnk) => std::process::Command::new("explorer").arg(lnk).spawn().map(|_| ()),
         TargetKind::Web(url) => std::process::Command::new("explorer").arg(url).spawn().map(|_| ()),
         _ => std::process::Command::new("explorer").arg(&t).spawn().map(|_| ()),
     };
@@ -1314,6 +1390,7 @@ pub fn run() {
             list_commands,
             back_to_menu,
             show_luna_menu,
+            tuck_away,
             screen_info,
             walk_to,
             walk_stop,
@@ -1361,16 +1438,37 @@ pub fn run() {
 
 #[cfg(test)]
 mod shortcut_tests {
-    use super::{target_kind, TargetKind};
+    use super::{resolve_shortcut, target_kind, TargetKind};
+    use crate::config::Shortcut;
 
     #[test]
     fn recognises_apps_folders_and_websites() {
         assert_eq!(target_kind("https://github.com"), TargetKind::Web("https://github.com".into()));
         assert_eq!(target_kind("github.com"), TargetKind::Web("https://github.com".into()));
+        assert_eq!(target_kind("music.youtube.com"), TargetKind::Web("https://music.youtube.com".into()));
         assert_eq!(target_kind("www.example.org/x"), TargetKind::Web("https://www.example.org/x".into()));
         assert_eq!(target_kind("\"C:\\Apps\\Tool.exe\""), TargetKind::App("C:\\Apps\\Tool.exe".into()));
         let dir = std::env::temp_dir();
         assert_eq!(target_kind(&dir.to_string_lossy()), TargetKind::Folder);
         assert_eq!(target_kind("C:\\Notes\\todo.txt"), TargetKind::Other);
+    }
+
+    #[test]
+    fn a_youtube_music_bubble_opens_the_installed_app_or_else_the_website() {
+        let menu = std::env::temp_dir().join(format!("luna-startmenu-{}", std::process::id()));
+        std::fs::create_dir_all(menu.join("Chrome Apps")).unwrap();
+        std::env::set_var("LUNA_START_MENU", &menu);
+        let yt = Shortcut { name: "YouTube Music".into(), target: "music.youtube.com".into() };
+        // not installed: the website
+        assert_eq!(resolve_shortcut(&yt), TargetKind::Web("https://music.youtube.com".into()));
+        // installed from the browser (a Start-menu shortcut): the app, with its icon
+        let lnk = menu.join("Chrome Apps").join("YouTube Music.lnk");
+        std::fs::write(&lnk, b"").unwrap();
+        assert_eq!(resolve_shortcut(&yt), TargetKind::Installed(lnk.clone()));
+        // or just its name as the target
+        let by_name = Shortcut { name: "".into(), target: "youtube music".into() };
+        assert_eq!(resolve_shortcut(&by_name), TargetKind::Installed(lnk));
+        std::env::remove_var("LUNA_START_MENU");
+        let _ = std::fs::remove_dir_all(&menu);
     }
 }

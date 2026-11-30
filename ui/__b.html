@@ -16,7 +16,8 @@
   --surface: #f6f6f8;
   --focus: rgba(28, 28, 33, 0.42);
   --tint-strong: rgba(250, 250, 252, 0.94);
-  --sheet: #f7f7f9;
+  --sheet: #f2f2f5;
+  --group: #ffffff;
   --edge: rgba(0, 0, 0, 0.2);
   --rim: rgba(255, 255, 255, 0.95);
   --rim-soft: rgba(0, 0, 0, 0.06);
@@ -39,6 +40,9 @@
   --enter: cubic-bezier(0.05, 0.7, 0.1, 1);
   --exit: cubic-bezier(0.3, 0, 0.8, 0.15);
   --move: cubic-bezier(0.2, 0, 0, 1);
+  /* Apple's no-bounce spring (critically damped): quick away, long soft settle. Used for
+     the chat opening out of Luna and closing back into her. */
+  --apple: linear(0.0, 0.0169, 0.0596, 0.1183, 0.186, 0.2575, 0.3294, 0.3993, 0.4656, 0.5273, 0.584, 0.6355, 0.6819, 0.7233, 0.7601, 0.7925, 0.821, 0.846, 0.8677, 0.8866, 0.9029, 0.9171, 0.9292, 0.9397, 0.9487, 0.9564, 0.963, 0.9686, 0.9734, 0.9775, 0.9809, 0.9839, 0.9864, 0.9885, 0.9903, 0.9918, 0.9931, 0.9942, 0.9951, 0.9959, 1);
   --tail-x: 50%;
   /* one type scale (the size Windows' own widgets use reads clearest) */
   --fs-read: 14.5px;   /* messages */
@@ -50,10 +54,11 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface: #232328;
+    --surface: #161619;
     --focus: rgba(255, 255, 255, 0.55);
-    --tint-strong: rgba(34, 34, 39, 0.94);
-    --sheet: #232328;
+    --tint-strong: rgba(30, 30, 34, 0.96);
+    --sheet: #161619;
+    --group: #212126;
     --edge: rgba(255, 255, 255, 0.2);
     --rim: rgba(255, 255, 255, 0.16);
     --rim-soft: rgba(255, 255, 255, 0.07);
@@ -106,7 +111,6 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 .bubble.live { opacity: 1; }
 /* the entrance; the class comes off when it ends, so nothing stays animated (crisp text) */
-.bubble.pop { animation: pop-in 0.3s var(--enter) both, fade-in 0.12s var(--enter) both; }
 /* while switching what it shows (out of sight): no fades, no springs */
 .bubble.instant, .bubble.instant * { transition: none !important; animation: none !important; }
 [data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
@@ -136,23 +140,26 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
 [data-side="below"] .content { bottom: auto; top: 0; }
 
-/* Coming and going, the bubble is revealed by a circle growing out of Luna (at its tail)
-   instead of being scaled: the text inside is never resized, so it can't shimmer. */
-@keyframes pop-in {
-  from { clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); transform: translateY(var(--enter-y, 8px)); }
-  to { clip-path: circle(150% at var(--tail-x) var(--origin-y, 100%)); transform: none; }
+/* Opening and closing, like an app opening from its icon: the panel's outline grows out of
+   Luna (from a small rounded shape at the tail) to its full size, and shrinks back into her.
+   The outline is animated, not the content, so the text inside is never resized. */
+@keyframes morph-in {
+  from { clip-path: inset(var(--morph-from) round 16px); transform: translateY(var(--enter-y, 6px)); }
+  to { clip-path: inset(-40px round 24px); transform: none; }
+}
+@keyframes morph-out {
+  from { clip-path: inset(-40px round 24px); transform: none; }
+  to { clip-path: inset(var(--morph-from) round 16px); transform: translateY(var(--enter-y, 6px)); }
 }
 @keyframes fade-in { from { opacity: 0; } }
-[data-side="below"] { --enter-y: -8px; --origin-y: 0%; }
-.bubble.closing { animation: pop-out 0.2s var(--exit) both; }
-@keyframes pop-out { to { opacity: 0; transform: translateY(var(--enter-y, 8px)); clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); } }
-/* Back: the bubble sinks into Luna along one smooth curve while her bubbles come out */
-.bubble.settle { animation: settle 0.24s var(--exit) both; }
-@keyframes settle {
-  35% { opacity: 1; }
-  from { clip-path: circle(150% at var(--tail-x) var(--origin-y, 100%)); }
-  to { opacity: 0; transform: translateY(var(--enter-y, 8px)); clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); }
-}
+@keyframes fade-out { to { opacity: 0; } }
+/* the small shape it grows from: a 40 px-wide rounded tab at the tail, on Luna's side */
+.bubble { --morph-from: calc(100% - 26px) calc(100% - var(--tail-x) - 20px) -11px calc(var(--tail-x) - 20px); }
+[data-side="below"] .bubble { --morph-from: -11px calc(100% - var(--tail-x) - 20px) calc(100% - 26px) calc(var(--tail-x) - 20px); }
+[data-side="below"] { --enter-y: -6px; }
+.bubble.pop { animation: morph-in 0.5s var(--apple) both, fade-in 0.14s var(--enter) both; }
+/* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker */
+.bubble.closing, .bubble.settle { animation: morph-out 0.34s var(--apple) both, fade-out 0.16s 0.18s var(--exit) both; }
 /* Settings opened from Luna's bubbles stands alone: the chat isn't underneath it */
 .bubble.solo-settings .content { visibility: hidden; }
 .bubble.solo-settings .content > * { filter: none !important; }
@@ -322,7 +329,6 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.25);
 }
 .btn.danger { color: var(--danger); }
-.link-btn { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font-size: var(--fs-ui); text-align: left; }
 
 /* ---------- the chat's top bar (the same layout as every panel's) ---------- */
 .chat-head { padding: 7px 8px 3px 6px; }
@@ -522,13 +528,10 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 .back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
 .sheet-body, .context .picker {
   overflow-y: auto;
-  padding: 2px 14px 16px;
+  padding: 2px 12px 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
-.sheet-body h3, .picker h3 { font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 12px 0 0; }
-.picker label, .field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-small); color: var(--muted); font-weight: 600; }
 select, input[type="text"], input[type="number"] {
   font: inherit;
   font-size: var(--fs-ui);
@@ -643,29 +646,7 @@ select option { color: #1d1d22; }
 .agent-pills button:disabled { opacity: 0.4; cursor: not-allowed; }
 .preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .btn.tiny { padding: 3px 9px; font-size: var(--fs-small); }
-.agent-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.agent-form #new-agent-args, .agent-form #new-shortcut-target { grid-column: 1 / -1; }
-#shortcut-form { grid-template-columns: 1fr; }
 #shortcut-form.full { display: none; }
-.agent-form .btn { grid-column: 1 / -1; justify-self: start; }
-.hint code { font-size: var(--fs-label); background: var(--hair); padding: 0 4px; border-radius: 4px; }
-.check { flex-direction: row !important; align-items: center; gap: 8px !important; font-weight: 500 !important; color: var(--text) !important; }
-.hint { margin: 0; font-size: var(--fs-small); color: var(--muted); font-weight: 400; }
-.hint:empty { display: none; }
-.radios { display: flex; flex-direction: column; gap: 6px; }
-.radios label { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-ui); cursor: pointer; }
-.radios input, .switch input { accent-color: var(--accent); }
-.row { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); }
-.row input[type="number"] { width: 60px; }
-.row input[type="range"] { flex: 1; accent-color: var(--accent); }
-.switch { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); cursor: pointer; }
-.switch input { width: 15px; height: 15px; }
-.stack { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-ui); }
-.folder-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.folder-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--well); border-radius: 10px; padding: 3px 3px 3px 10px; font-size: var(--fs-small); }
-.folder-list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.add-row { display: flex; gap: 6px; }
-.add-row input { flex: 1; }
 .sheet-actions { display: flex; justify-content: space-between; margin-top: 14px; }
 
 ::-webkit-scrollbar { width: 8px; }
@@ -675,6 +656,95 @@ select option { color: #1d1d22; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- sections (Settings, the picker): Luna's own layout ----------
+   No boxed cards: each section is a quiet heading with a fine rule across, and its rows
+   light up softly under the pointer. On/off and pick-one use the same small light Luna
+   uses for her status: lit in her accent colour when it's on or chosen. */
+.group-title, .group, .group-note, .sheet-actions { flex: none; } /* the panel scrolls; nothing squashes */
+.group-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 2px 4px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--muted);
+}
+.group-title::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
+.group-title:first-child { margin-top: 4px; }
+.group-note { margin: 2px 10px 0; font-size: var(--fs-small); color: var(--muted); }
+.group-note:empty { display: none; }
+.group { display: flex; flex-direction: column; gap: 1px; }
+.group > .item, .group > .folder-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: var(--fs-ui);
+  color: var(--text);
+  transition: background 0.16s var(--move);
+}
+.group > label.item:hover, .group > button.item:hover, .group > .folder-list > li:hover { background: var(--well); }
+.group > .folder-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
+.group > .folder-list:empty { display: none; }
+.group > .folder-list > li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-label { flex: none; color: var(--text); }
+.item-value { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+button.item-action { width: 100%; border: 0; background: none; font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer; }
+.group > button.item-action { color: var(--accent-text); }
+.item-form { flex-wrap: wrap; padding: 8px 10px !important; gap: 8px !important; }
+.item-form .btn { margin-left: auto; }
+.group .add-row input { flex: 1; }
+.group .preset-row { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+/* values sit quietly on the right; where you type something new, it's a proper field */
+.group .item > input[type="text"] { flex: 1; min-width: 0; text-align: right; background: transparent; box-shadow: none; padding: 4px 0; color: var(--muted); }
+.group .item > input[type="text"]:focus { color: var(--text); }
+.group .add-row > input[type="text"], .group .item.item-form > input[type="text"] {
+  text-align: left;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rim-soft);
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: var(--text);
+}
+.group .item.item-form > input[type="text"] { flex: 1 1 100%; }
+.group .item input[type="number"] { width: 56px; text-align: center; }
+.group .item input[type="range"] { flex: 1; max-width: 190px; accent-color: var(--accent); }
+.group .item .select-wrap { flex: 1; min-width: 0; display: flex; justify-content: flex-end; }
+.group .item .select-btn { width: auto; max-width: 100%; background: transparent; box-shadow: none; padding: 6px 0 6px 8px; color: var(--muted); justify-content: flex-end; }
+.group .item .select-btn span { text-align: right; }
+.group .item .select-btn:hover, .group .item .select-btn[aria-expanded="true"] { background: transparent; box-shadow: none; color: var(--text); }
+.group .agent-pills { padding: 2px 0; }
+
+/* Luna's light: on/off and the chosen option */
+input.toggle, .group.radios input[type="radio"] {
+  appearance: none;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 0 3px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+  cursor: pointer;
+  transition: background 0.2s var(--move), box-shadow 0.2s var(--move);
+}
+input.toggle:checked, .group.radios input[type="radio"]:checked {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.group.radios .item { cursor: pointer; }
+.group .item:has(input.toggle:not(:checked)) .item-label { color: var(--muted); }
+
+/* size: small chips, like the agent chips */
+.group .item .segmented { display: flex; gap: 4px; padding: 0; background: none; max-width: none; flex: none; }
+.group .item .segmented button { border-radius: 999px; padding: 4px 11px; background: var(--hair); color: var(--muted); }
+/* chosen = her accent, the same as the chosen agent */
+.group .item .segmented button[aria-checked="true"] { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: none; }
 </style>
 </head>
 <body>
@@ -718,35 +788,36 @@ select option { color: #1d1d22; }
       <h2>Chat with</h2>
     </div>
     <div class="picker" id="picker">
-      <label>Project
-        <select id="sel-project"></select>
-      </label>
-      <label>Worktree
-        <select id="sel-worktree"></select>
-      </label>
-      <div class="field">
-        <span class="field-label">Agent</span>
-        <div class="agent-pills" id="sel-agent" role="radiogroup"></div>
+      <p class="group-title">Agent</p>
+      <div class="group">
+        <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup"></div></div>
       </div>
-      <label id="conversation-row">Conversation
-        <select id="sel-conversation"></select>
-      </label>
-      <label class="check" id="fork-row" hidden>
-        <input type="checkbox" id="sel-fork" />
-        <span>Open as a copy</span>
-      </label>
-      <p class="hint" id="picker-hint"></p>
 
-      <h3>Projects</h3>
-      <p class="hint" id="orca-status"></p>
-      <ul class="folder-list" id="extra-list"></ul>
-      <div class="add-row">
-        <input type="text" id="extra-input" placeholder="Add a folder" />
-        <button class="btn" id="btn-add-folder">Add</button>
+      <p class="group-title">Project</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
+        <label class="item"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
       </div>
-      <label class="stack">Orca
-        <input type="text" id="set-orca-path" placeholder="Found automatically" />
-      </label>
+
+      <div id="conversation-row">
+        <p class="group-title">Conversation</p>
+        <div class="group">
+          <label class="item"><span class="item-label">Continue</span><select id="sel-conversation"></select></label>
+          <label class="item" id="fork-row" hidden><span class="item-label">Open as a copy</span><input type="checkbox" class="toggle" id="sel-fork" /></label>
+        </div>
+        <p class="group-note" id="picker-hint"></p>
+      </div>
+
+      <p class="group-title">From Orca</p>
+      <div class="group">
+        <div class="item"><span class="item-label" id="orca-status"></span></div>
+        <ul class="folder-list" id="extra-list"></ul>
+        <div class="item add-row">
+          <input type="text" id="extra-input" placeholder="Add a folder" />
+          <button class="btn" id="btn-add-folder">Add</button>
+        </div>
+        <label class="item"><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Found automatically" /></label>
+      </div>
     </div>
   </section>
 
@@ -756,71 +827,72 @@ select option { color: #1d1d22; }
       <h2>Settings</h2>
     </div>
     <div class="sheet-body">
-      <h3>Luna</h3>
-      <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam</span></label>
-      <label class="switch"><input type="checkbox" id="set-perch" /> <span>Sit on windows</span></label>
-      <label class="row">Speed <input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
-      <div class="row">Size
-        <div class="segmented small" id="set-size" role="radiogroup">
-          <button data-size="0.75" role="radio">Small</button>
-          <button data-size="1" role="radio">Medium</button>
-          <button data-size="1.25" role="radio">Large</button>
+      <p class="group-title">Luna</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Roam</span><input type="checkbox" class="toggle" id="set-wander" /></label>
+        <label class="item"><span class="item-label">Sit on windows</span><input type="checkbox" class="toggle" id="set-perch" /></label>
+        <label class="item"><span class="item-label">Speed</span><input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
+        <div class="item"><span class="item-label">Size</span>
+          <div class="segmented small" id="set-size" role="radiogroup">
+            <button data-size="0.75" role="radio">Small</button>
+            <button data-size="1" role="radio">Medium</button>
+            <button data-size="1.25" role="radio">Large</button>
+          </div>
+        </div>
+        <button class="item item-action" id="btn-home">Move her back to the corner</button>
+      </div>
+
+      <p class="group-title">Bubbles</p>
+      <div class="group">
+        <ul class="folder-list" id="shortcut-list"></ul>
+        <div class="item item-form" id="shortcut-form">
+          <input type="text" id="new-shortcut-name" placeholder="Name" />
+          <input type="text" id="new-shortcut-target" placeholder="App, folder or link" />
+          <button class="btn" id="btn-add-shortcut">Add</button>
         </div>
       </div>
-      <button class="link-btn" id="btn-home">Move her back to the corner</button>
+      <p class="group-note" id="shortcut-cap"></p>
 
-      <h3>She talks about</h3>
-      <label class="switch"><input type="checkbox" id="set-talk-greet" /> <span>Hellos and little things</span></label>
-      <label class="switch"><input type="checkbox" id="set-talk-agent" /> <span>Your agent's progress</span></label>
-      <label class="switch"><input type="checkbox" id="set-talk-well" /> <span>Breaks and bedtime</span></label>
-
-      <h3>Bubbles</h3>
-      <ul class="folder-list" id="shortcut-list"></ul>
-      <div class="agent-form" id="shortcut-form">
-        <input type="text" id="new-shortcut-name" placeholder="Name" />
-        <input type="text" id="new-shortcut-target" placeholder="App, folder or link" />
-        <button class="btn" id="btn-add-shortcut">Add bubble</button>
-      </div>
-      <p class="hint" id="shortcut-cap"></p>
-
-      <h3>Claude Code</h3>
-      <div class="radios">
-        <label><input type="radio" name="perm" value="ask" /> <span>Ask before commands and edits</span></label>
-        <label><input type="radio" name="perm" value="acceptEdits" /> <span>Allow edits, ask before commands</span></label>
-        <label><input type="radio" name="perm" value="bypass" /> <span>Allow everything</span></label>
+      <p class="group-title">Claude Code</p>
+      <div class="group radios">
+        <label class="item"><span class="item-label">Ask before commands and edits</span><input type="radio" name="perm" value="ask" /></label>
+        <label class="item"><span class="item-label">Allow edits, ask before commands</span><input type="radio" name="perm" value="acceptEdits" /></label>
+        <label class="item"><span class="item-label">Allow everything</span><input type="radio" name="perm" value="bypass" /></label>
       </div>
 
-      <h3>Agents</h3>
-      <label class="row">Close after
-        <input type="number" id="set-idle" min="0" max="240" step="1" /> idle min
-      </label>
-      <ul class="folder-list" id="custom-agent-list"></ul>
-      <div class="preset-row" id="agent-presets">
-        <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
-        <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
-        <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
-        <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+      <p class="group-title">Agents</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Close when idle for</span><span class="item-value"><input type="number" id="set-idle" min="0" max="240" step="1" /> min</span></label>
+        <label class="item"><span class="item-label">Claude Code</span><input type="text" id="set-claude-path" placeholder="Found automatically" /></label>
+        <label class="item"><span class="item-label">Pi</span><input type="text" id="set-pi-path" placeholder="Found automatically" /></label>
       </div>
-      <div class="agent-form">
-        <input type="text" id="new-agent-name" placeholder="Name" />
-        <input type="text" id="new-agent-cmd" placeholder="Command" />
-        <input type="text" id="new-agent-args" placeholder="Arguments, with {prompt} for your message" />
-        <button class="btn" id="btn-add-agent">Add agent</button>
-      </div>
-      <label class="stack">Claude Code
-        <input type="text" id="set-claude-path" placeholder="Found automatically" />
-      </label>
-      <label class="stack">Pi
-        <input type="text" id="set-pi-path" placeholder="Found automatically" />
-      </label>
 
-      <h3>Windows</h3>
-      <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start with Windows</span></label>
-      <label class="switch" id="classic-row"><input type="checkbox" id="set-classic" /> <span>Classic cat (after a restart)</span></label>
+      <p class="group-title">Your agents</p>
+      <div class="group">
+        <ul class="folder-list" id="custom-agent-list"></ul>
+        <div class="item preset-row" id="agent-presets">
+          <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
+          <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
+          <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
+          <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+        </div>
+        <div class="item item-form">
+          <input type="text" id="new-agent-name" placeholder="Name" />
+          <input type="text" id="new-agent-cmd" placeholder="Command" />
+          <input type="text" id="new-agent-args" placeholder="Arguments, with {prompt} for your message" />
+          <button class="btn" id="btn-add-agent">Add</button>
+        </div>
+      </div>
+
+      <p class="group-title">Windows</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Start with Windows</span><input type="checkbox" class="toggle" id="set-autostart" /></label>
+        <label class="item" id="classic-row"><span class="item-label">Classic cat</span><input type="checkbox" class="toggle" id="set-classic" /></label>
+      </div>
 
       <div class="sheet-actions">
-        <button class="btn primary" id="btn-save-settings">Save</button>
         <button class="btn danger" id="btn-quit">Quit Luna</button>
+        <button class="btn primary" id="btn-save-settings">Save</button>
       </div>
     </div>
   </div>
@@ -1642,20 +1714,26 @@ select option { color: #1d1d22; }
     if (e.target === bubbleEl && (e.animationName === "nudge" || e.animationName === "fade-out-in")) bubbleEl.classList.remove("nudge", "flip");
   });
 
+  // Closing (clicking outside, clicking Luna, Esc at the top): it tucks back into Luna and
+  // is kept warm, so it reopens at once, with whatever you'd typed still there.
   function closeBubble() {
     if (closing || !shown) return;
     closing = true;
+    closeList();
+    hideCommands();
     bubbleEl.classList.add("closing");
-    setTimeout(() => win.close(), reduced.matches ? 0 : 200);
+    setTimeout(() => {
+      shown = false;
+      invoke("tuck_away", { keep: !!els.input.value.trim() }).catch(() => win.close());
+    }, reduced.matches ? 0 : 340);
   }
   listen("bubble-close", closeBubble);
 
-  // Clicking away from an empty bubble tucks it back into Luna. Once you've started a
-  // conversation (or typed something) it stays until you close it, so you can read along.
+  // Click anywhere outside the chat or Settings and it tucks back into Luna.
   window.addEventListener("blur", () => {
     setTimeout(() => {
-      if (!document.hasFocus() && bubbleEl.classList.contains("compact") && !els.input.value.trim() && !sheetOpen()) closeBubble();
-    }, 160);
+      if (!document.hasFocus()) closeBubble();
+    }, 120);
   });
 
   $("btn-new").addEventListener("click", async () => {
@@ -1764,9 +1842,6 @@ select option { color: #1d1d22; }
     $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
     setSize(settings.catScale);
-    $("set-talk-greet").checked = settings.talkGreetings;
-    $("set-talk-agent").checked = settings.talkAgent;
-    $("set-talk-well").checked = settings.talkWellbeing;
     $("set-classic").checked = settings.classicCat;
     $("classic-row").hidden = !settings.isWindows;
     $("set-autostart").checked = settings.autostart;
@@ -1775,8 +1850,11 @@ select option { color: #1d1d22; }
     $("set-pi-path").value = settings.piPath;
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
-    $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
-    $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
+    // short: "Found automatically", or "Not found" (paste its location to fix)
+    $("set-claude-path").placeholder = a && a.path ? "Found automatically" : "Not found";
+    $("set-pi-path").placeholder = p && p.path ? "Found automatically" : "Not found";
+    $("set-claude-path").title = a && a.path ? a.path : "Paste where claude.exe is";
+    $("set-pi-path").title = p && p.path ? p.path : "Paste where pi is";
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
     renderShortcuts();
@@ -1848,9 +1926,6 @@ select option { color: #1d1d22; }
       perch: $("set-perch").checked,
       speed: parseFloat($("set-speed").value),
       catScale: chosenSize,
-      talkGreetings: $("set-talk-greet").checked,
-      talkAgent: $("set-talk-agent").checked,
-      talkWellbeing: $("set-talk-well").checked,
       classicCat: $("set-classic").checked,
       autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
@@ -2013,11 +2088,11 @@ select option { color: #1d1d22; }
     // one continuous motion: the bubble sinks into Luna, and halfway through her three
     // bubbles start popping out, so there's never a gap with nothing on screen
     bubbleEl.classList.add("settle");
-    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 100);
+    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 140);
     setTimeout(() => {
       shown = false;
       invoke("back_to_menu").catch(() => win.close());
-    }, 250);
+    }, 340);
   };
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
@@ -2047,7 +2122,7 @@ select option { color: #1d1d22; }
     if (mode !== "settings") els.input.focus({ preventScroll: true });
   }
   bubbleEl.addEventListener("animationend", (e) => {
-    if (e.target === bubbleEl && e.animationName === "pop-in") bubbleEl.classList.remove("pop");
+    if (e.target === bubbleEl && e.animationName === "morph-in") bubbleEl.classList.remove("pop");
   });
   // Shown again from Luna's menu.
   listen("bubble-show", async (e) => {

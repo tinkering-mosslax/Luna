@@ -1938,9 +1938,21 @@ mod win {
         buf[..n].copy_from_slice(&path[..n]);
         unsafe {
             let mut icon: HICON = std::ptr::null_mut();
-            let got = PrivateExtractIconsW(buf.as_ptr(), 0, 64, 64, &mut icon, std::ptr::null_mut(), 1, 0);
-            if got == 0 || got == u32::MAX || icon.is_null() {
-                return None;
+            let is_shortcut = exe.extension().map(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("url")).unwrap_or(false);
+            if is_shortcut {
+                // a Start-menu app: ask the shell for the icon Explorer shows for it
+                use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+                let mut info: SHFILEINFOW = std::mem::zeroed();
+                let ok = SHGetFileInfoW(buf.as_ptr(), 0, &mut info, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+                if ok == 0 || info.hIcon.is_null() {
+                    return None;
+                }
+                icon = info.hIcon;
+            } else {
+                let got = PrivateExtractIconsW(buf.as_ptr(), 0, 64, 64, &mut icon, std::ptr::null_mut(), 1, 0);
+                if got == 0 || got == u32::MAX || icon.is_null() {
+                    return None;
+                }
             }
             let mut info: ICONINFO = std::mem::zeroed();
             let mut out = None;

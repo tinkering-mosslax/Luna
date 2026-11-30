@@ -2,6 +2,13 @@
 
 The rules every animation around Luna follows, and where they come from.
 
+## Design stance
+
+Take the best ideas from anyone who does motion and interface well: Apple, and just as much
+independent studios and individuals (Linear, Raycast, Vercel, Rauno Freiberg, Emil Kowalski,
+game animators). Borrow aspects, never a whole look: Luna should look like Luna, not like
+iOS or any one product.
+
 ## Rules
 
 1. **No bounce unless you flung something.** Things that simply appear (menus, bubbles,
@@ -13,7 +20,9 @@ The rules every animation around Luna follows, and where they come from.
    roughly 70-75% of the entrance.
 3. **Short.** Presses ~160 ms, small changes ~200-240 ms, entrances ~300 ms.
 4. **Text never scales while it moves.** Scaling resamples letters and they shimmer. Text
-   fades and moves by whole pixels; the chat is revealed by a circle growing out of Luna.
+   fades and moves by whole pixels. The chat opens by its outline growing out of Luna (a
+   small rounded tab at the tail expanding to the full panel, on a no-bounce spring) and
+   closes back into her the same way, a little quicker.
 5. **Interruptible.** Height, hover and position follow their targets continuously, so a
    change mid-flight bends the motion instead of restarting it.
 6. **Luna moves like a cat, at pixel scale.** Anticipation before actions (a crouch before

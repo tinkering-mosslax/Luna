@@ -47,35 +47,36 @@
       <h2>Chat with</h2>
     </div>
     <div class="picker" id="picker">
-      <label>Project
-        <select id="sel-project"></select>
-      </label>
-      <label>Worktree
-        <select id="sel-worktree"></select>
-      </label>
-      <div class="field">
-        <span class="field-label">Agent</span>
-        <div class="agent-pills" id="sel-agent" role="radiogroup"></div>
+      <p class="group-title">Agent</p>
+      <div class="group">
+        <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup"></div></div>
       </div>
-      <label id="conversation-row">Conversation
-        <select id="sel-conversation"></select>
-      </label>
-      <label class="check" id="fork-row" hidden>
-        <input type="checkbox" id="sel-fork" />
-        <span>Open as a copy</span>
-      </label>
-      <p class="hint" id="picker-hint"></p>
 
-      <h3>Projects</h3>
-      <p class="hint" id="orca-status"></p>
-      <ul class="folder-list" id="extra-list"></ul>
-      <div class="add-row">
-        <input type="text" id="extra-input" placeholder="Add a folder" />
-        <button class="btn" id="btn-add-folder">Add</button>
+      <p class="group-title">Project</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
+        <label class="item"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
       </div>
-      <label class="stack">Orca
-        <input type="text" id="set-orca-path" placeholder="Found automatically" />
-      </label>
+
+      <div id="conversation-row">
+        <p class="group-title">Conversation</p>
+        <div class="group">
+          <label class="item"><span class="item-label">Continue</span><select id="sel-conversation"></select></label>
+          <label class="item" id="fork-row" hidden><span class="item-label">Open as a copy</span><input type="checkbox" class="toggle" id="sel-fork" /></label>
+        </div>
+        <p class="group-note" id="picker-hint"></p>
+      </div>
+
+      <p class="group-title">From Orca</p>
+      <div class="group">
+        <div class="item"><span class="item-label" id="orca-status"></span></div>
+        <ul class="folder-list" id="extra-list"></ul>
+        <div class="item add-row">
+          <input type="text" id="extra-input" placeholder="Add a folder" />
+          <button class="btn" id="btn-add-folder">Add</button>
+        </div>
+        <label class="item"><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Found automatically" /></label>
+      </div>
     </div>
   </section>
 
@@ -85,71 +86,72 @@
       <h2>Settings</h2>
     </div>
     <div class="sheet-body">
-      <h3>Luna</h3>
-      <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam</span></label>
-      <label class="switch"><input type="checkbox" id="set-perch" /> <span>Sit on windows</span></label>
-      <label class="row">Speed <input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
-      <div class="row">Size
-        <div class="segmented small" id="set-size" role="radiogroup">
-          <button data-size="0.75" role="radio">Small</button>
-          <button data-size="1" role="radio">Medium</button>
-          <button data-size="1.25" role="radio">Large</button>
+      <p class="group-title">Luna</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Roam</span><input type="checkbox" class="toggle" id="set-wander" /></label>
+        <label class="item"><span class="item-label">Sit on windows</span><input type="checkbox" class="toggle" id="set-perch" /></label>
+        <label class="item"><span class="item-label">Speed</span><input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
+        <div class="item"><span class="item-label">Size</span>
+          <div class="segmented small" id="set-size" role="radiogroup">
+            <button data-size="0.75" role="radio">Small</button>
+            <button data-size="1" role="radio">Medium</button>
+            <button data-size="1.25" role="radio">Large</button>
+          </div>
+        </div>
+        <button class="item item-action" id="btn-home">Move her back to the corner</button>
+      </div>
+
+      <p class="group-title">Bubbles</p>
+      <div class="group">
+        <ul class="folder-list" id="shortcut-list"></ul>
+        <div class="item item-form" id="shortcut-form">
+          <input type="text" id="new-shortcut-name" placeholder="Name" />
+          <input type="text" id="new-shortcut-target" placeholder="App, folder, link or app name" />
+          <button class="btn" id="btn-add-shortcut">Add</button>
         </div>
       </div>
-      <button class="link-btn" id="btn-home">Move her back to the corner</button>
+      <p class="group-note" id="shortcut-cap"></p>
 
-      <h3>She talks about</h3>
-      <label class="switch"><input type="checkbox" id="set-talk-greet" /> <span>Hellos and little things</span></label>
-      <label class="switch"><input type="checkbox" id="set-talk-agent" /> <span>Your agent's progress</span></label>
-      <label class="switch"><input type="checkbox" id="set-talk-well" /> <span>Breaks and bedtime</span></label>
-
-      <h3>Bubbles</h3>
-      <ul class="folder-list" id="shortcut-list"></ul>
-      <div class="agent-form" id="shortcut-form">
-        <input type="text" id="new-shortcut-name" placeholder="Name" />
-        <input type="text" id="new-shortcut-target" placeholder="App, folder or link" />
-        <button class="btn" id="btn-add-shortcut">Add bubble</button>
-      </div>
-      <p class="hint" id="shortcut-cap"></p>
-
-      <h3>Claude Code</h3>
-      <div class="radios">
-        <label><input type="radio" name="perm" value="ask" /> <span>Ask before commands and edits</span></label>
-        <label><input type="radio" name="perm" value="acceptEdits" /> <span>Allow edits, ask before commands</span></label>
-        <label><input type="radio" name="perm" value="bypass" /> <span>Allow everything</span></label>
+      <p class="group-title">Claude Code</p>
+      <div class="group radios">
+        <label class="item"><span class="item-label">Ask before commands and edits</span><input type="radio" name="perm" value="ask" /></label>
+        <label class="item"><span class="item-label">Allow edits, ask before commands</span><input type="radio" name="perm" value="acceptEdits" /></label>
+        <label class="item"><span class="item-label">Allow everything</span><input type="radio" name="perm" value="bypass" /></label>
       </div>
 
-      <h3>Agents</h3>
-      <label class="row">Close after
-        <input type="number" id="set-idle" min="0" max="240" step="1" /> idle min
-      </label>
-      <ul class="folder-list" id="custom-agent-list"></ul>
-      <div class="preset-row" id="agent-presets">
-        <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
-        <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
-        <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
-        <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+      <p class="group-title">Agents</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Close when idle for</span><span class="item-value"><input type="number" id="set-idle" min="0" max="240" step="1" /> min</span></label>
+        <label class="item"><span class="item-label">Claude Code</span><input type="text" id="set-claude-path" placeholder="Found automatically" /></label>
+        <label class="item"><span class="item-label">Pi</span><input type="text" id="set-pi-path" placeholder="Found automatically" /></label>
       </div>
-      <div class="agent-form">
-        <input type="text" id="new-agent-name" placeholder="Name" />
-        <input type="text" id="new-agent-cmd" placeholder="Command" />
-        <input type="text" id="new-agent-args" placeholder="Arguments, with {prompt} for your message" />
-        <button class="btn" id="btn-add-agent">Add agent</button>
-      </div>
-      <label class="stack">Claude Code
-        <input type="text" id="set-claude-path" placeholder="Found automatically" />
-      </label>
-      <label class="stack">Pi
-        <input type="text" id="set-pi-path" placeholder="Found automatically" />
-      </label>
 
-      <h3>Windows</h3>
-      <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start with Windows</span></label>
-      <label class="switch" id="classic-row"><input type="checkbox" id="set-classic" /> <span>Classic cat (after a restart)</span></label>
+      <p class="group-title">Your agents</p>
+      <div class="group">
+        <ul class="folder-list" id="custom-agent-list"></ul>
+        <div class="item preset-row" id="agent-presets">
+          <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
+          <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
+          <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
+          <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+        </div>
+        <div class="item item-form">
+          <input type="text" id="new-agent-name" placeholder="Name" />
+          <input type="text" id="new-agent-cmd" placeholder="Command" />
+          <input type="text" id="new-agent-args" placeholder="Arguments, with {prompt} for your message" />
+          <button class="btn" id="btn-add-agent">Add</button>
+        </div>
+      </div>
+
+      <p class="group-title">Windows</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Start with Windows</span><input type="checkbox" class="toggle" id="set-autostart" /></label>
+        <label class="item" id="classic-row"><span class="item-label">Classic cat</span><input type="checkbox" class="toggle" id="set-classic" /></label>
+      </div>
 
       <div class="sheet-actions">
-        <button class="btn primary" id="btn-save-settings">Save</button>
         <button class="btn danger" id="btn-quit">Quit Luna</button>
+        <button class="btn primary" id="btn-save-settings">Save</button>
       </div>
     </div>
   </div>

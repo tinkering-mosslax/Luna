@@ -783,20 +783,26 @@
     if (e.target === bubbleEl && (e.animationName === "nudge" || e.animationName === "fade-out-in")) bubbleEl.classList.remove("nudge", "flip");
   });
 
+  // Closing (clicking outside, clicking Luna, Esc at the top): it tucks back into Luna and
+  // is kept warm, so it reopens at once, with whatever you'd typed still there.
   function closeBubble() {
     if (closing || !shown) return;
     closing = true;
+    closeList();
+    hideCommands();
     bubbleEl.classList.add("closing");
-    setTimeout(() => win.close(), reduced.matches ? 0 : 200);
+    setTimeout(() => {
+      shown = false;
+      invoke("tuck_away", { keep: !!els.input.value.trim() }).catch(() => win.close());
+    }, reduced.matches ? 0 : 340);
   }
   listen("bubble-close", closeBubble);
 
-  // Clicking away from an empty bubble tucks it back into Luna. Once you've started a
-  // conversation (or typed something) it stays until you close it, so you can read along.
+  // Click anywhere outside the chat or Settings and it tucks back into Luna.
   window.addEventListener("blur", () => {
     setTimeout(() => {
-      if (!document.hasFocus() && bubbleEl.classList.contains("compact") && !els.input.value.trim() && !sheetOpen()) closeBubble();
-    }, 160);
+      if (!document.hasFocus()) closeBubble();
+    }, 120);
   });
 
   $("btn-new").addEventListener("click", async () => {
@@ -830,6 +836,7 @@
       li.querySelector("button").onclick = () => {
         shortcuts = shortcuts.filter((x) => x !== sc);
         renderShortcuts();
+        saveShortcuts("Removed");
       };
       ul.append(li);
     }
@@ -846,7 +853,17 @@
     $("new-shortcut-target").value = "";
     $("new-shortcut-name").value = "";
     renderShortcuts();
+    saveShortcuts("Added to Luna");
   });
+  // bubbles apply straight away: add one and it's on Luna the next time you click her
+  async function saveShortcuts(note) {
+    try {
+      await invoke("save_settings", { settings: { shortcuts } });
+      showNote(note, 1600);
+    } catch (e) {
+      showNote(String(e), 5000);
+    }
+  }
   let customAgents = [];
   function renderCustomAgents() {
     const ul = $("custom-agent-list");
@@ -905,9 +922,6 @@
     $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
     setSize(settings.catScale);
-    $("set-talk-greet").checked = settings.talkGreetings;
-    $("set-talk-agent").checked = settings.talkAgent;
-    $("set-talk-well").checked = settings.talkWellbeing;
     $("set-classic").checked = settings.classicCat;
     $("classic-row").hidden = !settings.isWindows;
     $("set-autostart").checked = settings.autostart;
@@ -916,8 +930,11 @@
     $("set-pi-path").value = settings.piPath;
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
-    $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
-    $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
+    // short: "Found automatically", or "Not found" (paste its location to fix)
+    $("set-claude-path").placeholder = a && a.path ? "Found automatically" : "Not found";
+    $("set-pi-path").placeholder = p && p.path ? "Found automatically" : "Not found";
+    $("set-claude-path").title = a && a.path ? a.path : "Paste where claude.exe is";
+    $("set-pi-path").title = p && p.path ? p.path : "Paste where pi is";
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
     renderShortcuts();
@@ -989,9 +1006,6 @@
       perch: $("set-perch").checked,
       speed: parseFloat($("set-speed").value),
       catScale: chosenSize,
-      talkGreetings: $("set-talk-greet").checked,
-      talkAgent: $("set-talk-agent").checked,
-      talkWellbeing: $("set-talk-well").checked,
       classicCat: $("set-classic").checked,
       autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
@@ -1154,11 +1168,11 @@
     // one continuous motion: the bubble sinks into Luna, and halfway through her three
     // bubbles start popping out, so there's never a gap with nothing on screen
     bubbleEl.classList.add("settle");
-    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 100);
+    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 140);
     setTimeout(() => {
       shown = false;
       invoke("back_to_menu").catch(() => win.close());
-    }, 250);
+    }, 340);
   };
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
@@ -1188,7 +1202,7 @@
     if (mode !== "settings") els.input.focus({ preventScroll: true });
   }
   bubbleEl.addEventListener("animationend", (e) => {
-    if (e.target === bubbleEl && e.animationName === "pop-in") bubbleEl.classList.remove("pop");
+    if (e.target === bubbleEl && e.animationName === "morph-in") bubbleEl.classList.remove("pop");
   });
   // Shown again from Luna's menu.
   listen("bubble-show", async (e) => {
