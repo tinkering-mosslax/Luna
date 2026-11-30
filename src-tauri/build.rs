@@ -40,6 +40,8 @@ const COMMANDS: &[&str] = &[
     "widget_launch",
     "pick_folder",
     "delete_conversation",
+    "agent_status",
+    "agent_setup",
 ];
 
 fn main() {

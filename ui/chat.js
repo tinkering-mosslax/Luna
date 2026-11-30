@@ -202,6 +202,14 @@
       case "error":
         el.className = "error";
         el.textContent = item.text;
+        // an agent you added saying it isn't signed in: the way to sign in, right there
+        if (isCustom(sel.agent) && /(log ?in|sign ?in|not (logged|signed)|auth|api[ _-]?key|unauthori[sz]ed|\b401\b|credential)/i.test(item.text)) {
+          const b = document.createElement("button");
+          b.className = "btn tiny";
+          b.textContent = `Sign in to ${agentName(sel.agent)}`;
+          b.addEventListener("click", () => setUp(sel.agent, "login"));
+          el.append(document.createElement("br"), b);
+        }
         break;
       default:
         el.className = "info" + (meta.warn ? " warn" : "");
@@ -440,6 +448,7 @@
     renderAll(snap.items);
     renderStatus();
     updateNote();
+    renderAgentSetup();
   }
 
   els.project.addEventListener("change", async () => {
@@ -970,16 +979,98 @@
     }
   }
   let customAgents = [];
+  // each agent you added: its name, where it stands, and the next step (Install, Sign in)
   function renderCustomAgents() {
     const ul = $("custom-agent-list");
     ul.innerHTML = "";
     for (const a of customAgents) {
-      removableRow(ul, `${a.name} — ${a.command} ${a.args}`, `${a.command} ${a.args}`, () => {
+      const li = document.createElement("li");
+      li.className = "bubble-row";
+      li.title = `${a.command} ${a.args}`;
+      li.innerHTML = `<span class="bubble-name"><span></span><small>Checking…</small></span><button class="btn tiny" hidden></button><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector(".bubble-name > span").textContent = a.name;
+      li.querySelector(".icon-btn").addEventListener("click", () => {
         customAgents = customAgents.filter((x) => x !== a);
         renderCustomAgents();
         saveCustomAgents();
       });
+      ul.append(li);
+      showReadiness("custom:" + a.id, li.querySelector("small"), li.querySelector(".btn"));
     }
+  }
+  // Where an agent stands, in a few words, and the button for the one thing to do next.
+  // The same everywhere: Settings and the line above the chat box.
+  const setupWaiting = new Set();
+  async function readiness(id) {
+    try {
+      return await invoke("agent_status", { id });
+    } catch (_) {
+      return null;
+    }
+  }
+  function nextStep(r, name) {
+    if (!r) return { text: "", step: "" };
+    if (!r.installed && r.needs) return { text: `Needs ${r.needs} first`, step: "prereq", label: `Get ${r.needs}` };
+    if (!r.installed) return r.canInstall ? { text: "Not installed", step: "install", label: "Install" } : { text: "Not found · check its command", step: "" };
+    if (r.signedIn === false) return { text: "Sign in once to use it", step: "login", label: "Sign in" };
+    if (r.signedIn === null && r.canSignIn) return { text: "Installed · sign in if it asks", step: "login", label: "Sign in", optional: true };
+    return { text: "Ready", step: "" };
+  }
+  async function showReadiness(id, textEl, btn) {
+    const name = (agents.find((x) => x.id === id) || {}).name || "It";
+    if (setupWaiting.has(id)) {
+      textEl.textContent = "Finish in the window that opened";
+      btn.hidden = true;
+      return;
+    }
+    const n = nextStep(await readiness(id), name);
+    textEl.textContent = n.text;
+    btn.hidden = !n.step;
+    if (n.step) {
+      btn.textContent = n.label;
+      btn.onclick = () => setUp(id, n.step);
+    }
+  }
+  async function setUp(id, step) {
+    try {
+      await invoke("agent_setup", { id, step });
+    } catch (e) {
+      return showNote(String(e), 5000);
+    }
+    if (step !== "prereq") setupWaiting.add(id);
+    refreshReadiness();
+  }
+  // you closed a setup window: check again everywhere
+  listen("agents-changed", () => {
+    setupWaiting.clear();
+    refreshReadiness();
+  });
+  function refreshReadiness() {
+    if (!els.settings.hidden) renderCustomAgents();
+    renderAgentSetup();
+  }
+  // above the chat box: only when the agent you're chatting with isn't ready yet
+  async function renderAgentSetup() {
+    const bar = $("agent-setup");
+    if (!isCustom(sel.agent)) return (bar.hidden = true);
+    const id = sel.agent;
+    const name = agentName(id);
+    if (setupWaiting.has(id)) {
+      $("agent-setup-text").textContent = `Finish setting up ${name} in the window that opened`;
+      $("agent-setup-btn").hidden = true;
+      bar.hidden = false;
+      return;
+    }
+    const r = await readiness(id);
+    if (sel.agent !== id) return;
+    const n = nextStep(r, name);
+    bar.hidden = !n.step || n.optional;
+    if (bar.hidden) return;
+    $("agent-setup-text").textContent = { prereq: `${name} needs ${r && r.needs} to install`, install: `${name} isn't installed yet`, login: `Sign in to ${name} once to use it` }[n.step];
+    const btn = $("agent-setup-btn");
+    btn.hidden = false;
+    btn.textContent = n.label;
+    btn.onclick = () => setUp(id, n.step);
   }
   $("agent-presets").addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -1831,6 +1922,7 @@
       renderStatus();
       updateNote();
     }
+    renderAgentSetup();
     if (shown) await present(window.__LUNA_MODE || "chat");
     if (!sel.project && !settingsFromMenu && els.widget.hidden) {
       els.context.classList.add("open");

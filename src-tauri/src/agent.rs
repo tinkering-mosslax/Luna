@@ -566,9 +566,11 @@ impl Agent {
             .find(|a| a.id == id)
             .cloned()
             .ok_or("That agent was removed. Pick another one.")?;
+        // a tool installed since Luna started is found too
+        crate::setup::refresh_path();
         let exe = find_executable(&def.command, "")
             .or_else(|| Some(std::path::PathBuf::from(def.command.trim().trim_matches('"'))).filter(|p| p.is_file()))
-            .ok_or_else(|| format!("Couldn't find `{}`. Check the command in Settings → Agents.", def.command))?;
+            .ok_or_else(|| format!("{} isn't installed yet. Install it from Settings → Your agents.", def.name))?;
         let mut args = crate::util::split_args(&def.args);
         let via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
         for a in args.iter_mut() {

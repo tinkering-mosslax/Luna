@@ -364,6 +364,11 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .cmd-list .opt.active { background: var(--well-strong); }
 .cmd-list .note { padding: 7px 9px; color: var(--muted); font-size: var(--fs-small); }
 
+/* an agent you added that isn't ready: one line and its next step, above the chat box */
+.agent-setup { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 8px 0; padding: 7px 8px 7px 11px; border-radius: 12px; background: var(--well); font-size: var(--fs-small); color: var(--muted); }
+.agent-setup[hidden] { display: none; }
+.error .btn { margin-top: 6px; }
+
 /* ---------- composer ---------- */
 .composer { padding: 6px 8px 8px; }
 .composer-box {

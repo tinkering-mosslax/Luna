@@ -11,6 +11,7 @@ mod text;
 #[cfg(any(windows, test))]
 mod sprites;
 mod util;
+mod setup;
 mod widgets;
 
 #[cfg(test)]
@@ -1352,6 +1353,40 @@ fn widget_launch(app: AppHandle, index: usize) {
     open_shortcut(&app, index);
 }
 
+// ---------- getting an agent you added ready ----------
+
+fn custom_agent(app: &AppHandle, id: &str) -> Option<config::CustomAgent> {
+    let id = id.strip_prefix("custom:").unwrap_or(id);
+    lock(&app.state::<SharedAgent>().inner).cfg.custom_agents.iter().find(|a| a.id == id).cloned()
+}
+
+/// Is an agent you added installed and signed in?
+#[tauri::command]
+async fn agent_status(app: AppHandle, id: String) -> R<setup::Readiness> {
+    let agent = custom_agent(&app, &id).ok_or("That agent was removed.")?;
+    tauri::async_runtime::spawn_blocking(move || setup::readiness(&agent)).await.map_err(|e| e.to_string())
+}
+
+/// Install an agent you added, or sign it in: a terminal window runs the tool's own step;
+/// when you close it, the chat and Settings check again ("agents-changed").
+#[tauri::command]
+fn agent_setup(app: AppHandle, id: String, step: String) -> R<()> {
+    let agent = custom_agent(&app, &id).ok_or("That agent was removed.")?;
+    if step == "prereq" {
+        // what installing it needs first: its download page, in your browser
+        let url = match setup::readiness(&agent).needs.as_deref() {
+            Some("Node.js") => "https://nodejs.org/en/download",
+            Some("Python") => "https://www.python.org/downloads/",
+            _ => return Ok(()),
+        };
+        return std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    let app2 = app.clone();
+    setup::open_window(&agent, &step, move || {
+        let _ = app2.emit("agents-changed", ());
+    })
+}
+
 /// Hand the current chat over to Orca: open Orca on the same worktree, step Luna's agent
 /// aside so the two never write to the same conversation, and tuck the bubble away.
 #[tauri::command]
@@ -1716,7 +1751,9 @@ pub fn run() {
             widget_open_item,
             widget_launch,
             pick_folder,
-            delete_conversation
+            delete_conversation,
+            agent_status,
+            agent_setup
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Luna")

@@ -26,6 +26,11 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   She glances toward the pointer when it comes near; wiggle it near her and she crouches,
   wiggles and pounces on it. Stroke the pointer back and forth over her and she purrs.
   A click wakes her from a nap.
+- Other command-line agents (Codex, Gemini CLI, OpenCode, Aider, or any other) can be added
+  in Settings → Your agents. Each shows where it stands ("Not installed", "Sign in once",
+  "Ready") with the one next step: **Install** or **Sign in** opens a terminal window that runs
+  the tool's own install or sign-in, and Luna checks again when you close it. If an agent says
+  it isn't signed in, its message in the chat has a **Sign in** button too.
 - Projects are in the chat's "Chat with" panel (the chip at the top of the chat): Orca's
   projects, plus any folder you add with **Add a project** (Windows' folder picker opens).
   Its worktree shows in the chip too. Conversations are listed by what they were about and
