@@ -148,7 +148,7 @@
   }
   function updateNote() {
     // the project is already named in the header; the input stays one short line
-    els.input.placeholder = `Ask ${shortName(sel.agent)}${isCustom(sel.agent) ? "" : " · / for skills"}`;
+    els.input.placeholder = `Ask ${shortName(sel.agent)}${hasCommands(sel.agent) ? " · / for commands" : ""}`;
     let how;
     if (isCustom(sel.agent)) how = keepsConversations(sel.agent) ? "remembers the conversation" : "one message at a time";
     else if (sel.agent === "pi") how = "runs commands without asking";
@@ -196,7 +196,7 @@
         el.className = "perm" + (status === "pending" ? "" : " done");
         const [first, ...rest] = item.text.split("\n");
         el.innerHTML = `<div class="perm-title"></div><div class="perm-detail"></div>`;
-        el.querySelector(".perm-title").textContent = `Claude wants to use ${meta.tool || "a tool"}${rest.length ? " — " + rest.join(" ") : ""}`;
+        el.querySelector(".perm-title").textContent = meta.tool ? `${shortName(sel.agent)} wants to use ${meta.tool}${rest.length ? " — " + rest.join(" ") : ""}` : `${shortName(sel.agent)} asks before going ahead`;
         el.querySelector(".perm-detail").textContent = first;
         if (status === "pending") {
           const actions = document.createElement("div");
@@ -411,9 +411,10 @@
   function renderConversations() {
     els.conversation.innerHTML = "";
     els.conversation.append(option("", "New conversation"));
+    const canDelete = !!(agents.find((a) => a.id === sel.agent) || {}).canDelete;
     for (const c of conversations) {
       const o = option(c.id, c.title, rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""));
-      o.dataset.deletable = "1";
+      if (canDelete) o.dataset.deletable = "1";
       els.conversation.append(o);
     }
     if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) {
@@ -529,80 +530,65 @@
   }
   els.summary.addEventListener("click", () => setPicker(!pickerOpen()));
 
-  // ---------- "/" skills and commands ----------
-  // Type "/" to see what your agent can run: Pi's skills, prompt templates and extension
-  // commands (from Pi itself), or Claude Code's skills and commands. Picking one fills in
-  // the command; Pi and Claude expand it exactly as they do in Orca.
+  // ---------- "/": everything the agent can do ----------
+  // Type "/" for what the agent you're talking to offers, as it describes it: its skills and
+  // commands, and its settings (/model, /thinking, /mode…) with their choices. A setting
+  // shows its choices; anything else is filled in for you to finish. The agent carries it
+  // out the way it does in its own terminal.
   const cmdList = $("cmd-list");
   let commands = null; // for the current selection
   let commandsKey = "";
   let cmdActive = 0;
   let cmdShown = [];
-  const commandText = (c) => `/${c.name}`;
+  const hasCommands = (id) => !isCustom(id) || !!(agents.find((a) => a.id === id) || {}).commands;
   async function loadCommands() {
     const key = `${sel.agent}|${sel.worktree}`;
-    if (commands && commandsKey === key) return commands;
+    if (commands && commandsKey === key) return;
     commandsKey = key;
     commands = null;
+    delete cmdList.dataset.error;
     try {
       commands = await invoke("list_commands");
     } catch (e) {
       commands = [];
       cmdList.dataset.error = String(e);
     }
-    return commands;
   }
-  function cmdQuery() {
-    const v = els.input.value;
-    const m = v.match(/^\/(\S*)$/);
-    return m ? m[1].toLowerCase() : null;
+  // what's typed: "/na" (looking for a command) or "/name …" (its choices, or its words)
+  function typed() {
+    const m = els.input.value.match(/^\/(\S*)(\s+([\s\S]*))?$/);
+    return m && { name: m[1].toLowerCase(), more: !!m[2], rest: (m[3] || "").toLowerCase() };
   }
-  // /model: the models your agent can use, in this same list (with the one in use on top)
-  let models = null; // { current, models: [{ id, name, detail }] } or { error }
-  let modelsKey = "";
-  const MODEL_CMD = { name: "model", description: "Change the model", builtin: true };
-  const modelQuery = () => {
-    const m = els.input.value.match(/^\/model\s+(.*)$/i);
-    return m && !isCustom(sel.agent) ? m[1].toLowerCase() : null;
-  };
-  const modelName = () => {
-    const m = models && models.models && models.models.find((x) => x.id === models.current);
-    return m ? m.name : "";
-  };
-  async function loadModels() {
-    if (models && modelsKey === sel.agent) return;
-    modelsKey = sel.agent;
-    models = null;
-    try {
-      models = await invoke("list_models");
-    } catch (e) {
-      models = { error: String(e), models: [] };
+  async function updateCommands() {
+    const t = typed();
+    if (!t || (t.more && !t.name)) return hideCommands();
+    if (!hasCommands(sel.agent)) return t.more ? hideCommands() : showCommandNote(`${agentName(sel.agent)} takes one message at a time, so it has no commands here`);
+    if (!commands || commandsKey !== `${sel.agent}|${sel.worktree}`) {
+      showCommandNote(`Looking up ${shortName(sel.agent)}'s commands…`);
+      await loadCommands();
+      return typed() ? updateCommands() : hideCommands(); // you may have typed on meanwhile
     }
+    if (t.more) return showChoices(t);
+    // the agent's own order, with names that start with what you typed first
+    const list = commands.filter((c) => c.name.toLowerCase().includes(t.name)).sort((a, b) => b.name.toLowerCase().startsWith(t.name) - a.name.toLowerCase().startsWith(t.name));
+    if (!list.length) return showCommandNote(commands.length ? "No match" : cmdList.dataset.error || `${agentName(sel.agent)} has no commands yet`);
+    fillCommands(list.map((c) => ({ title: `/${c.name}`, sub: describe(c), cmd: c })));
   }
-  async function showModels() {
-    if (!models || modelsKey !== sel.agent) {
-      showCommandNote(`Looking up ${shortName(sel.agent)}'s models…`);
-      await loadModels();
-      if (modelQuery() === null) return hideCommands();
-    }
-    if (models.error) return showCommandNote(models.error);
-    const words = modelQuery().split(/\s+/).filter(Boolean);
-    const list = models.models
-      .filter((m) => words.every((w) => `${m.name} ${m.id} ${m.detail || ""}`.toLowerCase().includes(w)))
-      .sort((a, b) => (b.id === models.current) - (a.id === models.current));
-    if (!list.length) return showCommandNote("No model matches");
-    fillCommands(list.map((m) => ({ title: m.name, sub: [m.detail, m.id === models.current ? "in use" : ""].filter(Boolean).join(" · "), model: m })));
+  // a command's quieter line: what it does, and (a setting) what it's on now
+  function describe(c) {
+    const now = c.choices && (c.choices.find((o) => o.value === c.current) || {}).name;
+    return [c.description, now ? `now ${now}` : ""].filter(Boolean).join(" · ");
   }
-  async function useModel(m) {
-    els.input.value = "";
-    autosize();
-    hideCommands();
-    try {
-      await invoke("set_model", { id: m.id });
-      if (models) models.current = m.id;
-    } catch (e) {
-      showNote(String(e), 5000);
-    }
+  // "/name …": a setting's choices (the one in use first), or what the command takes
+  function showChoices(t) {
+    const c = commands.find((x) => x.name.toLowerCase() === t.name);
+    if (!c || !c.choices) return c && c.hint && !t.rest ? showCommandNote(c.hint) : hideCommands();
+    const words = t.rest.split(/\s+/).filter(Boolean);
+    const list = c.choices
+      .filter((o) => words.every((w) => `${o.name} ${o.value} ${o.detail || ""}`.toLowerCase().includes(w)))
+      .sort((a, b) => (b.value === c.current) - (a.value === c.current));
+    if (!list.length) return showCommandNote("No match · Enter sends it as typed");
+    fillCommands(list.map((o) => ({ title: o.name || o.value, sub: [o.detail, o.value === c.current ? "in use" : ""].filter(Boolean).join(" · "), send: `/${c.name} ${o.value}` })));
   }
   // one row per choice: what it is, and a quieter line about it
   function fillCommands(rows) {
@@ -624,30 +610,6 @@
       cmdList.append(d);
     });
     cmdList.hidden = false;
-  }
-  async function updateCommands() {
-    if (modelQuery() !== null) return showModels();
-    const q = cmdQuery();
-    if (q === null || isCustom(sel.agent)) return hideCommands();
-    if (!commands || commandsKey !== `${sel.agent}|${sel.worktree}`) {
-      showCommandNote(`Looking up ${shortName(sel.agent)}'s skills…`);
-      await loadCommands();
-      if (cmdQuery() === null) return hideCommands();
-    }
-    const qq = cmdQuery() || "";
-    // Luna's own /model first, then the agent's skills and commands
-    const all = [MODEL_CMD, ...commands.filter((c) => c.name !== "model")];
-    const list = all
-      .filter((c) => c.name.toLowerCase().includes(qq))
-      .sort((a, b) => (b.name.toLowerCase().startsWith(qq) - a.name.toLowerCase().startsWith(qq)) || !!b.builtin - !!a.builtin || a.name.localeCompare(b.name));
-    if (!list.length) {
-      const where = sel.agent === "pi" ? "~/.pi/agent/skills or .pi/skills" : "~/.claude/skills or .claude/commands";
-      return showCommandNote(commands.length ? "No match" : cmdList.dataset.error || `No skills yet · ${where}`);
-    }
-    // the model in use, said on the /model row (looked up once, then the row updates)
-    if (!models || modelsKey !== sel.agent) loadModels().then(() => cmdQuery() !== null && updateCommands());
-    const now = modelName();
-    fillCommands(list.map((c) => ({ title: commandText(c), sub: c.builtin && now ? `${c.description} · now ${now}` : c.description, cmd: c })));
   }
   function showCommandNote(text) {
     cmdList.innerHTML = "";
@@ -672,25 +634,22 @@
   function chooseCommand(i) {
     const row = cmdShown[i];
     if (!row) return;
-    if (row.model) return useModel(row.model);
-    els.input.value = commandText(row.cmd) + " ";
+    if (row.send) {
+      // a choice: it goes to the agent straight away
+      els.input.value = row.send;
+      hideCommands();
+      return send();
+    }
+    els.input.value = `/${row.cmd.name} `;
     autosize();
     els.input.focus({ preventScroll: true });
-    // /model goes straight on to the models; anything else is ready for what you type next
-    if (row.cmd.builtin) updateCommands();
-    else hideCommands();
+    updateCommands(); // its choices, or what it takes
   }
   els.input.addEventListener("input", updateCommands);
   els.input.addEventListener(
     "keydown",
     (e) => {
       if (cmdList.hidden || !cmdShown.length) {
-        // "/model …" is for Luna, never a message for the agent
-        if (e.key === "Enter" && !e.shiftKey && modelQuery() !== null) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          return;
-        }
         if (e.key === "Escape" && !cmdList.hidden) {
           hideCommands();
           e.preventDefault();
@@ -738,6 +697,8 @@
     els.input.value = "";
     autosize();
     if (pickerOpen() && projects.length) setPicker(false);
+    // a command may change what the agent offers (or what its settings are on)
+    if (text.startsWith("/")) commands = null;
     try {
       await invoke("send_message", { text });
     } catch (e) {
@@ -767,6 +728,8 @@
   listen("chat", (e) => {
     const p = e.payload || {};
     if (p.kind === "item") {
+      // "/copy" and the like: what the agent gave to copy goes on the clipboard
+      if (p.item.meta && p.item.meta.copy && !items.has(p.item.id)) navigator.clipboard.writeText(p.item.meta.copy).catch(() => {});
       pendingRender.delete(p.item.id);
       upsertItem(p.item);
     }
@@ -1243,7 +1206,7 @@
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
     renderShortcuts();
     renderCustomAgents();
-    agentNote("Tap one to add it, or add any other tool below.");
+    agentNote("Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.");
     els.settings.hidden = false;
     retarget();
   }

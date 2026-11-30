@@ -1,15 +1,21 @@
-//! Runs Claude Code or Pi as a hidden background process and turns their output
-//! into chat bubbles.
+//! Runs your agent as a hidden background process and turns what it says into chat
+//! bubbles. Each agent brings its own commands and settings (the "/" list), so the chat
+//! offers whatever the agent you're talking to can do.
 //!
-//! Claude Code: `claude -p --input-format stream-json --output-format stream-json ...`
-//!   approvals arrive as `control_request` / `can_use_tool` and are answered with
-//!   `control_response` (same channel the official Agent SDK uses).
-//! Pi: `pi --mode rpc` with JSON commands on stdin and events on stdout.
+//! Claude Code: `claude -p --input-format stream-json --output-format stream-json ...`;
+//!   it lists its commands and models when asked (`initialize`), runs every command you
+//!   type itself, and asks for approvals with `control_request` (as the Agent SDK does).
+//! Pi: `pi --mode rpc`; it lists its skills, templates and extension commands, and its
+//!   built-in commands are its RPC calls (`/model` is `set_model`, ...).
+//! Agents you add: ACP, the Agent Client Protocol (see `acp`); or, for a tool without
+//!   it, one run per message.
 //!
 //! The process only lives while you're chatting; after a few idle minutes it is
 //! closed to free memory, and the next message resumes the same conversation.
 
-use crate::config::{self, Config, Selection};
+mod acp;
+
+use crate::config::{self, Config, CustomAgent, Selection};
 use crate::sessions;
 use crate::util::{find_executable, hide_console, now_ms, one_line};
 use serde::Serialize;
@@ -43,10 +49,27 @@ pub struct Snapshot {
     pub agent_name: String,
 }
 
+/// How Luna talks to an agent.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Proto {
+    Pi,
+    Claude,
+    Acp,
+    /// A tool without ACP: one run per message.
+    OneShot,
+}
+
+pub fn proto_of(cfg: &Config, agent: &str) -> Proto {
+    match crate::setup::conversation_kind(cfg, agent) {
+        "pi" => Proto::Pi,
+        "claude" => Proto::Claude,
+        "acp" => Proto::Acp,
+        _ => Proto::OneShot,
+    }
+}
+
 struct Proc {
-    kind: String,
-    /// When it started (an agent you added: to find the conversation it made).
-    started_ms: u64,
+    proto: Proto,
     child: Child,
     stdin: Option<ChildStdin>,
     stderr_tail: Arc<Mutex<String>>,
@@ -62,16 +85,19 @@ pub struct Inner {
     generation: u64,
     streaming: Option<u64>,
     tool_items: HashMap<String, u64>,
-    pending_perms: HashMap<String, (Value, Value)>,
+    /// Approvals waiting for you, by request: how to answer each (it differs per agent).
+    pending_perms: HashMap<String, Value>,
     pub unread: bool,
     pub chat_open: bool,
     last_activity: Instant,
     req_counter: u64,
-    /// What Pi says it can run (skills, prompt templates, extension commands), once asked.
-    pi_commands: Option<Vec<Value>>,
-    /// Pi's models (each {id: "provider/model", name, detail}), once asked, and the one it uses.
-    pi_models: Option<Vec<Value>>,
-    pi_model_now: String,
+    /// Answers to the requests Luna is waiting on (see `ask`), by request id.
+    answers: HashMap<String, Value>,
+    /// Pi's built-in commands on their way (request id -> the command), to say how they went.
+    pi_acts: HashMap<String, String>,
+    /// What Claude Code said about itself: its commands and models.
+    claude_init: Option<Value>,
+    acp: acp::Acp,
     /// When Luna's own agent last wrote to each conversation (ms), so a change she made
     /// herself is never mistaken for Orca's.
     own_writes: HashMap<String, u64>,
@@ -87,6 +113,8 @@ pub struct Agent {
     /// frame goes as one message (an agent sends a word or two at a time).
     outbox: Mutex<Option<(u64, String)>>,
     outbox_ready: std::sync::Condvar,
+    /// Woken whenever the agent says something (see `wait_for`).
+    heard: std::sync::Condvar,
 }
 
 pub type SharedAgent = Arc<Agent>;
@@ -114,14 +142,16 @@ impl Agent {
                 chat_open: false,
                 last_activity: Instant::now(),
                 req_counter: 0,
-                pi_commands: None,
-                pi_models: None,
-                pi_model_now: String::new(),
+                answers: HashMap::new(),
+                pi_acts: HashMap::new(),
+                claude_init: None,
+                acp: Default::default(),
                 own_writes: HashMap::new(),
             }),
             emit,
             outbox: Mutex::new(None),
             outbox_ready: std::sync::Condvar::new(),
+            heard: std::sync::Condvar::new(),
         });
         // Sends waiting words a frame after the first of them arrives.
         let weak = Arc::downgrade(&agent);
@@ -283,17 +313,23 @@ impl Agent {
         }
     }
 
-    pub fn select(&self, sel: Selection) -> Snapshot {
+    pub fn select(self: &Arc<Self>, sel: Selection) -> Snapshot {
         let mut g = lock(&self.inner);
+        self.reselect(&mut g, sel);
+        snapshot(&g)
+    }
+
+    /// Switch to another project, agent or conversation (`/new` and `/resume` too).
+    fn reselect(self: &Arc<Self>, g: &mut Inner, sel: Selection) {
         if g.proc.is_some() {
-            note_own_write(&mut g);
+            note_own_write(g);
         }
-        self.stop_proc(&mut g);
+        self.stop_proc(g);
         g.busy = false;
         g.sel = sel;
         g.cfg.last = g.sel.clone();
         config::save(&g.cfg);
-        self.load_selection_history(&mut g);
+        self.load_selection_history(g);
         if !g.sel.conversation.is_empty() {
             let kind = crate::setup::conversation_kind(&g.cfg, &g.sel.agent);
             let mtime = sessions::conversation_mtime(kind, &g.sel.worktree, &g.sel.conversation).unwrap_or(0);
@@ -301,14 +337,19 @@ impl Agent {
             if mtime == 0 || luna_wrote_last(mtime, g.own_writes.get(&g.sel.conversation).copied()) {
                 // nothing to warn about: it's quiet, or the last word in it was Luna's
             } else if age_ms < 120_000 {
-                self.push(&mut g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
+                self.push(g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
             } else if age_ms < 12 * 3_600_000 && crate::util::orca_running() {
                 // Orca keeps agent sessions open in the background, so a quiet file can still be in use.
-                self.push(&mut g, "info", "Orca is open. If this conversation is also open in an Orca tab, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
+                self.push(g, "info", "Orca is open. If this conversation is also open in an Orca tab, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
             }
         }
-        self.emit_reset(&g);
-        snapshot(&g)
+        self.emit_reset(g);
+        // an ACP agent tells its own conversation's story: open it, and it plays it back
+        if proto_of(&g.cfg, &g.sel.agent) == Proto::Acp && !g.sel.conversation.is_empty() {
+            if let Err(e) = self.spawn(g) {
+                self.push(g, "error", e, Value::Null);
+            }
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -367,51 +408,55 @@ impl Agent {
         if !std::path::Path::new(&sel.worktree).is_dir() {
             return Err(format!("Folder not found: {}", sel.worktree));
         }
-        if sel.agent.starts_with("custom:") {
-            return Err("This agent runs one message at a time.".into());
-        }
-        let (exe_name, override_path) = match sel.agent.as_str() {
-            "pi" => ("pi", g.cfg.pi_path.clone()),
-            _ => ("claude", g.cfg.claude_path.clone()),
-        };
-        let exe = find_executable(exe_name, &override_path).ok_or_else(|| {
-            format!("Couldn't find `{exe_name}`. Install it, or set its full path in Settings.")
-        })?;
-
+        let proto = proto_of(&g.cfg, &sel.agent);
+        let options = g.cfg.options(&sel.agent);
+        let opt = |k: &str| options.get(k).filter(|v| !v.is_empty());
         let mut args: Vec<String> = vec![];
-        if sel.agent == "pi" {
+        let cmd = match proto {
+            Proto::OneShot => return Err("This agent runs one message at a time.".into()),
+            Proto::Acp => {
+                let def = self.custom_def(g)?;
+                args = crate::util::split_args(&def.args);
+                let mut c = Command::new(find_program(&def)?);
+                c.env("NO_COLOR", "1");
+                c
+            }
+            Proto::Pi | Proto::Claude => {
+                let (name, path) = if proto == Proto::Pi { ("pi", &g.cfg.pi_path) } else { ("claude", &g.cfg.claude_path) };
+                let exe = find_executable(name, path).ok_or_else(|| format!("Couldn't find `{name}`. Install it, or set its full path in Settings."))?;
+                Command::new(exe)
+            }
+        };
+        if proto == Proto::Pi {
             args.extend(["--mode", "rpc"].map(String::from));
-            // the model you chose with /model (provider and id apart: an id can hold a ':')
-            if let Some((provider, model)) = g.cfg.pi_model.split_once('/') {
+            // what you chose before (provider and id apart: an id can hold a ':')
+            if let Some((provider, model)) = opt("model").and_then(|m| m.split_once('/')) {
                 args.extend(["--provider", provider, "--model", model].map(String::from));
             }
-            if !sel.conversation.is_empty() {
-                args.push("--session".into());
-                args.push(sel.conversation.clone());
+            if let Some(level) = opt("thinking") {
+                args.extend(["--thinking".into(), level.clone()]);
             }
-        } else {
-            args.extend(
-                ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-                    .map(String::from),
-            );
+            if !sel.conversation.is_empty() {
+                args.extend(["--session".into(), sel.conversation.clone()]);
+            }
+        } else if proto == Proto::Claude {
+            args.extend(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"].map(String::from));
             match g.cfg.claude_permission_mode.as_str() {
                 "bypass" => args.push("--dangerously-skip-permissions".into()),
-                "acceptEdits" => {
-                    args.extend(["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"].map(String::from))
-                }
+                "acceptEdits" => args.extend(["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"].map(String::from)),
                 _ => args.extend(["--permission-prompt-tool", "stdio"].map(String::from)),
             }
-            if !g.cfg.claude_model.is_empty() {
-                args.push("--model".into());
-                args.push(g.cfg.claude_model.clone());
+            for key in ["model", "effort"] {
+                if let Some(v) = opt(key) {
+                    args.extend([format!("--{key}"), v.clone()]);
+                }
             }
             if !sel.conversation.is_empty() {
-                args.push("--resume".into());
-                args.push(sel.conversation.clone());
+                args.extend(["--resume".into(), sel.conversation.clone()]);
             }
         }
-
-        let mut child = start_piped(Command::new(&exe), &args, &sel.worktree).map_err(|e| format!("Couldn't start {}: {e}", exe.display()))?;
+        let mut child = start_piped(cmd, &args, &sel.worktree)
+            .map_err(|e| format!("Couldn't start {}: {e}", g.cfg.agent_name(&sel.agent)))?;
 
         g.generation += 1;
         let gen = g.generation;
@@ -423,7 +468,6 @@ impl Agent {
         // stdout: one JSON record per line.
         {
             let me = self.clone();
-            let kind = sel.agent.clone();
             std::thread::spawn(move || {
                 let mut r = BufReader::new(stdout);
                 let mut line = Vec::new();
@@ -432,13 +476,8 @@ impl Agent {
                     match r.read_until(b'\n', &mut line) {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
-                            let s = String::from_utf8_lossy(&line);
-                            let s = s.trim();
-                            if s.is_empty() {
-                                continue;
-                            }
-                            if let Ok(v) = serde_json::from_str::<Value>(s) {
-                                me.on_record(gen, &kind, v);
+                            if let Ok(v) = serde_json::from_slice::<Value>(line.trim_ascii()) {
+                                me.on_record(gen, proto, v);
                             }
                         }
                     }
@@ -447,15 +486,61 @@ impl Agent {
             });
         }
 
-        g.proc = Some(Proc { kind: sel.agent.clone(), started_ms: now_ms(), child, stdin, stderr_tail });
-        g.pi_commands = None;
-        g.pi_models = None;
-        g.pi_model_now.clear();
-        if sel.agent == "pi" {
-            // Ask Pi which session file it is using, so we can resume it later.
-            let _ = write_line(g, &json!({ "id": "luna-state", "type": "get_state" }));
+        g.proc = Some(Proc { proto, child, stdin, stderr_tail });
+        g.answers.clear();
+        g.pi_acts.clear();
+        g.claude_init = None;
+        g.acp = Default::default();
+        match proto {
+            // which session file Pi is using, so it can be resumed later
+            Proto::Pi => write_line(g, &json!({ "id": "luna-state", "type": "get_state" }))?,
+            // what Claude Code can do: its commands and models
+            Proto::Claude => write_line(g, &json!({ "type": "control_request", "request_id": "luna-init", "request": { "subtype": "initialize" } }))?,
+            Proto::Acp => self.acp_start(g)?,
+            Proto::OneShot => {}
         }
         Ok(())
+    }
+
+    /// The agent you added that's chosen now.
+    fn custom_def(&self, g: &Inner) -> Result<CustomAgent, String> {
+        let id = g.sel.agent.trim_start_matches("custom:");
+        g.cfg.custom_agents.iter().find(|a| a.id == id).cloned().ok_or_else(|| "That agent was removed. Pick another one.".into())
+    }
+
+    /// Wait (up to `secs`) until the agent has said what `f` looks for.
+    fn wait_for<T>(&self, secs: u64, mut f: impl FnMut(&mut Inner) -> Option<T>) -> Option<T> {
+        let until = Instant::now() + Duration::from_secs(secs);
+        let mut g = lock(&self.inner);
+        loop {
+            if let Some(v) = f(&mut g) {
+                return Some(v);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            g = self.heard.wait_timeout(g, left).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+
+    /// Ask the agent something and wait for its answer (starting it if it isn't running).
+    /// `write` sends the request with the id it's given.
+    fn ask(self: &Arc<Self>, write: impl FnOnce(&mut Inner, &str) -> Result<(), String>) -> Result<Value, String> {
+        let key = {
+            let mut g = lock(&self.inner);
+            if g.proc.is_none() {
+                self.spawn(&mut g)?;
+            }
+            g.req_counter += 1;
+            let key = format!("luna-q-{}", g.req_counter);
+            write(&mut g, &key)?;
+            key
+        };
+        self.wait_for(20, |g| g.answers.remove(&key)).ok_or_else(|| {
+            let g = lock(&self.inner);
+            format!("{} didn't answer in time.", g.cfg.spoken_name(&g.sel.agent))
+        })
     }
 
     pub fn send(self: &Arc<Self>, text: String) -> Result<(), String> {
@@ -467,166 +552,227 @@ impl Agent {
         if g.busy {
             return Err("Still working · press Stop first".into());
         }
-        if g.sel.agent.starts_with("custom:") {
-            self.push(&mut g, "user", text.clone(), Value::Null);
-            if let Err(e) = self.run_custom(&mut g, &text) {
-                self.push(&mut g, "error", e.clone(), Value::Null);
-                self.emit_status(&g);
-                return Err(e);
-            }
-            g.busy = true;
-            g.streaming = None;
-            g.last_activity = Instant::now();
-            self.emit_status(&g);
-            return Ok(());
-        }
-        if g.proc.is_none() {
-            if let Err(e) = self.spawn(&mut g) {
-                self.push(&mut g, "error", e.clone(), Value::Null);
-                return Err(e);
-            }
-        }
+        let proto = proto_of(&g.cfg, &g.sel.agent);
         self.push(&mut g, "user", text.clone(), Value::Null);
-        g.req_counter += 1;
-        let record = if g.proc.as_ref().map(|p| p.kind.as_str()) == Some("pi") {
-            json!({ "id": format!("luna-{}", g.req_counter), "type": "prompt", "message": text })
+        let result = if proto == Proto::OneShot {
+            self.run_custom(&mut g, &text)
+        } else if let Err(e) = if g.proc.is_none() { self.spawn(&mut g) } else { Ok(()) } {
+            Err(e)
         } else {
-            json!({ "type": "user", "message": { "role": "user", "content": text } })
+            match command_in(&text) {
+                // a command Luna carries out with the agent (Pi's built-ins, an ACP agent's settings)
+                Some((name, arg)) if proto == Proto::Pi && PI_COMMANDS.iter().any(|c| c.0 == name) => self.pi_command(&mut g, name, arg),
+                Some((name, arg)) if proto == Proto::Acp && acp::setting(&g.acp, name).is_some() => self.acp_set(&mut g, name, arg),
+                // everything else is the agent's own: it runs it, skills and all
+                command => {
+                    if let (Proto::Claude, Some((name, arg))) = (proto, command) {
+                        remember_claude_choice(&mut g, name, arg);
+                    }
+                    let sent = self.prompt(&mut g, proto, &text);
+                    if sent.is_err() {
+                        self.stop_proc(&mut g); // it stopped listening: start afresh next time
+                    }
+                    sent
+                }
+            }
         };
-        if let Err(e) = write_line(&mut g, &record) {
-            self.stop_proc(&mut g);
-            let msg = format!("Couldn't talk to the agent ({e}). Try again.");
-            self.push(&mut g, "error", msg.clone(), Value::Null);
+        if let Err(e) = result {
+            self.push(&mut g, "error", e.clone(), Value::Null);
             self.emit_status(&g);
-            return Err(msg);
+            return Err(e);
         }
-        g.busy = true;
-        g.streaming = None;
         g.last_activity = Instant::now();
         self.emit_status(&g);
         Ok(())
     }
 
-    /// The skills and commands you can run here by typing "/" (what the agent itself
-    /// reports for Pi; Claude Code's skill and command folders for Claude).
-    pub fn commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
-        let (agent, cwd) = {
-            let g = lock(&self.inner);
-            (g.sel.agent.clone(), g.sel.worktree.clone())
+    /// Your message, to the agent.
+    fn prompt(&self, g: &mut Inner, proto: Proto, text: &str) -> Result<(), String> {
+        g.req_counter += 1;
+        let record = match proto {
+            Proto::Pi => json!({ "id": format!("luna-{}", g.req_counter), "type": "prompt", "message": text }),
+            Proto::Acp => return self.acp_prompt(g, text).map(|_| g.busy = true),
+            _ => json!({ "type": "user", "message": { "role": "user", "content": text } }),
         };
-        match agent.as_str() {
-            "pi" => {
-                {
-                    let mut g = lock(&self.inner);
-                    if let Some(c) = &g.pi_commands {
-                        return Ok(c.clone());
-                    }
-                    if g.proc.is_none() {
-                        self.spawn(&mut g)?;
-                    }
-                    write_line(&mut g, &json!({ "id": "luna-commands", "type": "get_commands" }))?;
-                }
-                // Pi answers within a moment (a little longer if it was just started)
-                for _ in 0..120 {
-                    std::thread::sleep(Duration::from_millis(50));
-                    if let Some(c) = &lock(&self.inner).pi_commands {
-                        return Ok(c.clone());
-                    }
-                }
-                Err("Pi didn't list its skills in time.".into())
-            }
-            "claude" => Ok(claude_commands(std::path::Path::new(&cwd), dirs::home_dir().as_deref())),
-            _ => Ok(vec![]),
+        write_line(g, &record).map_err(|e| format!("Couldn't talk to the agent ({e}). Try again."))?;
+        g.busy = true;
+        g.streaming = None;
+        Ok(())
+    }
+
+    /// Everything you can type "/" for with the agent you're talking to, as it describes it:
+    /// `{name, description, hint, choices?: [{value, name, detail}], current?}`.
+    pub fn commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
+        let proto = { let g = lock(&self.inner); proto_of(&g.cfg, &g.sel.agent) };
+        match proto {
+            Proto::Pi => self.pi_commands(),
+            Proto::Claude => self.claude_commands(),
+            Proto::Acp => self.acp_commands(),
+            Proto::OneShot => Ok(vec![]),
         }
     }
 
-    /// The models the chosen agent can use, and the one it's using ("" = its default).
-    pub fn models(self: &Arc<Self>) -> Result<Value, String> {
-        let agent = lock(&self.inner).sel.agent.clone();
-        match agent.as_str() {
-            "claude" => {
-                let now = lock(&self.inner).cfg.claude_model.clone();
-                // Claude Code's names for its models: each always means the latest of its kind
-                let models: Vec<Value> = CLAUDE_MODELS.iter().map(|(id, name, detail)| json!({ "id": id, "name": name, "detail": detail })).collect();
-                Ok(json!({ "current": if now.is_empty() { "default".to_string() } else { now }, "models": models }))
+    fn claude_commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
+        {
+            let mut g = lock(&self.inner);
+            if g.proc.is_none() {
+                self.spawn(&mut g)?;
             }
-            "pi" => {
-                {
-                    let mut g = lock(&self.inner);
-                    if g.pi_models.is_none() {
-                        if g.proc.is_none() {
-                            self.spawn(&mut g)?;
-                        }
-                        write_line(&mut g, &json!({ "id": "luna-models", "type": "get_available_models" }))?;
-                    }
-                }
-                for _ in 0..160 {
-                    {
-                        let g = lock(&self.inner);
-                        if let Some(m) = &g.pi_models {
-                            let now = if g.pi_model_now.is_empty() { g.cfg.pi_model.clone() } else { g.pi_model_now.clone() };
-                            return Ok(json!({ "current": now, "models": m }));
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err("Pi didn't list its models in time.".into())
-            }
-            _ => Err("Choose this agent's model in its own settings.".into()),
         }
+        let init = self.wait_for(20, |g| g.claude_init.clone()).ok_or("Claude Code didn't list its commands in time.")?;
+        let options = lock(&self.inner).cfg.options("claude");
+        Ok(init["commands"].as_array().into_iter().flatten().map(|c| claude_command(c, &init, &options)).collect())
     }
 
-    /// Use another model from now on (and next time too). Pi switches on the spot; Claude
-    /// Code starts again on it with your next message, in the same conversation.
-    pub fn set_model(&self, id: &str) -> Result<(), String> {
-        let mut g = lock(&self.inner);
-        if g.busy {
-            return Err("Still working · change the model once she's done".into());
-        }
-        match g.sel.agent.clone().as_str() {
-            "claude" => {
-                let name = CLAUDE_MODELS.iter().find(|m| m.0 == id).map(|m| m.1).ok_or("Claude Code doesn't have that model.")?;
-                g.cfg.claude_model = if id == "default" { String::new() } else { id.to_string() };
-                config::save(&g.cfg);
-                self.stop_proc(&mut g);
-                self.push(&mut g, "info", format!("Claude Code uses {name} from now on."), Value::Null);
-                self.emit_status(&g);
-            }
-            "pi" => {
-                let (provider, model) = id.split_once('/').ok_or("Pi doesn't have that model.")?;
-                g.cfg.pi_model = id.to_string();
-                config::save(&g.cfg);
-                if g.proc.is_some() {
-                    // Pi answers with the model (or why not), and Luna says so then
-                    write_line(&mut g, &json!({ "id": "luna-set-model", "type": "set_model", "provider": provider, "modelId": model }))?;
-                } else {
-                    let name = model_name(g.pi_models.as_deref(), id);
-                    g.pi_model_now = id.to_string();
-                    self.push(&mut g, "info", format!("Pi uses {name} from now on."), Value::Null);
+    fn pi_commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
+        let pi = |ty: &str| {
+            let ty = ty.to_string();
+            self.ask(move |g, id| write_line(g, &json!({ "id": id, "type": ty })))
+                .and_then(|v| if v["success"].as_bool() == Some(true) { Ok(v["data"].clone()) } else { Err(v["error"].as_str().unwrap_or("Pi said no.").to_string()) })
+        };
+        let state = pi("get_state")?;
+        let models = pi("get_available_models")?;
+        let levels = pi("get_available_thinking_levels").unwrap_or(Value::Null);
+        let own = pi("get_commands")?;
+        let (cwd, conversation) = { let g = lock(&self.inner); (g.sel.worktree.clone(), g.sel.conversation.clone()) };
+        let mut list: Vec<Value> = PI_COMMANDS
+            .iter()
+            .map(|(name, hint, description)| {
+                let mut c = json!({ "name": name, "description": description, "hint": hint });
+                let choices: Option<(Vec<Value>, String)> = match *name {
+                    "model" => Some((
+                        models["models"].as_array().into_iter().flatten().map(|m| json!({ "value": pi_model_id(m), "name": m["name"].as_str().unwrap_or(""), "detail": m["provider"] })).collect(),
+                        pi_model_id(&state["model"]),
+                    )),
+                    "thinking" => Some((
+                        levels["levels"].as_array().into_iter().flatten().map(|l| json!({ "value": l, "name": l })).collect(),
+                        state["thinkingLevel"].as_str().unwrap_or("").to_string(),
+                    )),
+                    "resume" => Some((
+                        sessions::list_conversations("pi", &cwd).into_iter().map(|c| json!({ "value": c.id, "name": c.title })).collect(),
+                        conversation.clone(),
+                    )),
+                    _ => None,
+                };
+                if let Some((choices, current)) = choices {
+                    c["choices"] = json!(choices);
+                    c["current"] = json!(current);
                 }
+                c
+            })
+            .collect();
+        for c in own["commands"].as_array().into_iter().flatten() {
+            list.push(json!({ "name": c["name"], "description": c["description"].as_str().unwrap_or(""), "hint": "" }));
+        }
+        Ok(list)
+    }
+
+    /// One of Pi's built-in commands, as its RPC call; how it went comes back in `on_pi`.
+    fn pi_command(self: &Arc<Self>, g: &mut Inner, name: &str, arg: &str) -> Result<(), String> {
+        let sel = g.sel.clone();
+        let rec = match (name, arg) {
+            ("new", _) | ("resume", _) if name == "new" || !arg.is_empty() => {
+                self.reselect(g, Selection { conversation: if name == "new" { String::new() } else { arg.to_string() }, ..sel });
+                return Ok(());
             }
-            _ => return Err("Choose this agent's model in its own settings.".into()),
+            ("resume", _) => return Err("Pick one: type /resume and choose a conversation.".into()),
+            ("model", m) => {
+                let (provider, model) = m.split_once('/').ok_or("Pick a model: type /model and choose one.")?;
+                json!({ "type": "set_model", "provider": provider, "modelId": model })
+            }
+            ("thinking", "") => return Err("Pick a level: type /thinking and choose one.".into()),
+            ("thinking", level) => json!({ "type": "set_thinking_level", "level": level }),
+            ("compact", "") => json!({ "type": "compact" }),
+            ("compact", how) => json!({ "type": "compact", "customInstructions": how }),
+            ("name", "") => json!({ "type": "get_state" }),
+            ("name", n) => json!({ "type": "set_session_name", "name": n }),
+            ("session", _) => json!({ "type": "get_session_stats" }),
+            ("copy", _) => json!({ "type": "get_last_assistant_text" }),
+            ("export", "") => json!({ "type": "export_html" }),
+            ("export", path) => json!({ "type": "export_html", "outputPath": path }),
+            ("clone", _) => json!({ "type": "clone" }),
+            _ => return Err(format!("Pi can't /{name} here.")),
+        };
+        g.req_counter += 1;
+        let id = format!("luna-act-{}", g.req_counter);
+        let mut rec = rec;
+        rec["id"] = json!(id);
+        write_line(g, &rec)?;
+        g.pi_acts.insert(id, format!("{name} {arg}").trim().to_string());
+        // compacting takes a while (it's a summary by the model)
+        if name == "compact" {
+            g.busy = true;
         }
         Ok(())
     }
 
+    /// How one of Pi's built-in commands went.
+    fn pi_command_done(&self, g: &mut Inner, act: &str, v: &Value) {
+        let (name, arg) = act.split_once(' ').unwrap_or((act, ""));
+        if v["success"].as_bool() != Some(true) {
+            let why = v["error"].as_str().unwrap_or("Pi couldn't do that.").to_string();
+            self.push(g, "error", why, Value::Null);
+            if name == "compact" {
+                self.finish_turn(g);
+            }
+            return;
+        }
+        let d = &v["data"];
+        let mut meta = Value::Null;
+        let said = match name {
+            "model" => {
+                remember_choice(g, "model", arg);
+                format!("Pi uses {} from now on.", d["name"].as_str().unwrap_or(arg))
+            }
+            "thinking" => {
+                remember_choice(g, "thinking", arg);
+                format!("Pi thinks at {arg} from now on.")
+            }
+            "compact" => {
+                self.finish_turn(g);
+                match (d["tokensBefore"].as_u64(), d["estimatedTokensAfter"].as_u64()) {
+                    (Some(a), Some(b)) => format!("Compacted the conversation: {} down to about {} tokens.", tokens(a), tokens(b)),
+                    _ => "Compacted the conversation.".into(),
+                }
+            }
+            "name" if arg.is_empty() => match d["sessionName"].as_str() {
+                Some(n) => format!("This conversation is named \u{201c}{n}\u{201d}."),
+                None => "This conversation has no name yet. Type /name and one to give it one.".into(),
+            },
+            "name" => format!("Named this conversation \u{201c}{arg}\u{201d}."),
+            "session" => session_stats(d),
+            "copy" => match d["text"].as_str() {
+                Some(t) => {
+                    meta = json!({ "copy": t });
+                    "Copied the last reply.".into()
+                }
+                None => "There's no reply to copy yet.".into(),
+            },
+            "export" => format!("Saved the conversation to {}", d["path"].as_str().unwrap_or("a file")),
+            "clone" if d["cancelled"] == true => "Pi didn't make the copy.".into(),
+            "clone" => {
+                // carry on in the copy: Pi says which file it is
+                let _ = write_line(g, &json!({ "id": "luna-state", "type": "get_state" }));
+                "Carrying on in a copy of this conversation.".into()
+            }
+            _ => return,
+        };
+        self.push(g, "info", said, meta);
+    }
+
     pub fn interrupt(&self) {
         let mut g = lock(&self.inner);
-        if g.proc.is_none() {
-            return;
-        }
-        if g.proc.as_ref().map(|p| p.kind.starts_with("custom:")).unwrap_or(false) {
-            // one-shot agents: stopping means ending the process
-            self.stop_proc(&mut g);
-            self.push(&mut g, "info", "Stopped.".into(), Value::Null);
-            self.finish_turn(&mut g);
-            return;
-        }
-        let is_pi = g.proc.as_ref().map(|p| p.kind == "pi").unwrap_or(false);
-        let rec = if is_pi {
-            json!({ "type": "abort" })
-        } else {
-            json!({ "type": "control_request", "request_id": format!("luna-int-{}", now_ms()), "request": { "subtype": "interrupt" } })
+        let Some(proto) = g.proc.as_ref().map(|p| p.proto) else { return };
+        let rec = match proto {
+            Proto::OneShot => {
+                // one-shot agents: stopping means ending the process
+                self.stop_proc(&mut g);
+                self.push(&mut g, "info", "Stopped.".into(), Value::Null);
+                return self.finish_turn(&mut g);
+            }
+            Proto::Acp => return self.acp_cancel(&mut g),
+            Proto::Pi => json!({ "type": "abort" }),
+            Proto::Claude => json!({ "type": "control_request", "request_id": format!("luna-int-{}", now_ms()), "request": { "subtype": "interrupt" } }),
         };
         if write_line(&mut g, &rec).is_err() {
             self.stop_proc(&mut g);
@@ -636,28 +782,24 @@ impl Agent {
 
     pub fn answer_permission(&self, request_id: &str, decision: &str) -> Result<(), String> {
         let mut g = lock(&self.inner);
-        let Some((input, suggestions)) = g.pending_perms.remove(request_id) else {
+        let Some(how) = g.pending_perms.remove(request_id) else {
             return Err("That request has already been answered or expired.".into());
         };
-        let response = if decision == "deny" {
-            json!({ "behavior": "deny", "message": "The user said no to this action from Luna." })
-        } else if decision == "always" && suggestions.is_array() {
-            json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions })
+        if how["acp"] == true {
+            self.acp_answer(&mut g, &how, decision)?;
         } else {
-            json!({ "behavior": "allow", "updatedInput": input })
-        };
-        let rec = json!({
-            "type": "control_response",
-            "response": { "subtype": "success", "request_id": request_id, "response": response }
-        });
-        write_line(&mut g, &rec)?;
+            let (input, suggestions) = (&how["input"], &how["suggestions"]);
+            let response = if decision == "deny" {
+                json!({ "behavior": "deny", "message": "The user said no to this action from Luna." })
+            } else if decision == "always" && suggestions.is_array() {
+                json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions })
+            } else {
+                json!({ "behavior": "allow", "updatedInput": input })
+            };
+            write_line(&mut g, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } }))?;
+        }
         g.last_activity = Instant::now();
-        let item_id = g
-            .items
-            .iter()
-            .rev()
-            .find(|i| i.role == "permission" && i.meta.get("requestId").and_then(|r| r.as_str()) == Some(request_id))
-            .map(|i| i.id);
+        let item_id = g.items.iter().rev().find(|i| i.role == "permission" && i.meta["requestId"] == request_id).map(|i| i.id);
         if let Some(id) = item_id {
             let status = if decision == "deny" { "denied" } else { "allowed" };
             self.update(&mut g, id, |i| i.meta["status"] = json!(status));
@@ -672,26 +814,9 @@ impl Agent {
         if sel.worktree.is_empty() || !std::path::Path::new(&sel.worktree).is_dir() {
             return Err("Pick a project first.".into());
         }
-        let id = sel.agent.trim_start_matches("custom:");
-        let def = g
-            .cfg
-            .custom_agents
-            .iter()
-            .find(|a| a.id == id)
-            .cloned()
-            .ok_or("That agent was removed. Pick another one.")?;
-        // a tool installed since Luna started is found too
-        crate::setup::refresh_path();
-        let exe = crate::util::find_command(&def.command)
-            .ok_or_else(|| format!("{} isn't installed yet. Install it from Settings → Your agents.", def.name))?;
+        let def = self.custom_def(g)?;
+        let exe = find_program(&def)?;
         let mut args = crate::util::split_args(&def.args);
-        // Codex keeps conversations: carry on with the one you're in. `resume <id>` goes
-        // after Codex's own options and right before your message (it takes no options).
-        if crate::setup::program(&def) == "codex" && !sel.conversation.is_empty() && args.first().map(|a| a == "exec").unwrap_or(false) {
-            let at = args.iter().position(|a| a.contains("{prompt}")).unwrap_or(args.len());
-            args.splice(at..at, ["resume".to_string(), sel.conversation.clone()]);
-        }
-        let via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
         for a in args.iter_mut() {
             *a = a.replace("{prompt}", text);
         }
@@ -703,14 +828,7 @@ impl Agent {
         let gen = g.generation;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
-        let mut stdin = child.stdin.take();
-        if let Some(si) = stdin.as_mut() {
-            if via_stdin {
-                let _ = si.write_all(text.as_bytes());
-                let _ = si.write_all(b"\n");
-            }
-        }
-        drop(stdin); // nothing more to say: close input so the agent knows the message is complete
+        drop(child.stdin.take()); // the message is in its arguments: nothing to type in
         let stderr_tail = keep_tail(stderr);
         {
             let me = self.clone();
@@ -739,7 +857,9 @@ impl Agent {
                 me.on_exit(gen);
             });
         }
-        g.proc = Some(Proc { kind: sel.agent.clone(), started_ms: now_ms(), child, stdin: None, stderr_tail });
+        g.proc = Some(Proc { proto: Proto::OneShot, child, stdin: None, stderr_tail });
+        g.busy = true;
+        g.streaming = None;
         Ok(())
     }
 
@@ -770,17 +890,11 @@ impl Agent {
         let Some(mut p) = g.proc.take() else { return };
         let code = p.child.wait().ok().and_then(|s| s.code());
         let tail = p.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default();
-        if p.kind.starts_with("custom:") {
+        if p.proto == Proto::OneShot {
             // a one-shot agent finished its message
             let replied = g.streaming.is_some();
             if let Some(id) = g.streaming {
                 self.update(&mut g, id, |i| i.text = i.text.trim_end().to_string());
-            }
-            // its first message started a conversation (Codex): keep going in that one
-            if code == Some(0) && g.sel.conversation.is_empty() && crate::setup::conversation_kind(&g.cfg, &p.kind) == "codex" {
-                if let Some(id) = sessions::newest_codex_conversation(&g.sel.worktree, p.started_ms) {
-                    self.remember_conversation(&mut g, id);
-                }
             }
             if code != Some(0) || !replied {
                 let detail = one_line(crate::util::strip_ansi(tail.trim()).trim(), 400);
@@ -813,17 +927,20 @@ impl Agent {
         self.emit_status(&g);
     }
 
-    fn on_record(&self, gen: u64, kind: &str, v: Value) {
+    fn on_record(self: &Arc<Self>, gen: u64, proto: Proto, v: Value) {
         let mut g = lock(&self.inner);
         if g.generation != gen {
             return;
         }
         g.last_activity = Instant::now();
-        if kind == "pi" {
-            self.on_pi(&mut g, v);
-        } else {
-            self.on_claude(&mut g, v);
+        match proto {
+            Proto::Pi => self.on_pi(&mut g, v),
+            Proto::Claude => self.on_claude(&mut g, v),
+            Proto::Acp => self.on_acp(&mut g, v),
+            Proto::OneShot => {}
         }
+        // whoever is waiting for what it said (see `wait_for`)
+        self.heard.notify_all();
     }
 
     fn remember_conversation(&self, g: &mut Inner, id: String) {
@@ -864,9 +981,15 @@ impl Agent {
                 }
             }
             "assistant" if !from_subagent => {
+                // the answer to one of its own commands (/context, /usage…) arrives whole
+                let whole = v["message"]["model"] == "<synthetic>";
                 if let Some(blocks) = v["message"]["content"].as_array() {
                     for b in blocks {
-                        if b["type"] == "tool_use" {
+                        if whole && b["type"] == "text" {
+                            if let Some(t) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                                self.push(g, "assistant", t.to_string(), Value::Null);
+                            }
+                        } else if b["type"] == "tool_use" {
                             let name = b["name"].as_str().unwrap_or("tool");
                             let text = sessions::tool_summary(name, &b["input"]);
                             let id = self.push(g, "tool", text, Value::Null);
@@ -902,7 +1025,7 @@ impl Agent {
                             text = format!("{text}\n{}", one_line(d, 160));
                         }
                     }
-                    g.pending_perms.insert(request_id.clone(), (input, suggestions.clone()));
+                    g.pending_perms.insert(request_id.clone(), json!({ "input": input, "suggestions": suggestions }));
                     self.push(
                         g,
                         "permission",
@@ -921,6 +1044,10 @@ impl Agent {
                     });
                     let _ = write_line(g, &rec);
                 }
+            }
+            // what it said about itself when Luna asked (`initialize`): its commands and models
+            "control_response" if v["response"]["request_id"] == "luna-init" => {
+                g.claude_init = Some(v["response"]["response"].clone());
             }
             "control_cancel_request" => {
                 if let Some(id) = v["request_id"].as_str() {
@@ -968,29 +1095,16 @@ impl Agent {
             "response" => {
                 let cmd = v["command"].as_str().unwrap_or("");
                 let ok = v["success"].as_bool().unwrap_or(false);
-                if cmd == "get_commands" && ok {
-                    g.pi_commands = Some(v["data"]["commands"].as_array().cloned().unwrap_or_default());
-                } else if cmd == "get_available_models" && ok {
-                    g.pi_models = Some(v["data"]["models"].as_array().map(|a| a.iter().map(pi_model).collect()).unwrap_or_default());
-                } else if cmd == "set_model" {
-                    if ok {
-                        g.pi_model_now = pi_model(&v["data"])["id"].as_str().unwrap_or("").to_string();
-                        let name = pi_model(&v["data"])["name"].as_str().unwrap_or("that model").to_string();
-                        self.push(g, "info", format!("Pi uses {name} from now on."), Value::Null);
-                    } else {
-                        // not saved after all: Pi keeps the one it had
-                        g.cfg.pi_model = g.pi_model_now.clone();
-                        config::save(&g.cfg);
-                        let why = v["error"].as_str().unwrap_or("Pi couldn't switch to that model.").to_string();
-                        self.push(g, "error", why, Value::Null);
-                    }
-                } else if cmd == "get_state" && ok {
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                if cmd == "get_state" && ok {
                     if let Some(f) = v["data"]["sessionFile"].as_str() {
                         self.remember_conversation(g, f.to_string());
                     }
-                    if v["data"]["model"].is_object() {
-                        g.pi_model_now = pi_model(&v["data"]["model"])["id"].as_str().unwrap_or("").to_string();
-                    }
+                }
+                if id.starts_with("luna-q-") {
+                    g.answers.insert(id, v);
+                } else if let Some(act) = g.pi_acts.remove(&id) {
+                    self.pi_command_done(g, &act, &v);
                 } else if cmd == "prompt" {
                     if !ok {
                         let msg = v["error"].as_str().unwrap_or("Pi rejected the message.").to_string();
@@ -1083,26 +1197,102 @@ impl Agent {
     }
 }
 
-/// Claude Code's model names: (what it takes, what Luna shows, a few words about it).
-const CLAUDE_MODELS: &[(&str, &str, &str)] = &[
-    ("default", "Default", "Claude Code's own choice"),
-    ("opus", "Opus", "the most capable"),
-    ("sonnet", "Sonnet", "fast and capable"),
-    ("haiku", "Haiku", "the quickest"),
+/// Pi's built-in commands that work outside its own terminal: (name, what it takes, what
+/// it does), in Pi's words. Each is carried out with Pi's RPC call for it.
+const PI_COMMANDS: &[(&str, &str, &str)] = &[
+    ("model", "[provider/model]", "Select a model"),
+    ("thinking", "[level]", "Set the thinking level"),
+    ("new", "", "Start a new session"),
+    ("resume", "", "Resume another session"),
+    ("name", "[name]", "Set the session display name, or show the current name when omitted"),
+    ("session", "", "Show current session information and statistics"),
+    ("compact", "[instructions]", "Compact the current context, optionally with custom instructions"),
+    ("clone", "", "Duplicate the current session at its current position"),
+    ("copy", "", "Copy the last assistant message"),
+    ("export", "[path]", "Export the session as HTML"),
 ];
 
-/// One of Pi's models as Luna lists it: {id: "provider/model", name, detail: provider}.
-fn pi_model(m: &Value) -> Value {
-    let (provider, id) = (m["provider"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""));
-    json!({ "id": format!("{provider}/{id}"), "name": m["name"].as_str().unwrap_or(id), "detail": provider })
+/// A command you typed: "/name what follows" -> ("name", "what follows").
+fn command_in(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix('/')?;
+    let (name, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (!name.is_empty()).then(|| (name, arg.trim()))
 }
 
-fn model_name(models: Option<&[Value]>, id: &str) -> String {
-    models
-        .and_then(|ms| ms.iter().find(|m| m["id"] == id))
-        .and_then(|m| m["name"].as_str())
-        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id))
-        .to_string()
+/// Keep a choice you made with the agent's own command, so it's the same next time.
+fn remember_choice(g: &mut Inner, key: &str, value: &str) {
+    let agent = g.sel.agent.clone();
+    g.cfg.agent_options.entry(agent).or_default().insert(key.to_string(), value.to_string());
+    config::save(&g.cfg);
+}
+
+/// Claude Code keeps /model and /effort for the session; Luna keeps them for next time
+/// too, once she knows them to be among its own choices.
+fn remember_claude_choice(g: &mut Inner, name: &str, arg: &str) {
+    let Some(init) = g.claude_init.clone() else { return };
+    let known = init["commands"].as_array().into_iter().flatten().find(|c| c["name"] == name).map(|c| claude_command(c, &init, &Default::default()));
+    if known.map(|c| c["choices"].as_array().into_iter().flatten().any(|o| o["value"] == arg)).unwrap_or(false) && ["model", "effort"].contains(&name) {
+        remember_choice(g, name, arg);
+    }
+}
+
+/// One of Claude Code's commands for the "/" list: its own name, words and argument hint,
+/// with the choices it offers (its models; or options written `[a|b|c]`).
+fn claude_command(c: &Value, init: &Value, options: &std::collections::BTreeMap<String, String>) -> Value {
+    let name = c["name"].as_str().unwrap_or("");
+    let hint = c["argumentHint"].as_str().unwrap_or("");
+    let mut out = json!({ "name": name, "description": c["description"].as_str().unwrap_or(""), "hint": hint });
+    let choices: Vec<Value> = if name == "model" {
+        init["models"].as_array().into_iter().flatten().map(|m| json!({ "value": m["value"], "name": m["displayName"], "detail": m["description"] })).collect()
+    } else {
+        hint_choices(hint).into_iter().map(|v| json!({ "value": v, "name": v })).collect()
+    };
+    if !choices.is_empty() {
+        out["choices"] = json!(choices);
+        let current = options.get(name).cloned().unwrap_or_else(|| if name == "model" { "default".into() } else { String::new() });
+        out["current"] = json!(current);
+    }
+    out
+}
+
+/// "[low|medium|high]" -> its options; anything else (free text) -> none.
+fn hint_choices(hint: &str) -> Vec<&str> {
+    let inner = hint.trim().strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or("");
+    let parts: Vec<&str> = inner.split('|').map(str::trim).collect();
+    if parts.len() > 1 && parts.iter().all(|p| !p.is_empty() && !p.contains([' ', '<', '['])) { parts } else { vec![] }
+}
+
+/// A Pi model's id as Pi takes it: "provider/model".
+fn pi_model_id(m: &Value) -> String {
+    match (m["provider"].as_str(), m["id"].as_str()) {
+        (Some(p), Some(id)) => format!("{p}/{id}"),
+        _ => String::new(),
+    }
+}
+
+/// 150000 -> "150k".
+fn tokens(n: u64) -> String {
+    if n >= 1000 { format!("{}k", (n + 500) / 1000) } else { n.to_string() }
+}
+
+/// Pi's /session, in a few lines.
+fn session_stats(d: &Value) -> String {
+    let n = |k: &str| d[k].as_u64().unwrap_or(0);
+    let mut lines = vec![format!("{} messages from you, {} replies, {} tool calls.", n("userMessages"), n("assistantMessages"), n("toolCalls"))];
+    if let Some(t) = d["tokens"]["total"].as_u64() {
+        let cost = d["cost"].as_f64().map(|c| format!(" · ${c:.2}")).unwrap_or_default();
+        lines.push(format!("{} tokens{cost}.", tokens(t)));
+    }
+    if let (Some(used), Some(window)) = (d["contextUsage"]["tokens"].as_u64(), d["contextUsage"]["contextWindow"].as_u64()) {
+        lines.push(format!("Context: {} of {} used.", tokens(used), tokens(window)));
+    }
+    lines.join("\n")
+}
+
+/// The program of an agent you added (one installed since Luna started is found too).
+fn find_program(def: &CustomAgent) -> Result<std::path::PathBuf, String> {
+    crate::setup::refresh_path();
+    crate::util::find_command(&def.command).ok_or_else(|| format!("{} isn't installed yet. Install it from Settings › Your agents.", def.name))
 }
 
 /// Luna's agent has (just) written to the conversation it's in.
@@ -1195,78 +1385,6 @@ fn kill_tree(child: &mut Child) {
 }
 
 /// Claude Code's skills (`skills/<name>/SKILL.md`) and custom commands (`commands/**.md`),
-/// from the project and from your home folder, as `/name` entries.
-pub fn claude_commands(cwd: &std::path::Path, home: Option<&std::path::Path>) -> Vec<Value> {
-    let mut out: Vec<Value> = vec![];
-    let mut seen = std::collections::HashSet::new();
-    let roots: Vec<(std::path::PathBuf, &str)> =
-        [Some((cwd.join(".claude"), "project")), home.map(|h| (h.join(".claude"), "user"))].into_iter().flatten().collect();
-    for (root, location) in &roots {
-        if let Ok(rd) = std::fs::read_dir(root.join("skills")) {
-            let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.join("SKILL.md").is_file()).collect();
-            dirs.sort();
-            for d in dirs {
-                let (name, desc) = frontmatter(&d.join("SKILL.md"));
-                let name = name.unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().to_string());
-                if seen.insert(name.clone()) {
-                    out.push(json!({ "name": name, "description": desc.unwrap_or_default(), "source": "skill", "location": location }));
-                }
-            }
-        }
-        let cmds = root.join("commands");
-        let mut stack = vec![cmds.clone()];
-        let mut files = vec![];
-        while let Some(dir) = stack.pop() {
-            if let Ok(rd) = std::fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    let p = e.path();
-                    if p.is_dir() {
-                        stack.push(p);
-                    } else if p.extension().map(|x| x == "md").unwrap_or(false) {
-                        files.push(p);
-                    }
-                }
-            }
-        }
-        files.sort();
-        for f in files {
-            // commands/frontend/test.md is /frontend:test
-            let rel = f.strip_prefix(&cmds).unwrap_or(&f).with_extension("");
-            let name = rel.to_string_lossy().replace(['\\', '/'], ":");
-            if seen.insert(name.clone()) {
-                let (_, desc) = frontmatter(&f);
-                out.push(json!({ "name": name, "description": desc.unwrap_or_default(), "source": "command", "location": location }));
-            }
-        }
-    }
-    out
-}
-
-/// `name:` and `description:` from a Markdown file's front matter (or its first line).
-fn frontmatter(path: &std::path::Path) -> (Option<String>, Option<String>) {
-    let Ok(text) = std::fs::read_to_string(path) else { return (None, None) };
-    let mut name = None;
-    let mut desc = None;
-    let mut lines = text.lines();
-    if lines.next().map(|l| l.trim() == "---").unwrap_or(false) {
-        for l in lines.by_ref() {
-            let l = l.trim();
-            if l == "---" {
-                break;
-            }
-            if let Some(v) = l.strip_prefix("name:") {
-                name = Some(v.trim().trim_matches('"').to_string());
-            } else if let Some(v) = l.strip_prefix("description:") {
-                desc = Some(v.trim().trim_matches('"').to_string());
-            }
-        }
-    }
-    if desc.is_none() {
-        desc = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty() && *l != "---").map(|l| l.to_string());
-    }
-    (name.filter(|n| !n.is_empty()), desc.map(|d| d.chars().take(140).collect()))
-}
-
 #[cfg(test)]
 mod own_write_tests {
     use super::luna_wrote_last;
@@ -1317,28 +1435,5 @@ mod outbox_tests {
         std::thread::sleep(Duration::from_millis(120));
         let last = got.lock().unwrap().last().cloned().unwrap();
         assert_eq!((last["kind"].as_str(), last["text"].as_str()), (Some("delta"), Some(" More.")));
-    }
-}
-
-#[cfg(test)]
-mod model_tests {
-    use super::*;
-
-    #[test]
-    fn claude_codes_model_is_one_of_its_names_and_sticks() {
-        let _cfg = crate::tests::env_lock();
-        std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join(format!("luna-model-{}", std::process::id())));
-        let cfg = Config { last: Selection { agent: "claude".into(), ..Selection::default() }, ..Config::default() };
-        let a = Agent::new(Box::new(|_, _| {}), cfg);
-        let l = a.models().unwrap();
-        assert_eq!(l["current"], "default");
-        assert!(l["models"].as_array().unwrap().iter().any(|m| m["id"] == "opus"));
-        a.set_model("opus").unwrap();
-        assert_eq!(lock(&a.inner).cfg.claude_model, "opus");
-        assert_eq!(a.models().unwrap()["current"], "opus");
-        assert!(a.snapshot().items.last().unwrap().text.contains("Opus"));
-        assert!(a.set_model("gpt-9").is_err());
-        a.set_model("default").unwrap();
-        assert_eq!(lock(&a.inner).cfg.claude_model, "");
     }
 }

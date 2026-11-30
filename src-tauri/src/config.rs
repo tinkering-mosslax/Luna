@@ -28,9 +28,10 @@ pub struct Shortcut {
 /// You can add up to this many bubbles of your own (six in all with Chat, Orca, Settings).
 pub const MAX_SHORTCUTS: usize = 3;
 
-/// An extra command-line agent you add yourself (Codex, Gemini CLI, OpenCode, Aider…).
-/// Each message runs `command args`, with `{prompt}` in the args replaced by your message
-/// (or, if there's no `{prompt}`, the message is typed into the agent's input).
+/// An agent you add yourself (Codex, Gemini CLI, OpenCode, Aider…). Most speak ACP, the
+/// Agent Client Protocol: `command args` starts it, and it brings its own commands,
+/// settings and conversations. A tool that doesn't takes one message at a time: `{prompt}`
+/// in its args is replaced by your message.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CustomAgent {
@@ -45,10 +46,9 @@ pub struct CustomAgent {
 pub struct Config {
     /// "ask" | "acceptEdits" | "bypass"
     pub claude_permission_mode: String,
-    /// The model chosen with /model ("" = the agent's own default). Claude Code: an alias
-    /// such as "opus"; Pi: "provider/model".
-    pub claude_model: String,
-    pub pi_model: String,
+    /// What you chose with each agent's own settings commands (/model, /thinking, /mode…),
+    /// by agent ("pi", "claude", "custom:…") and setting, so it sticks next time too.
+    pub agent_options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// Shut the agent down after this many idle minutes (0 = keep running).
     pub idle_minutes: u64,
     /// Let the cat walk around the screen.
@@ -101,6 +101,13 @@ pub struct Config {
     pub pi_default_applied: bool,
 }
 
+impl CustomAgent {
+    /// It speaks ACP (no `{prompt}`: it isn't run once per message).
+    pub fn acp(&self) -> bool {
+        !self.args.contains("{prompt}")
+    }
+}
+
 impl Config {
     /// What an agent is called everywhere: in the chat, in what Luna says, on her hover lines.
     pub fn agent_name(&self, id: &str) -> String {
@@ -114,6 +121,10 @@ impl Config {
         }
     }
     /// What Luna calls it when she talks, like the chat's "Ask Claude".
+    pub fn options(&self, agent: &str) -> std::collections::BTreeMap<String, String> {
+        self.agent_options.get(agent).cloned().unwrap_or_default()
+    }
+
     pub fn spoken_name(&self, id: &str) -> String {
         if id == "claude" {
             "Claude".into()
@@ -127,8 +138,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             claude_permission_mode: "ask".into(),
-            claude_model: String::new(),
-            pi_model: String::new(),
+            agent_options: Default::default(),
             idle_minutes: 5,
             wander: true,
             stay_on_floor: true,
@@ -196,12 +206,18 @@ pub fn load() -> Config {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
     // settings from older versions, brought up to date
     let migrate = |mut c: Config| {
-        // Codex added with the first preset: it couldn't edit files (Codex is read-only by
-        // default) or work in a folder that isn't a git repository
+        // The presets once ran one message at a time; now they talk ACP, which brings each
+        // tool's own commands, settings and conversations into the chat
         let mut updated = false;
         for a in c.custom_agents.iter_mut() {
-            if a.command.trim() == "codex" && a.args.trim() == "exec {prompt}" {
-                a.args = "exec --sandbox workspace-write --skip-git-repo-check {prompt}".into();
+            let acp = match (a.command.trim(), a.args.trim()) {
+                ("codex", args) if args.starts_with("exec") && args.ends_with("{prompt}") => Some(("codex-acp", "")),
+                ("gemini", "-p {prompt}") => Some(("gemini", "--acp")),
+                ("opencode", "run {prompt}") => Some(("opencode", "acp")),
+                _ => None,
+            };
+            if let Some((command, args)) = acp {
+                (a.command, a.args) = (command.into(), args.into());
                 updated = true;
             }
         }

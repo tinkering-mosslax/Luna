@@ -524,13 +524,6 @@ async fn list_commands(agent: State<'_, SharedAgent>) -> R<Vec<Value>> {
     tauri::async_runtime::spawn_blocking(move || a.commands()).await.map_err(|e| e.to_string())?
 }
 
-/// /model: the models the chosen agent can use, and the one it's on.
-#[tauri::command]
-async fn list_models(agent: State<'_, SharedAgent>) -> R<Value> {
-    let a = agent.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || a.models()).await.map_err(|e| e.to_string())?
-}
-
 /// A link in a reply: it opens in your browser (web addresses only).
 #[tauri::command]
 fn open_link(url: String) -> R<()> {
@@ -539,11 +532,6 @@ fn open_link(url: String) -> R<()> {
         return Err("That isn't a web address.".into());
     }
     util::open_with_windows(&url)
-}
-
-#[tauri::command]
-fn set_model(agent: State<SharedAgent>, id: String) -> R<()> {
-    agent.set_model(&id)
 }
 
 /// "Back" from the chat or Settings: the bubble (which has already tucked itself away)
@@ -693,6 +681,10 @@ struct AgentInfo {
     path: String,
     /// It keeps conversations you can come back to.
     conversations: bool,
+    /// They can be deleted from Luna (the agent's own files; ACP has no way to yet).
+    can_delete: bool,
+    /// It has commands and settings of its own (the "/" list).
+    commands: bool,
 }
 
 #[tauri::command]
@@ -708,6 +700,8 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
                 available: found.is_some(),
                 path: found.map(|p| p.display().to_string()).unwrap_or_default(),
                 conversations: true,
+                can_delete: true,
+                commands: true,
             }
         })
         .collect();
@@ -719,16 +713,32 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
             name: c.name.clone(),
             available: found.is_some(),
             path: found.map(|p| p.display().to_string()).unwrap_or_default(),
-            conversations: !setup::conversation_kind(&cfg, &format!("custom:{}", c.id)).is_empty(),
+            conversations: c.acp(),
+            can_delete: false,
+            commands: c.acp(),
         });
     }
     list
 }
 
+/// The conversations an agent keeps in a folder: from its files (Pi, Claude Code), or as
+/// the agent itself lists them (an ACP agent, the one you're chatting with).
 #[tauri::command]
-fn list_conversations(state: State<SharedAgent>, agent: String, cwd: String) -> Vec<sessions::Conversation> {
-    let kind = setup::conversation_kind(&lock(&state.inner).cfg, &agent);
-    sessions::list_conversations(kind, &cwd)
+async fn list_conversations(state: State<'_, SharedAgent>, agent: String, cwd: String) -> R<Vec<sessions::Conversation>> {
+    let a = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (kind, chosen) = {
+            let g = lock(&a.inner);
+            (setup::conversation_kind(&g.cfg, &agent), g.sel.agent == agent && g.sel.worktree == cwd)
+        };
+        match kind {
+            "acp" if chosen => a.conversations(),
+            "acp" => Ok(vec![]),
+            k => Ok(sessions::list_conversations(k, &cwd)),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Delete a conversation (to the Recycle Bin). Not the one she's busy answering in.
@@ -738,7 +748,7 @@ async fn delete_conversation(state: State<'_, SharedAgent>, agent: String, cwd: 
     tauri::async_runtime::spawn_blocking(move || delete_conversation_now(&state, &agent, &cwd, &id)).await.map_err(|e| e.to_string())?
 }
 
-fn delete_conversation_now(state: &Agent, agent: &str, cwd: &str, id: &str) -> R<()> {
+fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str) -> R<()> {
     let (kind, current) = {
         let g = lock(&state.inner);
         if g.busy && g.sel.conversation == id {
@@ -1127,8 +1137,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bubble_region,
             list_commands,
-            list_models,
-            set_model,
             open_link,
             back_to_menu,
             show_luna_menu,

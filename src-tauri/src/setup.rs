@@ -25,7 +25,8 @@ pub fn steps_for(agent: &CustomAgent) -> Steps {
     let program = program(agent);
     let s = |install: &str, login: &str, check: &str| Steps { install: install.into(), login: login.into(), check: check.into() };
     match program.as_str() {
-        "codex" => s("npm install -g @openai/codex", "codex login", "run:codex login status"),
+        // Codex speaks ACP through its adapter, and signs in with Codex itself
+        "codex-acp" => s("npm install -g @agentclientprotocol/codex-acp @openai/codex", "codex login", "run:codex login status"),
         "gemini" => s("npm install -g @google/gemini-cli", "gemini", "file:~/.gemini/oauth_creds.json|env:GEMINI_API_KEY|env:GOOGLE_API_KEY"),
         "opencode" => s("npm install -g opencode-ai", "opencode auth login", "file:~/.local/share/opencode/auth.json"),
         "aider" => s(
@@ -44,16 +45,17 @@ pub fn program(agent: &CustomAgent) -> String {
     file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file).to_lowercase()
 }
 
-/// Whose saved conversations an agent has (see `sessions`): "pi", "claude", "codex", or ""
-/// for an agent that answers one message at a time.
+/// How Luna talks to an agent, and where its conversations are: "pi" and "claude" (their
+/// files, see `sessions`), "acp" (the agent lists its own), or "" for one that takes one
+/// message at a time.
 pub fn conversation_kind(cfg: &crate::config::Config, agent: &str) -> &'static str {
     match agent {
         "pi" => "pi",
         "claude" => "claude",
         id => {
             let id = id.strip_prefix("custom:").unwrap_or(id);
-            match cfg.custom_agents.iter().find(|a| a.id == id).map(program).as_deref() {
-                Some("codex") => "codex",
+            match cfg.custom_agents.iter().find(|a| a.id == id) {
+                Some(a) if a.acp() => "acp",
                 _ => "",
             }
         }
@@ -304,8 +306,8 @@ mod tests {
 
     #[test]
     fn knows_how_the_preset_tools_install_and_sign_in() {
-        let codex = steps_for(&agent("codex"));
-        assert_eq!(codex.install, "npm install -g @openai/codex");
+        let codex = steps_for(&agent("codex-acp"));
+        assert_eq!(codex.install, "npm install -g @agentclientprotocol/codex-acp @openai/codex");
         assert_eq!(codex.login, "codex login");
         // a full path to it counts too
         assert_eq!(steps_for(&agent(r"C:\Users\Me\AppData\Roaming\npm\gemini.cmd")).login, "gemini");

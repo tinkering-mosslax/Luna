@@ -13,8 +13,6 @@
     "core:window:allow-minimize",
     "allow-bubble-region",
     "allow-list-commands",
-    "allow-list-models",
-    "allow-set-model",
     "allow-open-link",
     "allow-back-to-menu",
     "allow-show-luna-menu",

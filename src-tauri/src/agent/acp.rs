@@ -1,0 +1,514 @@
+//! Agents you add that speak ACP, the Agent Client Protocol (Gemini CLI, OpenCode, Codex
+//! through its adapter, and many more): JSON-RPC over the agent's stdin and stdout.
+//!
+//! Everything comes from the agent itself: the commands it advertises
+//! (`available_commands_update`), its settings (`configOptions`: model, mode, thinking…, or
+//! its `modes`), its conversations (`session/list`, `session/load` plays one back), and its
+//! approvals (`session/request_permission`). Luna only adds what she needs to show them.
+
+use super::*;
+
+#[derive(Default)]
+pub struct Acp {
+    next_id: u64,
+    calls: HashMap<u64, Call>,
+    /// What the agent can do (from `initialize`), once it has said.
+    caps: Option<Value>,
+    session: String,
+    /// The session is ready for messages.
+    open: bool,
+    /// Why no session could be opened.
+    failed: Option<String>,
+    commands: Vec<Value>,
+    config: Vec<Value>,
+    modes: Value,
+    /// A message sent while the session was still opening.
+    queued: Option<String>,
+    /// A conversation is being played back (its history, not new replies).
+    replaying: bool,
+    listed: Option<Vec<Value>>,
+}
+
+enum Call {
+    Initialize,
+    Open { loading: bool },
+    Prompt,
+    /// A setting changed (`quiet`: Luna putting back what you chose before).
+    Set { key: String, value: String, quiet: bool },
+    List,
+}
+
+/// One of the agent's settings, as a "/" command.
+pub struct Setting {
+    pub command: String,
+    /// The config option's id, or "mode" for the agent's modes.
+    key: String,
+    name: String,
+    description: String,
+    /// (value, name, detail)
+    choices: Vec<(String, String, String)>,
+    current: String,
+    is_mode: bool,
+}
+
+/// The agent's settings, each named the way people say it (/model, /mode, /thinking).
+fn settings(acp: &Acp) -> Vec<Setting> {
+    let mut out: Vec<Setting> = vec![];
+    for o in &acp.config {
+        let id = o["id"].as_str().unwrap_or("").to_string();
+        let command = match o["category"].as_str() {
+            Some("model") => "model".to_string(),
+            Some("mode") => "mode".to_string(),
+            Some("thought_level") => "thinking".to_string(),
+            _ => slug(&id),
+        };
+        let choices = if o["type"] == "boolean" {
+            vec![("on".into(), "On".into(), String::new()), ("off".into(), "Off".into(), String::new())]
+        } else {
+            let mut c = vec![];
+            for entry in o["options"].as_array().into_iter().flatten() {
+                // options may come in groups (by provider, say)
+                match entry["options"].as_array() {
+                    Some(group) => c.extend(group.iter().map(|x| choice(x, entry["name"].as_str().unwrap_or("")))),
+                    None => c.push(choice(entry, "")),
+                }
+            }
+            c
+        };
+        let current = match &o["currentValue"] {
+            Value::Bool(b) => if *b { "on" } else { "off" }.to_string(),
+            v => v.as_str().unwrap_or("").to_string(),
+        };
+        if id.is_empty() || command.is_empty() || out.iter().any(|s| s.command == command) {
+            continue;
+        }
+        let name = o["name"].as_str().unwrap_or(&id).to_string();
+        let description = o["description"].as_str().map(String::from).unwrap_or_else(|| format!("Change the {}", name.to_lowercase()));
+        out.push(Setting { command, key: id, name, description, choices, current, is_mode: false });
+    }
+    // an agent with modes but no "mode" setting: its modes are the setting
+    if let Some(modes) = acp.modes["availableModes"].as_array().filter(|m| !m.is_empty()) {
+        if !out.iter().any(|s| s.command == "mode") {
+            out.push(Setting {
+                command: "mode".into(),
+                key: "mode".into(),
+                name: "Mode".into(),
+                description: "Change the mode".into(),
+                choices: modes.iter().map(|m| choice(&json!({ "value": m["id"], "name": m["name"], "description": m["description"] }), "")).collect(),
+                current: acp.modes["currentModeId"].as_str().unwrap_or("").to_string(),
+                is_mode: true,
+            });
+        }
+    }
+    out
+}
+
+fn choice(o: &Value, group: &str) -> (String, String, String) {
+    let value = o["value"].as_str().unwrap_or("").to_string();
+    let name = o["name"].as_str().unwrap_or(&value).to_string();
+    let detail = o["description"].as_str().unwrap_or(group).to_string();
+    (value, name, detail)
+}
+
+fn slug(s: &str) -> String {
+    s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// The setting a "/" command changes, if it is one.
+pub fn setting(acp: &Acp, command: &str) -> Option<Setting> {
+    settings(acp).into_iter().find(|s| s.command == command)
+}
+
+impl Agent {
+    fn acp_call(&self, g: &mut Inner, method: &str, params: Value, call: Call) -> Result<(), String> {
+        g.acp.next_id += 1;
+        let id = g.acp.next_id;
+        g.acp.calls.insert(id, call);
+        write_line(g, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+    }
+
+    fn acp_reply(&self, g: &mut Inner, id: &Value, result: Value) {
+        let _ = write_line(g, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    /// Say hello: the agent answers with what it can do.
+    pub(super) fn acp_start(&self, g: &mut Inner) -> Result<(), String> {
+        let params = json!({
+            "protocolVersion": 1,
+            // the agent reads and writes files and runs commands itself
+            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+            "clientInfo": { "name": "luna", "version": env!("CARGO_PKG_VERSION") },
+        });
+        self.acp_call(g, "initialize", params, Call::Initialize)
+    }
+
+    /// Open the conversation you chose (played back), or a new one.
+    fn acp_open(&self, g: &mut Inner) -> Result<(), String> {
+        let caps = g.acp.caps.clone().unwrap_or_default();
+        let (cwd, id) = (g.sel.worktree.clone(), g.sel.conversation.clone());
+        let base = json!({ "cwd": cwd, "mcpServers": [] });
+        if !id.is_empty() && caps["loadSession"] == true {
+            g.acp.replaying = true;
+            return self.acp_call(g, "session/load", json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }), Call::Open { loading: true });
+        }
+        if !id.is_empty() && !caps["sessionCapabilities"]["resume"].is_null() {
+            return self.acp_call(g, "session/resume", json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }), Call::Open { loading: true });
+        }
+        self.acp_call(g, "session/new", base, Call::Open { loading: false })
+    }
+
+    pub(super) fn acp_prompt(&self, g: &mut Inner, text: &str) -> Result<(), String> {
+        if let Some(why) = g.acp.failed.clone() {
+            return Err(why);
+        }
+        g.streaming = None;
+        if !g.acp.open {
+            g.acp.queued = Some(text.to_string());
+            return Ok(());
+        }
+        let params = json!({ "sessionId": g.acp.session, "prompt": [{ "type": "text", "text": text }] });
+        self.acp_call(g, "session/prompt", params, Call::Prompt)
+    }
+
+    /// Change one of the agent's settings with its "/" command.
+    pub(super) fn acp_set(&self, g: &mut Inner, command: &str, arg: &str) -> Result<(), String> {
+        let s = setting(&g.acp, command).ok_or("That isn't one of its settings.")?;
+        if arg.is_empty() {
+            let now = s.choices.iter().find(|c| c.0 == s.current).map(|c| c.1.clone()).unwrap_or_else(|| s.current.clone());
+            self.push(g, "info", format!("{}: {now}. Type /{} and pick one to change it.", s.name, s.command), Value::Null);
+            return Ok(());
+        }
+        let value = s.choices.iter().find(|c| c.0 == arg || c.1.eq_ignore_ascii_case(arg)).map(|c| c.0.clone()).ok_or_else(|| format!("{} has no {} called \u{201c}{arg}\u{201d}.", g.cfg.spoken_name(&g.sel.agent), s.name.to_lowercase()))?;
+        if !g.acp.open {
+            return Err("It's still starting up. Try again in a moment.".into());
+        }
+        self.acp_apply(g, &s, &value, false)
+    }
+
+    fn acp_apply(&self, g: &mut Inner, s: &Setting, value: &str, quiet: bool) -> Result<(), String> {
+        let call = Call::Set { key: s.key.clone(), value: value.to_string(), quiet };
+        let session = g.acp.session.clone();
+        if s.is_mode {
+            self.acp_call(g, "session/set_mode", json!({ "sessionId": session, "modeId": value }), call)
+        } else if s.choices.first().map(|c| c.0 == "on").unwrap_or(false) && s.choices.len() == 2 {
+            self.acp_call(g, "session/set_config_option", json!({ "sessionId": session, "configId": s.key, "type": "boolean", "value": value == "on" }), call)
+        } else {
+            self.acp_call(g, "session/set_config_option", json!({ "sessionId": session, "configId": s.key, "value": value }), call)
+        }
+    }
+
+    /// The agent's commands and settings for the "/" list (it's started, if need be).
+    pub(super) fn acp_commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
+        self.acp_ready()?;
+        // its commands come in a moment after the session opens
+        self.wait_for(2, |g| (!g.acp.commands.is_empty()).then_some(()));
+        let g = lock(&self.inner);
+        let mut list: Vec<Value> = settings(&g.acp)
+            .into_iter()
+            .map(|s| {
+                let choices: Vec<Value> = s.choices.iter().map(|(v, n, d)| json!({ "value": v, "name": n, "detail": d })).collect();
+                json!({ "name": s.command, "description": s.description, "hint": "", "choices": choices, "current": s.current })
+            })
+            .collect();
+        for c in &g.acp.commands {
+            if list.iter().any(|l| l["name"] == c["name"]) {
+                continue;
+            }
+            list.push(json!({ "name": c["name"], "description": c["description"].as_str().unwrap_or(""), "hint": c["input"]["hint"].as_str().unwrap_or("") }));
+        }
+        Ok(list)
+    }
+
+    /// Start the agent if it isn't running, and wait for its session.
+    fn acp_ready(self: &Arc<Self>) -> Result<(), String> {
+        {
+            let mut g = lock(&self.inner);
+            if g.proc.is_none() {
+                self.spawn(&mut g)?;
+            }
+        }
+        self.wait_for(30, |g| if g.acp.open { Some(Ok(())) } else { g.acp.failed.clone().map(Err) })
+            .unwrap_or_else(|| Err("It didn't start in time.".into()))
+    }
+
+    /// The agent's own conversations in this folder, newest first (if it can list them).
+    pub fn conversations(self: &Arc<Self>) -> Result<Vec<sessions::Conversation>, String> {
+        self.acp_ready()?;
+        {
+            let mut g = lock(&self.inner);
+            if g.acp.caps.as_ref().map(|c| c["sessionCapabilities"]["list"].is_null()).unwrap_or(true) {
+                return Ok(vec![]);
+            }
+            let cwd = g.sel.worktree.clone();
+            g.acp.listed = None;
+            self.acp_call(&mut g, "session/list", json!({ "cwd": cwd }), Call::List)?;
+        }
+        let list = self.wait_for(20, |g| g.acp.listed.take()).ok_or("It didn't list its conversations in time.")?;
+        let mut out: Vec<sessions::Conversation> = list
+            .iter()
+            .map(|s| sessions::Conversation {
+                id: s["sessionId"].as_str().unwrap_or("").to_string(),
+                title: s["title"].as_str().filter(|t| !t.trim().is_empty()).map(|t| one_line(t, 140)).unwrap_or_else(|| "Untitled conversation".into()),
+                updated_ms: s["updatedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or(0),
+                recent: false,
+            })
+            .filter(|c| !c.id.is_empty())
+            .collect();
+        out.sort_by_key(|c| std::cmp::Reverse(c.updated_ms));
+        Ok(out)
+    }
+
+    pub(super) fn acp_cancel(&self, g: &mut Inner) {
+        let session = g.acp.session.clone();
+        let _ = write_line(g, &json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } }));
+        // approvals still waiting are answered "cancelled", as the protocol asks
+        let waiting: Vec<Value> = g.pending_perms.drain().map(|(_, how)| how).filter(|h| h["acp"] == true).collect();
+        for how in waiting {
+            self.acp_reply(g, &how["id"], json!({ "outcome": { "outcome": "cancelled" } }));
+        }
+        self.expire_permissions(g);
+    }
+
+    pub(super) fn acp_answer(&self, g: &mut Inner, how: &Value, decision: &str) -> Result<(), String> {
+        let wanted: &[&str] = match decision {
+            "deny" => &["reject_once", "reject_always"],
+            "always" => &["allow_always", "allow_once"],
+            _ => &["allow_once", "allow_always"],
+        };
+        let options = how["options"].as_array().cloned().unwrap_or_default();
+        let pick = wanted.iter().find_map(|k| options.iter().find(|o| o["kind"] == *k)).ok_or("It didn't offer that choice.")?;
+        self.acp_reply(g, &how["id"], json!({ "outcome": { "outcome": "selected", "optionId": pick["optionId"] } }));
+        Ok(())
+    }
+
+    pub(super) fn on_acp(&self, g: &mut Inner, v: Value) {
+        let method = v["method"].as_str().unwrap_or("").to_string();
+        match (v.get("id"), method.as_str()) {
+            (Some(id), "session/request_permission") => self.acp_permission(g, id.clone(), &v["params"]),
+            (Some(id), m) if !m.is_empty() => {
+                // something Luna doesn't offer (files, terminals): say so, so it carries on
+                let _ = write_line(g, &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Not available in Luna" } }));
+            }
+            (None, "session/update") => self.acp_update(g, &v["params"]["update"]),
+            (Some(id), _) => {
+                if let Some(call) = id.as_u64().and_then(|n| g.acp.calls.remove(&n)) {
+                    self.acp_done(g, call, &v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// How a request Luna made went.
+    fn acp_done(&self, g: &mut Inner, call: Call, v: &Value) {
+        let result = &v["result"];
+        let error = v.get("error").map(|e| e["message"].as_str().unwrap_or("It said no.").to_string());
+        let name = g.cfg.spoken_name(&g.sel.agent);
+        match call {
+            Call::Initialize => match error {
+                Some(e) => self.acp_failed(g, e),
+                None => {
+                    g.acp.caps = Some(result["agentCapabilities"].clone());
+                    if let Err(e) = self.acp_open(g) {
+                        self.acp_failed(g, e);
+                    }
+                }
+            },
+            Call::Open { loading } => {
+                g.acp.replaying = false;
+                if let Some(e) = error {
+                    if loading {
+                        // that conversation is gone: start a new one
+                        g.sel.conversation.clear();
+                        self.push(g, "info", "That conversation couldn't be opened, so this is a new one.".into(), Value::Null);
+                        if let Err(e) = self.acp_open(g) {
+                            self.acp_failed(g, e);
+                        }
+                    } else {
+                        let auth = v["error"]["code"] == -32000 || e.to_lowercase().contains("auth");
+                        self.acp_failed(g, if auth { format!("Sign in to {name} once to use it.") } else { e });
+                    }
+                    return;
+                }
+                let id = result["sessionId"].as_str().map(String::from).unwrap_or_else(|| g.sel.conversation.clone());
+                g.acp.session = id.clone();
+                g.acp.config = result["configOptions"].as_array().cloned().unwrap_or_default();
+                g.acp.modes = result["modes"].clone();
+                g.acp.open = true;
+                self.emit_reset(g); // its history, played back
+                self.remember_conversation(g, id);
+                // what you chose before, put back
+                let options = g.cfg.options(&g.sel.agent);
+                for s in settings(&g.acp) {
+                    if let Some(value) = options.get(&s.key).filter(|v| **v != s.current && s.choices.iter().any(|c| &c.0 == *v)) {
+                        let _ = self.acp_apply(g, &s, &value.clone(), true);
+                    }
+                }
+                if let Some(text) = g.acp.queued.take() {
+                    if let Err(e) = self.acp_prompt(g, &text) {
+                        self.push(g, "error", e, Value::Null);
+                        self.finish_turn(g);
+                    }
+                }
+            }
+            Call::Prompt => {
+                if let Some(e) = error {
+                    self.push(g, "error", e, Value::Null);
+                } else {
+                    let said = match result["stopReason"].as_str() {
+                        Some("cancelled") => Some("Stopped.".to_string()),
+                        Some("refusal") => Some(format!("{name} declined to answer that.")),
+                        Some("max_tokens") | Some("max_turn_requests") => Some(format!("{name} stopped: it reached its limit for one reply.")),
+                        _ => None,
+                    };
+                    if let Some(s) = said {
+                        self.push(g, "info", s, Value::Null);
+                    }
+                }
+                self.expire_permissions(g);
+                self.finish_turn(g);
+            }
+            Call::Set { key, value, quiet } => {
+                if let Some(e) = error {
+                    if !quiet {
+                        self.push(g, "error", e, Value::Null);
+                    }
+                    return;
+                }
+                if let Some(c) = result["configOptions"].as_array() {
+                    g.acp.config = c.clone();
+                }
+                if key == "mode" && g.acp.modes.is_object() {
+                    g.acp.modes["currentModeId"] = json!(value);
+                }
+                if !quiet {
+                    remember_choice(g, &key, &value);
+                    let s = settings(&g.acp).into_iter().find(|s| s.key == key);
+                    let label = s.as_ref().and_then(|s| s.choices.iter().find(|c| c.0 == value).map(|c| c.1.clone())).unwrap_or(value);
+                    let what = s.map(|s| s.name).unwrap_or(key);
+                    self.push(g, "info", format!("{what}: {label}, from now on."), Value::Null);
+                }
+            }
+            Call::List => g.acp.listed = Some(result["sessions"].as_array().cloned().unwrap_or_default()),
+        }
+    }
+
+    fn acp_failed(&self, g: &mut Inner, why: String) {
+        g.acp.failed = Some(why.clone());
+        if g.acp.queued.take().is_some() || g.busy {
+            self.push(g, "error", why, Value::Null);
+            self.finish_turn(g);
+        }
+    }
+
+    fn acp_permission(&self, g: &mut Inner, id: Value, p: &Value) {
+        let key = match &id {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let title = p["toolCall"]["title"].as_str().unwrap_or("a tool").to_string();
+        let options = p["options"].clone();
+        let can_always = options.as_array().map(|o| o.iter().any(|x| x["kind"] == "allow_always")).unwrap_or(false);
+        g.pending_perms.insert(key.clone(), json!({ "acp": true, "id": id, "options": options }));
+        // its title says what it wants to do ("Edit main.rs"): that's the whole question
+        self.push(g, "permission", title, json!({ "requestId": key, "status": "pending", "canAlways": can_always }));
+        g.streaming = None;
+        if !g.chat_open {
+            g.unread = true;
+        }
+        self.emit_status(g);
+    }
+
+    /// What the agent is doing: its words, its tools, and changes to what it offers.
+    fn acp_update(&self, g: &mut Inner, u: &Value) {
+        let text = || u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text").unwrap_or("").to_string();
+        match u["sessionUpdate"].as_str().unwrap_or("") {
+            "agent_message_chunk" if g.acp.replaying => played_back(g, "assistant", &text()),
+            "user_message_chunk" if g.acp.replaying => played_back(g, "user", &text()),
+            "agent_message_chunk" => {
+                let t = text();
+                if !t.is_empty() {
+                    self.append_assistant(g, &t);
+                }
+            }
+            "tool_call" => {
+                let title = u["title"].as_str().unwrap_or("tool").to_string();
+                let failed = u["status"] == "failed";
+                let meta = if failed { json!({ "failed": true }) } else { Value::Null };
+                if g.acp.replaying {
+                    played_back(g, "tool", &title);
+                } else {
+                    let item = self.push(g, "tool", one_line(&title, 200), meta);
+                    if let Some(id) = u["toolCallId"].as_str() {
+                        g.tool_items.insert(id.to_string(), item);
+                    }
+                }
+                g.streaming = None;
+            }
+            "tool_call_update" => {
+                let Some(item) = u["toolCallId"].as_str().and_then(|id| g.tool_items.get(id).copied()) else { return };
+                let title = u["title"].as_str().map(|t| one_line(t, 200));
+                let failed = u["status"] == "failed";
+                if title.is_some() || failed {
+                    self.update(g, item, |i| {
+                        if let Some(t) = title {
+                            i.text = t;
+                        }
+                        if failed {
+                            i.meta = json!({ "failed": true });
+                        }
+                    });
+                }
+            }
+            "available_commands_update" => g.acp.commands = u["availableCommands"].as_array().cloned().unwrap_or_default(),
+            "current_mode_update" if g.acp.modes.is_object() => g.acp.modes["currentModeId"] = u["currentModeId"].clone(),
+            "config_option_update" => g.acp.config = u["configOptions"].as_array().cloned().unwrap_or_default(),
+            _ => {}
+        }
+    }
+}
+
+/// A conversation being played back: its words go straight into the history (shown all at
+/// once when it's done), each run of one speaker as one bubble.
+fn played_back(g: &mut Inner, role: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if role != "tool" {
+        if let Some(last) = g.items.last_mut().filter(|i| i.role == role && i.meta["history"] == true) {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    let id = g.next_id;
+    g.next_id += 1;
+    let text = if role == "tool" { one_line(text, 200) } else { text.to_string() };
+    g.items.push(Item { id, role: role.into(), text, meta: json!({ "history": true }) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_settings_are_named_the_way_people_say_them() {
+        let acp = Acp {
+            config: vec![
+                json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "b",
+                        "options": [{ "group": "x", "name": "Provider X", "options": [{ "value": "a", "name": "Alpha" }, { "value": "b", "name": "Beta" }] }] }),
+                json!({ "id": "reasoning_effort", "name": "Reasoning", "category": "thought_level", "type": "select", "currentValue": "low", "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] }),
+                json!({ "id": "web_search", "name": "Web search", "type": "boolean", "currentValue": true }),
+            ],
+            modes: json!({ "currentModeId": "ask", "availableModes": [{ "id": "ask", "name": "Ask" }, { "id": "code", "name": "Code" }] }),
+            ..Default::default()
+        };
+        let s = settings(&acp);
+        let names: Vec<&str> = s.iter().map(|s| s.command.as_str()).collect();
+        assert_eq!(names, ["model", "thinking", "web-search", "mode"]);
+        assert_eq!(s[0].choices[1], ("b".to_string(), "Beta".to_string(), "Provider X".to_string()));
+        assert_eq!(s[0].current, "b");
+        assert_eq!(s[2].current, "on");
+        assert!(s[3].is_mode);
+        assert!(setting(&acp, "thinking").is_some() && setting(&acp, "compact").is_none());
+    }
+}

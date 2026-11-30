@@ -187,8 +187,7 @@ pub fn list_conversations(agent: &str, cwd: &str) -> Vec<Conversation> {
     let mut out = match agent {
         "pi" => list_pi(cwd),
         "claude" => list_claude(cwd),
-        "codex" => list_codex(cwd),
-        _ => vec![], // other agents you add don't keep conversations Luna can read
+        _ => vec![], // an agent you added lists its own (see `Agent::conversations`)
     };
     out.sort_by_key(|c| std::cmp::Reverse(c.updated_ms));
     out.truncate(MAX_LISTED);
@@ -389,92 +388,11 @@ fn pi_title(path: &Path) -> Option<String> {
         .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
 
-// ---------- Codex ----------
-// Codex keeps every conversation in $CODEX_HOME/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl;
-// its first line ("session_meta") names the conversation and the folder it ran in.
-
-fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".codex"))
-}
-
-/// Every Codex conversation file, newest first.
-fn codex_files() -> Vec<(PathBuf, u64)> {
-    let mut out = vec![];
-    let mut stack = vec![(codex_home().join("sessions"), 0)];
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() && depth < 3 {
-                stack.push((p, depth + 1));
-            } else if p.extension().map(|x| x == "jsonl").unwrap_or(false) {
-                let m = mtime_ms(&p);
-                out.push((p, m));
-            }
-        }
-    }
-    out.sort_by_key(|(_, m)| std::cmp::Reverse(*m));
-    out
-}
-
-/// A Codex conversation's id and folder, from its first line.
-fn codex_meta(path: &Path) -> Option<(String, String)> {
-    let f = File::open(path).ok()?;
-    let first = BufReader::new(f).lines().next()?.ok()?;
-    let v: Value = serde_json::from_str(&first).ok()?;
-    let p = v.get("payload")?;
-    Some((p.get("id")?.as_str()?.to_string(), p.get("cwd")?.as_str()?.to_string()))
-}
-
-fn list_codex(cwd: &str) -> Vec<Conversation> {
-    let want = path_key(cwd);
-    let now = now_ms();
-    let mut out = vec![];
-    for (f, updated_ms) in codex_files() {
-        if out.len() >= MAX_LISTED {
-            break;
-        }
-        let Some((id, dir)) = codex_meta(&f) else { continue };
-        if path_key(&dir) != want {
-            continue;
-        }
-        let Some(title) = cached_title(&f, codex_title) else { continue }; // nothing said yet
-        out.push(Conversation { id, title, updated_ms, recent: now.saturating_sub(updated_ms) < 120_000 });
-    }
-    out
-}
-
-/// What you typed in a Codex message line (not the context Codex adds itself, in tags).
-fn codex_user_text(v: &Value) -> Option<String> {
-    let p = v.get("payload")?;
-    if v.get("type")?.as_str()? != "response_item" || p.get("type")?.as_str()? != "message" || p.get("role")?.as_str()? != "user" {
-        return None;
-    }
-    let text: String = p.get("content")?.as_array()?.iter().filter_map(|b| b.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n");
-    let text = readable(&text);
-    (!text.trim().is_empty() && !text.trim_start().starts_with('<')).then_some(text)
-}
-
-fn codex_title(path: &Path) -> Option<String> {
-    let (lines, _) = head_tail_lines(path)?;
-    lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| codex_user_text(&v)).map(|t| one_line(&t, 140))
-}
-
-/// The conversation Codex started in `cwd` since `since_ms` (the one a first message made).
-pub fn newest_codex_conversation(cwd: &str, since_ms: u64) -> Option<String> {
-    let want = path_key(cwd);
-    codex_files()
-        .into_iter()
-        .take_while(|(_, m)| *m + 2_000 >= since_ms)
-        .find_map(|(f, _)| codex_meta(&f).filter(|(_, dir)| path_key(dir) == want).map(|(id, _)| id))
-}
-
 /// Where a conversation's file lives (Claude: by session id; Pi: the id is the path).
 fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
     match agent {
         "pi" => Some(PathBuf::from(id)),
         "claude" => find_session_dir(&claude_projects_dir(), &claude_folder_name(cwd), cwd).map(|d| d.join(format!("{id}.jsonl"))),
-        "codex" => codex_files().into_iter().map(|(f, _)| f).find(|f| f.to_string_lossy().ends_with(&format!("-{id}.jsonl"))),
         _ => None,
     }
 }
@@ -486,7 +404,6 @@ pub fn delete_conversation(agent: &str, cwd: &str, id: &str) -> Result<(), Strin
     let root = match agent {
         "pi" => pi_sessions_dir(),
         "claude" => claude_projects_dir(),
-        "codex" => codex_home().join("sessions"),
         _ => return Err(gone()),
     };
     let path = conversation_path(agent, cwd, id).ok_or_else(gone)?.canonicalize().map_err(|_| gone())?;
@@ -563,29 +480,7 @@ pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<Histo
     for line in (&mut reader).lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        if agent == "codex" {
-            if let Some(t) = codex_user_text(&v) {
-                push_history(&mut items, "user", t);
-                continue;
-            }
-            let Some(p) = v.get("payload").filter(|_| ty == "response_item") else { continue };
-            match p.get("type").and_then(|t| t.as_str()) {
-                Some("message") if p.get("role").and_then(|r| r.as_str()) == Some("assistant") => {
-                    if let Some(Value::Array(blocks)) = p.get("content") {
-                        let t: Vec<&str> = blocks.iter().filter_map(|b| b.get("text").and_then(|t| t.as_str())).collect();
-                        if !t.is_empty() && !t.join("").trim().is_empty() {
-                            push_history(&mut items, "assistant", t.join("\n"));
-                        }
-                    }
-                }
-                Some("function_call") => {
-                    let name = p.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
-                    let args = p.get("arguments").and_then(|a| a.as_str()).and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
-                    push_history(&mut items, "tool", tool_summary(name, &args));
-                }
-                _ => {}
-            }
-        } else if agent == "pi" {
+        if agent == "pi" {
             if ty != "message" {
                 continue;
             }
@@ -714,52 +609,5 @@ mod delete_tests {
         std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
         let _ = std::fs::remove_file(&outside);
         let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-#[cfg(test)]
-mod codex_tests {
-    use super::*;
-    use serde_json::json;
-
-    /// A conversation file the way Codex writes them.
-    fn write_session(home: &Path, id: &str, cwd: &str, said: &str, replied: &str) {
-        let dir = home.join("sessions").join("2026").join("11").join("30");
-        std::fs::create_dir_all(&dir).unwrap();
-        let lines = [
-            json!({ "type": "session_meta", "payload": { "id": id, "cwd": cwd, "originator": "codex_exec" } }),
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "<environment_context>...</environment_context>" }] } }),
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": said }] } }),
-            json!({ "type": "response_item", "payload": { "type": "function_call", "name": "shell", "arguments": "{\"command\":[\"cargo\",\"test\"]}" } }),
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": replied }] } }),
-        ];
-        let body: String = lines.iter().map(|l| l.to_string() + "\n").collect();
-        std::fs::write(dir.join(format!("rollout-2026-11-30T13-36-48-{id}.jsonl")), body).unwrap();
-    }
-
-    #[test]
-    fn codex_conversations_are_listed_titled_and_read() {
-        let _env = crate::tests::env_lock();
-        let home = std::env::temp_dir().join(format!("luna-codex-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::env::set_var("CODEX_HOME", &home);
-        write_session(&home, "01a2-aaaa", "/work/notes", "Fix the flaky test", "Done: the test waits for the file now.");
-        write_session(&home, "01a2-bbbb", "/work/other", "Elsewhere", "x");
-        let list = list_conversations("codex", "/work/notes");
-        assert_eq!(list.len(), 1, "only this project's: {list:?}");
-        assert_eq!(list[0].id, "01a2-aaaa");
-        assert_eq!(list[0].title, "Fix the flaky test");
-        let h = load_history("codex", "/work/notes", "01a2-aaaa", 40);
-        let roles: Vec<&str> = h.iter().map(|i| i.role.as_str()).collect();
-        assert_eq!(roles, ["user", "tool", "assistant"], "{h:?}");
-        assert_eq!(h[2].text, "Done: the test waits for the file now.");
-        // the one a first message just made
-        assert_eq!(newest_codex_conversation("/work/notes", 0).as_deref(), Some("01a2-aaaa"));
-        assert_eq!(newest_codex_conversation("/work/none", 0), None);
-        // and it can be deleted
-        delete_conversation("codex", "/work/notes", "01a2-aaaa").unwrap();
-        assert!(list_conversations("codex", "/work/notes").is_empty());
-        std::env::remove_var("CODEX_HOME");
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

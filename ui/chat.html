@@ -131,19 +131,19 @@
       <div class="group">
         <ul class="folder-list" id="custom-agent-list"></ul>
         <div class="item preset-row" id="agent-presets">
-          <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec --sandbox workspace-write --skip-git-repo-check {prompt}">Codex</button>
-          <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
-          <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
+          <button class="btn tiny" data-name="Codex" data-cmd="codex-acp" data-args="">Codex</button>
+          <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="--acp">Gemini CLI</button>
+          <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="acp">OpenCode</button>
           <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
         </div>
         <div class="item item-form">
           <input type="text" id="new-agent-name" placeholder="Name" />
           <input type="text" id="new-agent-cmd" placeholder="Command" />
-          <input type="text" id="new-agent-args" placeholder="Arguments, using {prompt}" />
+          <input type="text" id="new-agent-args" placeholder="Arguments" />
           <button class="btn" id="btn-add-agent">Add</button>
         </div>
       </div>
-      <p class="group-note" id="agent-note">Tap one to add it, or add any other tool below.</p>
+      <p class="group-note" id="agent-note">Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.</p>
 
       <div class="group group-last">
         <button class="item item-action" id="btn-quit"><svg viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7.5 6.8a7 7 0 1 0 9 0"/></svg>Quit Luna</button>

@@ -1,4 +1,4 @@
-LUNA - a little pixel cat for chatting with Claude Code or Pi
+LUNA - a little pixel cat for chatting with Pi, Claude Code or any agent
 =============================================================
 
 INSTALL
@@ -28,21 +28,24 @@ USE
                             window's top edge and she'll sit on it).
                             Flick her and she glides to a stop.
   - Rest the mouse on her -> she purrs; her status shows in words
-  - "Pi . Project" under the text box -> pick Project > Worktree > Agent >
-                                    Conversation (Pi is the default)
-  - Type / in the chat   -> your agent's skills and commands (e.g. /skill:review)
+  - "Pi . Project" at the top of the chat -> pick Agent, then Project >
+                            Worktree > Conversation (Pi is the default)
+  - Type / in the chat   -> everything your agent offers: its skills and
+                            commands, and its settings (/model, /thinking...)
   - Pencil (top right)   -> new chat
   - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.
   - Closing the bubble keeps Luna running. Quit from the tray.
 
   Other agents (Codex, Gemini CLI, OpenCode, Aider, ...): add them in
-  Settings > Agents, then pick them in the bubble.
+  Settings > Your agents, then pick them in the chat. Agents that speak
+  ACP bring their own commands, settings and conversations.
 
-  Bubbles above Luna:  ...  working,   !  reply ready,   ?  needs your OK
+  Over Luna while the chat is closed: "..." working, "Reply", "Needs OK".
+  Click it to open the chat.
   She also greets you, tells you when your agent is done, and gently
-  reminds you to stretch now and then. Switch any of that off in Settings.
-  She stays visible over full-screen videos and games, but keeps quiet then.
+  reminds you to stretch now and then. She stays visible over full-screen
+  videos and games, but keeps quiet then.
 
 UNINSTALL
   Run %LOCALAPPDATA%\Programs\Luna\Uninstall-Luna.ps1
