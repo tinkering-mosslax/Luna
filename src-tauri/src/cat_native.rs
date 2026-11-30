@@ -1923,14 +1923,12 @@ mod win {
     type CachedGlyphs = (String, i32, Vec<u8>, i32, i32);
 
     /// A bubble you added. Its picture, in Luna's line style: the program's own icon (apps),
-    /// a website's icon once Luna has seen it (`picture`, PNG), else its first letter, else
-    /// `icon`.
+    /// a website's own icon (`picture`, PNG), else `icon`.
     #[derive(Clone, Debug, Default)]
     pub struct ShortcutBubble {
         pub icon: Icon,
         pub exe: Option<std::path::PathBuf>,
         pub picture: Option<std::path::PathBuf>,
-        pub letter: Option<String>,
     }
 
     /// Up to three of your own bubbles, six in all: any more and it stops being a glance.
@@ -2052,7 +2050,21 @@ mod win {
         unsafe {
             let mut icon: HICON = std::ptr::null_mut();
             let is_shortcut = exe.extension().map(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("url")).unwrap_or(false);
-            if is_shortcut {
+            // a shortcut: the icon it names (without the arrow Windows draws over shortcuts)
+            let own = if is_shortcut { crate::widgets::lnk_icon(exe) } else { None };
+            if let Some((file, index)) = own.filter(|(f, _)| !f.extension().map(|x| x.eq_ignore_ascii_case("lnk")).unwrap_or(false)) {
+                let w = wide(&file.to_string_lossy());
+                let mut b2 = [0u16; 260];
+                let n2 = w.len().min(259);
+                b2[..n2].copy_from_slice(&w[..n2]);
+                let got = PrivateExtractIconsW(b2.as_ptr(), index, 64, 64, &mut icon, std::ptr::null_mut(), 1, 0);
+                if got == 0 || got == u32::MAX {
+                    icon = std::ptr::null_mut();
+                }
+            }
+            if !icon.is_null() {
+                // got it from the shortcut's own icon file
+            } else if is_shortcut {
                 // a Start-menu app: ask the shell for the icon Explorer shows for it
                 use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
                 let mut info: SHFILEINFOW = std::mem::zeroed();
@@ -3164,10 +3176,6 @@ mod win {
                         2 => Icon::Settings,
                         _ => extra.as_ref().map(|e| e.icon).unwrap_or(Icon::Open),
                     };
-                    let mark = match extra.as_ref().and_then(|e| e.letter.clone()) {
-                        Some(l) => self.glyphs(&l, 15.0, 600),
-                        None => None,
-                    };
                     let own = |p: &std::path::PathBuf| self.app_icons.iter().find(|(x, _)| x == p).and_then(|(_, i)| i.as_ref());
                     let image = match (&icon, &extra) {
                         // Orca's own app icon, straight from your Orca install
@@ -3176,14 +3184,9 @@ mod win {
                         _ => None,
                     };
                     let color = theme.ink;
-                    match (image, mark) {
-                        (Some(im), _) => paint_image(&mut cv, im, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
-                        // a site Luna hasn't opened yet: its first letter, in her own type
-                        (None, Some((cov, tw, th))) => {
-                            let (tx, ty) = (b.cx - dx - tw as f64 / 2.0, b.cy - dy - th as f64 / 2.0);
-                            paint_text(&mut cv, &sh, &cov, tw, th, tx, ty, color, false);
-                        }
-                        (None, None) => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
+                    match image {
+                        Some(im) => paint_image(&mut cv, im, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
+                        None => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
                     }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
                         let col = theme.ink;

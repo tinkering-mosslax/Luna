@@ -6,7 +6,8 @@ edition = "2021"
 
 [lib]
 name = "luna_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# a desktop app: the library is only linked into Luna.exe (the other kinds are for mobile)
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -15,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 fontdue = "0.9"
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 base64 = "0.23"
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "proxy-from-env"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -864,6 +864,20 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .w-search:focus-within { background: var(--well-strong); box-shadow: inset 0 0 0 1px var(--focus); }
 .w-search svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
 .w-search input { flex: 1; background: transparent; box-shadow: none; padding: 8px 0; border-radius: 0; outline: none !important; }
+/* under the search: suggestions (a line each) and results (picture, name, details) */
+.w-found { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.w-found[hidden] { display: none; }
+.w-found button { width: 100%; display: flex; align-items: center; gap: 10px; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 9px; cursor: pointer; font-size: var(--fs-ui); color: var(--text); transition: background 0.16s var(--move); }
+.w-found button:hover, .w-found button:focus-visible { background: var(--well); outline: none; }
+.w-sugg svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.w-sugg span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w-thumb { flex: none; width: 40px; height: 40px; border-radius: 6px; overflow: hidden; background: var(--well); display: grid; place-items: center; color: var(--muted); }
+.w-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.w-thumb svg { width: 16px; height: 16px; }
+.w-res-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.w-res-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w-res-sub { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w-quiet { color: var(--muted); font-size: var(--fs-small); padding: 6px 8px; }
 @media (prefers-reduced-motion: reduce) {
   .record { animation: none; }
   .arm { transition: none; }

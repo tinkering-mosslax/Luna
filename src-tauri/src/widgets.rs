@@ -54,14 +54,16 @@ pub fn web_app_url(shortcut: &Path) -> Option<String> {
         .filter(|u| u.starts_with("http"))
 }
 
-/// The command-line arguments stored in a Windows shortcut (.lnk), per [MS-SHLLINK].
-pub fn lnk_arguments(b: &[u8]) -> Option<String> {
+/// The text a Windows shortcut (.lnk) stores, per [MS-SHLLINK]: [name, relative path,
+/// working folder, arguments, icon location], and the icon's index in its file.
+fn lnk_strings(b: &[u8]) -> Option<([Option<String>; 5], i32)> {
     let u16_at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
     let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
     if u32_at(0)? != 0x4C {
         return None;
     }
     let flags = u32_at(20)?;
+    let icon_index = u32_at(56)? as i32;
     let has = |bit: usize| flags & (1 << bit) != 0;
     let unicode = has(7);
     let mut o = 0x4C;
@@ -71,24 +73,258 @@ pub fn lnk_arguments(b: &[u8]) -> Option<String> {
     if has(1) {
         o += u32_at(o)?; // LinkInfo
     }
-    // StringData, in order: name, relative path, working dir, arguments, icon location
-    for bit in [2, 3, 4, 5] {
+    let mut out: [Option<String>; 5] = Default::default();
+    for (slot, bit) in [2, 3, 4, 5, 6].into_iter().enumerate() {
         if !has(bit) {
             continue;
         }
         let n = u16_at(o)?;
         let len = if unicode { n * 2 } else { n };
         let data = b.get(o + 2..o + 2 + len)?;
-        if bit == 5 {
-            return Some(if unicode {
-                String::from_utf16_lossy(&data.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
-            } else {
-                String::from_utf8_lossy(data).into_owned()
-            });
-        }
+        out[slot] = Some(if unicode {
+            String::from_utf16_lossy(&data.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+        } else {
+            String::from_utf8_lossy(data).into_owned()
+        });
         o += 2 + len;
     }
-    None
+    Some((out, icon_index))
+}
+
+/// The command-line arguments stored in a shortcut.
+pub fn lnk_arguments(b: &[u8]) -> Option<String> {
+    lnk_strings(b)?.0[3].clone()
+}
+
+/// Where a shortcut's own icon is (a file and the icon's index in it), so its picture can
+/// be read without the little shortcut arrow Windows draws over it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn lnk_icon(path: &Path) -> Option<(PathBuf, i32)> {
+    let (s, index) = lnk_strings(&std::fs::read(path).ok()?)?;
+    let loc = s[4].clone()?;
+    // %SystemRoot% and the like
+    let expanded = loc.split('%').enumerate().map(|(i, part)| if i % 2 == 1 { std::env::var(part).unwrap_or_default() } else { part.to_string() }).collect::<String>();
+    let p = PathBuf::from(expanded.trim().trim_matches('"'));
+    p.is_file().then_some((p, index))
+}
+
+// ---------- a website's own icon, for its bubble ----------
+
+/// A website's own icon as a 64-pixel PNG: the biggest one its page names (the icons a
+/// browser would use for a tab or a home-screen shortcut), else `/apple-touch-icon.png`,
+/// else `/favicon.ico`. Works the same for any site.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn fetch_site_icon(url: &str) -> Option<Vec<u8>> {
+    // the same proxy and trusted certificates as the rest of Windows
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(true)
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
+        .build();
+    let get = |u: &str, max: u64| -> Option<(Vec<u8>, String)> {
+        let r = agent.get(u).call().map_err(|e| crate::util::log(&format!("site icon: {u}: {e}"))).ok()?;
+        let at = r.get_url().to_string();
+        let mut buf = vec![];
+        std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), max), &mut buf).ok()?;
+        Some((buf, at))
+    };
+    let mut candidates: Vec<(u32, String)> = vec![];
+    let mut base = url.to_string();
+    if let Some((html, at)) = get(url, 1_500_000) {
+        base = at;
+        candidates = icon_links(&String::from_utf8_lossy(&html), &base);
+    }
+    let origin = origin_of(&base);
+    candidates.push((180, format!("{origin}/apple-touch-icon.png")));
+    candidates.push((16, format!("{origin}/favicon.ico")));
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+    candidates.iter().find_map(|(_, u)| get(u, 2_000_000).and_then(|(bytes, _)| icon_png(&bytes)))
+}
+
+/// The page's icon links, with their size (largest wins), as full addresses.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn icon_links(html: &str, base: &str) -> Vec<(u32, String)> {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let lower = tag.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(name) {
+            let at = from + i;
+            from = at + name.len();
+            // a whole attribute name, followed by =
+            if at > 0 && !lower.as_bytes()[at - 1].is_ascii_whitespace() {
+                continue;
+            }
+            let rest = tag[from..].trim_start();
+            let Some(rest) = rest.strip_prefix('=') else { continue };
+            let rest = rest.trim_start();
+            let (q, body) = match rest.chars().next()? {
+                c @ ('"' | '\'') => (c, &rest[1..]),
+                _ => (' ', rest),
+            };
+            let end = body.find(|c: char| c == q || (q == ' ' && (c == '>' || c.is_whitespace()))).unwrap_or(body.len());
+            return Some(body[..end].replace("&amp;", "&"));
+        }
+        None
+    };
+    let mut out = vec![];
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<link") {
+        let start = from + i;
+        let end = html[start..].find('>').map(|e| start + e).unwrap_or(html.len());
+        from = end;
+        let tag = &html[start..end];
+        let rel = attr(tag, "rel").unwrap_or_default().to_ascii_lowercase();
+        if !rel.split_whitespace().any(|r| r == "icon" || r == "apple-touch-icon" || r == "apple-touch-icon-precomposed") {
+            continue;
+        }
+        let Some(href) = attr(tag, "href") else { continue };
+        if href.to_ascii_lowercase().ends_with(".svg") || attr(tag, "type").map(|t| t.contains("svg")).unwrap_or(false) {
+            continue; // drawn as a vector: Luna needs pixels
+        }
+        let size = attr(tag, "sizes")
+            .and_then(|s| s.split(['x', 'X']).next().and_then(|n| n.trim().parse::<u32>().ok()))
+            .unwrap_or(if rel.contains("apple") { 180 } else { 32 });
+        out.push((size, absolute(&href, base)));
+    }
+    out
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn origin_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or(rest))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn absolute(href: &str, base: &str) -> String {
+    if href.starts_with("http://") || href.starts_with("https://") {
+        href.to_string()
+    } else if let Some(rest) = href.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if href.starts_with('/') {
+        format!("{}{href}", origin_of(base))
+    } else {
+        let dir = base.split(['?', '#']).next().unwrap_or(base);
+        let dir = &dir[..dir.rfind('/').map(|i| i + 1).unwrap_or(dir.len())];
+        let dir = if dir.ends_with("://") || !dir.contains("://") { format!("{}/", origin_of(base)) } else { dir.to_string() };
+        format!("{dir}{href}")
+    }
+}
+
+/// Any PNG or ICO, as a 64-pixel PNG (small, so it's quick to redraw in Luna's style).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn icon_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (px, w, h) = if bytes.starts_with(b"\x89PNG") {
+        decode_png(bytes)?
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        decode_ico(bytes)?
+    } else {
+        return None;
+    };
+    if w < 16 || h < 16 {
+        return None;
+    }
+    let (px, w, h) = shrink(&px, w, h, 64);
+    let mut out = vec![];
+    {
+        let mut e = png::Encoder::new(&mut out, w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let flat: Vec<u8> = px.iter().flatten().copied().collect();
+        e.write_header().ok()?.write_image_data(&flat).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+type Pixels = (Vec<[u8; 4]>, usize, usize);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_png(bytes: &[u8]) -> Option<Pixels> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let px = match info.color_type {
+        png::ColorType::Rgba => buf.chunks(4).take(w * h).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+        png::ColorType::Rgb => buf.chunks(3).take(w * h).map(|c| [c[0], c[1], c[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks(2).take(w * h).map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().take(w * h).map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
+    };
+    Some((px, w, h))
+}
+
+/// The largest picture in an .ico: a PNG inside, or a 32-bit bitmap.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_ico(b: &[u8]) -> Option<Pixels> {
+    let n = u16::from_le_bytes([*b.get(4)?, *b.get(5)?]) as usize;
+    let entry = (0..n)
+        .filter_map(|i| {
+            let e = b.get(6 + i * 16..6 + i * 16 + 16)?;
+            let size = if e[0] == 0 { 256 } else { e[0] as usize };
+            let len = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let off = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            Some((size, b.get(off..off + len)?))
+        })
+        .max_by_key(|(size, _)| *size)?;
+    let data = entry.1;
+    if data.starts_with(b"\x89PNG") {
+        return decode_png(data);
+    }
+    let u32_at = |o: usize| data.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let header = u32_at(0)? as usize;
+    let w = u32_at(4)? as usize;
+    let h = (u32_at(8)? as i32).unsigned_abs() as usize / 2; // the height counts the mask too
+    let bpp = u16::from_le_bytes([*data.get(14)?, *data.get(15)?]);
+    if bpp != 32 || w == 0 || h == 0 || w > 512 {
+        return None;
+    }
+    let rows = data.get(header..header + w * h * 4)?;
+    let mut px = vec![[0u8; 4]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let s = &rows[((h - 1 - y) * w + x) * 4..][..4]; // stored bottom-up, BGRA
+            px[y * w + x] = [s[2], s[1], s[0], s[3]];
+        }
+    }
+    Some((px, w, h))
+}
+
+/// Shrink to at most `max` pixels across, averaging (colour weighted by how solid it is).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shrink(px: &[[u8; 4]], w: usize, h: usize, max: usize) -> Pixels {
+    if w <= max && h <= max {
+        return (px.to_vec(), w, h);
+    }
+    let k = w.max(h) as f64 / max as f64;
+    let (nw, nh) = (((w as f64 / k).round() as usize).max(1), ((h as f64 / k).round() as usize).max(1));
+    let mut out = vec![[0u8; 4]; nw * nh];
+    for y in 0..nh {
+        for x in 0..nw {
+            let (x0, x1) = ((x as f64 * k) as usize, (((x + 1) as f64 * k) as usize).min(w).max((x as f64 * k) as usize + 1));
+            let (y0, y1) = ((y as f64 * k) as usize, (((y + 1) as f64 * k) as usize).min(h).max((y as f64 * k) as usize + 1));
+            let mut acc = [0f64; 4];
+            let mut n = 0.0;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let p = px[yy * w + xx];
+                    let a = p[3] as f64 / 255.0;
+                    acc[0] += p[0] as f64 * a;
+                    acc[1] += p[1] as f64 * a;
+                    acc[2] += p[2] as f64 * a;
+                    acc[3] += a;
+                    n += 1.0;
+                }
+            }
+            let a = acc[3].max(1e-9);
+            out[y * nw + x] = [(acc[0] / a) as u8, (acc[1] / a) as u8, (acc[2] / a) as u8, (acc[3] / n * 255.0).round() as u8];
+        }
+    }
+    (out, nw, nh)
 }
 
 /// One thing in a folder widget.
@@ -177,6 +413,7 @@ pub const BRIDGE: &str = r#"
     return {
       title: document.title,
       site: location.hostname,
+      found,
       media: has ? {
         title: (md && md.title) || "",
         artist: (md && md.artist) || "",
@@ -213,25 +450,102 @@ pub const BRIDGE: &str = r#"
   }
   // search, the way you would: type into the site's own search box and press Enter (the
   // page shows its results; you pick from them). Sites without one: their OpenSearch link.
-  async function search(q) {
-    const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
-    const boxes = [...document.querySelectorAll('input[type="search"], input[role="combobox"], input[role="searchbox"], input[name="q"], input[name="search"], input[aria-label*="earch" i], input[placeholder*="earch" i]')];
-    const box = boxes.find(visible) || boxes[0];
-    if (box) {
-      box.focus();
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(box, q);
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-      for (const t of ["keydown", "keypress", "keyup"]) box.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-      if (box.form && !box.form.hasAttribute("data-luna")) box.form.requestSubmit ? box.form.requestSubmit() : box.form.submit();
-      return;
+  // ---- choosing what to play, inside Luna ----
+  // Search the way you would: type into the site's own search box. As you type, its own
+  // suggestions (the standard list a screen reader reads: role="option") come back to Luna;
+  // on Enter its results do (every "Play <name>" button, the label screen readers read), and
+  // picking one presses that button. Nothing here is written for any particular site.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
+  const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
+  const searchBox = () => {
+    const boxes = [...document.querySelectorAll('input[aria-autocomplete], input[type="search"], input[role="combobox"], input[role="searchbox"], input[name="q"], input[name="search"], input[aria-label*="earch" i], input[placeholder*="earch" i]')];
+    return boxes.find(shown) || boxes[0] || null;
+  };
+  const typeInto = (box, q) => {
+    box.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(box, q);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  // what Luna shows under her search: { q, suggestions: [...] } or { q, results: [...] }
+  let found = { q: "", kind: "", items: [] };
+  let playables = [];
+  let asked = 0;
+  async function suggest(q) {
+    const ticket = ++asked;
+    const box = searchBox();
+    if (!box || !q) {
+      found = { q, kind: "", items: [] };
+      return report(true);
     }
-    const os = document.querySelector('link[rel="search"][type="application/opensearchdescription+xml"]');
-    if (!os) return;
-    try {
-      const xml = new DOMParser().parseFromString(await (await fetch(os.href)).text(), "text/xml");
-      const url = [...xml.querySelectorAll("Url")].find((u) => (u.getAttribute("type") || "").includes("html"));
-      if (url) location.href = url.getAttribute("template").replace("{searchTerms}", encodeURIComponent(q)).replace(/\{[^}]*\?\}/g, "");
-    } catch (_) {}
+    typeInto(box, q);
+    // the site fetches its suggestions; give it a moment, then read them
+    for (let i = 0; i < 6; i++) {
+      await sleep(250);
+      if (ticket !== asked) return;
+      const id = box.getAttribute("aria-controls") || box.getAttribute("aria-owns");
+      const list = (id && document.getElementById(id)) || document.querySelector('[role="listbox"]');
+      const items = list ? [...list.querySelectorAll('[role="option"]')].filter(shown).map((o) => clean(o.getAttribute("aria-label") || o.innerText)).filter(Boolean) : [];
+      if (items.length || i === 5) {
+        found = { q, kind: "suggestions", items: [...new Set(items)].slice(0, 6) };
+        return report(true);
+      }
+    }
+  }
+  // the "Play <name>" buttons on the page, each with its row's picture and details
+  function readPlayables() {
+    const seen = new Set();
+    const out = [];
+    for (const el of document.querySelectorAll("[aria-label]")) {
+      const label = el.getAttribute("aria-label") || "";
+      const m = /^play\s+(.+)/i.exec(label);
+      if (!m || !shown(el) || seen.has(label)) continue;
+      seen.add(label);
+      // its row: the nearest ancestor with a picture and more words than the name
+      let row = el.parentElement;
+      for (let k = 0; row && k < 8 && !(row.querySelector("img") && clean(row.innerText).length > m[1].length); k++) row = row.parentElement;
+      const img = row && [...row.querySelectorAll("img")].map((i) => i.currentSrc || i.src).find((u) => /^https?:/.test(u || ""));
+      // the row's other lines (the name itself left out): "Video • Daft Punk • 5:22"
+      const lines = row ? row.innerText.split(/\n+/).map(clean).filter(Boolean) : [];
+      const sub = lines.filter((l) => !m[1].includes(l)).join(" • ");
+      out.push({ el, title: clean(m[1]), sub: sub.slice(0, 120), art: img || "" });
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+  async function search(q) {
+    const ticket = ++asked;
+    const box = searchBox();
+    if (!box) return;
+    typeInto(box, q);
+    for (const t of ["keydown", "keypress", "keyup"]) box.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+    if (box.form) box.form.requestSubmit ? box.form.requestSubmit() : box.form.submit();
+    found = { q, kind: "searching", items: [] };
+    report(true);
+    // wait for the results to settle (the same list twice in a row)
+    let last = "";
+    for (let i = 0; i < 24; i++) {
+      await sleep(400);
+      if (ticket !== asked) return;
+      const now = readPlayables();
+      const key = now.map((p) => p.title).join("|");
+      if (now.length && key === last) {
+        playables = now;
+        found = { q, kind: "results", items: now.map(({ title, sub, art }) => ({ title, sub, art })) };
+        return report(true);
+      }
+      last = key;
+    }
+    playables = readPlayables();
+    found = { q, kind: "results", items: playables.map(({ title, sub, art }) => ({ title, sub, art })) };
+    report(true);
+  }
+  function pick(i) {
+    const p = playables[i];
+    if (!p) return;
+    p.el.click();
+    found = { q: "", kind: "", items: [] };
+    setTimeout(() => report(true), 300);
   }
   // its icon, once, for the bubble in Luna's menu (drawn in her style there)
   let iconSent = false;
@@ -251,7 +565,7 @@ pub const BRIDGE: &str = r#"
     document.addEventListener(ev, () => report(), true);
   }
   addEventListener("load", () => { report(true); setTimeout(sendIcon, 1500); });
-  window.__luna = { act, report, search };
+  window.__luna = { act, report, search, suggest, pick };
 })();
 "#;
 
@@ -295,6 +609,63 @@ mod tests {
         std::fs::write(&plain, lnk_with_args("--safe-mode")).unwrap();
         assert_eq!(web_app_url(&plain), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_a_pages_icons_biggest_first_and_makes_full_addresses() {
+        let html = r#"<head><link rel="stylesheet" href="/a.css"><link rel="icon" href="/img/favicon_32.png" sizes="32x32">
+            <LINK REL="icon" HREF="https://cdn.example.com/i/144.png" sizes="144x144"><link rel='apple-touch-icon' href='touch.png'>
+            <link rel="icon" type="image/svg+xml" href="/logo.svg"></head>"#;
+        let mut v = icon_links(html, "https://music.example.com/browse/home");
+        v.sort_by_key(|c| std::cmp::Reverse(c.0));
+        assert_eq!(v, vec![
+            (180, "https://music.example.com/browse/touch.png".to_string()),
+            (144, "https://cdn.example.com/i/144.png".to_string()),
+            (32, "https://music.example.com/img/favicon_32.png".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn icons_become_small_pngs_from_png_or_ico() {
+        // a 128px PNG -> 64px
+        let mut big = vec![];
+        {
+            let mut e = png::Encoder::new(&mut big, 128, 128);
+            e.set_color(png::ColorType::Rgba);
+            e.write_header().unwrap().write_image_data(&vec![200u8; 128 * 128 * 4]).unwrap();
+        }
+        let out = icon_png(&big).unwrap();
+        let (_, w, h) = decode_png(&out).unwrap();
+        assert_eq!((w, h), (64, 64));
+        // a 32-bit .ico (bitmap inside)
+        let (w, h) = (32usize, 32usize);
+        let mut bmp = vec![0u8; 40];
+        bmp[0..4].copy_from_slice(&40u32.to_le_bytes());
+        bmp[4..8].copy_from_slice(&(w as u32).to_le_bytes());
+        bmp[8..12].copy_from_slice(&((h * 2) as u32).to_le_bytes());
+        bmp[14..16].copy_from_slice(&32u16.to_le_bytes());
+        bmp.extend(std::iter::repeat_n([0u8, 0, 255, 255], w * h).flatten()); // red, solid
+        let mut ico = vec![0, 0, 1, 0, 1, 0, w as u8, h as u8, 0, 0, 1, 0, 32, 0];
+        ico.extend_from_slice(&(bmp.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&bmp);
+        let (px, w2, _) = decode_png(&icon_png(&ico).unwrap()).unwrap();
+        assert_eq!(w2, 32);
+        assert_eq!(px[0], [255, 0, 0, 255]);
+        assert!(icon_png(b"<svg/>").is_none());
+    }
+
+    /// `cargo test site_icons_live -- --ignored`: real sites (needs the internet).
+    #[test]
+    #[ignore]
+    fn site_icons_live() {
+        for u in ["https://music.youtube.com/", "https://open.spotify.com/", "https://github.com/", "https://soundcloud.com/"] {
+            let r = fetch_site_icon(u);
+            println!("{u}: {:?}", r.as_ref().map(|b| b.len()));
+            if let (Some(b), Ok(dir)) = (&r, std::env::var("LUNA_PREVIEW_DIR")) {
+                std::fs::write(format!("{dir}/icon-{}.png", site_of(u)), b).unwrap();
+            }
+        }
     }
 
     #[test]

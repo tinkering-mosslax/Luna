@@ -1084,15 +1084,13 @@ fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
                     // programs and installed apps show their own icon (in her line style)
                     TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
                     TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
-                    // a site: its own icon once Luna has opened it, its first letter until then
+                    // a site: its own icon (fetched the first time), a globe until it arrives
                     TargetKind::Web(url) => {
-                        let label = if s.name.trim().is_empty() { widgets::site_of(&url) } else { s.name.clone() };
-                        ShortcutBubble {
-                            icon: Icon::Globe,
-                            picture: widgets::icon_path(&url).filter(|p| p.is_file()),
-                            letter: label.trim().trim_start_matches("www.").chars().next().map(|c| c.to_uppercase().to_string()),
-                            ..Default::default()
+                        let picture = widgets::icon_path(&url).filter(|p| p.is_file());
+                        if picture.is_none() {
+                            fetch_icon_later(app, &url);
                         }
+                        ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
                     }
                     TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
                 })
@@ -1101,6 +1099,32 @@ fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
         n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
         n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
     }
+}
+
+/// Fetch a site's own icon in the background (once per site while Luna runs), then redraw
+/// her bubbles with it.
+#[cfg(windows)]
+fn fetch_icon_later(app: &AppHandle, url: &str) {
+    static TRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let site = widgets::site_of(url);
+    {
+        let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        if tried.contains(&site) {
+            return;
+        }
+        tried.push(site);
+    }
+    let (app, url) = (app.clone(), url.to_string());
+    std::thread::spawn(move || {
+        let (Some(png), Some(path)) = (widgets::fetch_site_icon(&url), widgets::icon_path(&url)) else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::write(&path, png).is_ok() {
+            let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+            sync_shortcuts(&app, &cfg);
+        }
+    });
 }
 
 /// Open one of the bubbles you added.
@@ -1212,8 +1236,9 @@ fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
     Ok(v)
 }
 
-/// Work a site widget's player: play, pause, next, prev, seek (s), volume (0..1), search
-/// (`text`), or report (ask the page for its state now).
+/// Work a site widget's player: play, pause, next, prev, seek (s), volume (0..1); choose
+/// what to play: suggest and search (`text`), pick (a result's number); or report (ask the
+/// page for its state now).
 #[tauri::command]
 fn widget_act(app: AppHandle, index: usize, action: String, value: Option<f64>, text: Option<String>) -> R<()> {
     let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
@@ -1222,7 +1247,11 @@ fn widget_act(app: AppHandle, index: usize, action: String, value: Option<f64>, 
     let Some(page) = win.get_webview(&widgets::web_label(&url)) else { return Ok(()) };
     let js = match action.as_str() {
         "report" => "window.__luna && window.__luna.report(true)".to_string(),
-        "search" => format!("window.__luna && window.__luna.search({})", json!(text.unwrap_or_default().chars().take(200).collect::<String>())),
+        "search" | "suggest" => {
+            let q = json!(text.unwrap_or_default().chars().take(200).collect::<String>());
+            format!("window.__luna && window.__luna.{action}({q})")
+        }
+        "pick" => format!("window.__luna && window.__luna.pick({})", value.filter(|v| v.is_finite()).unwrap_or(0.0) as usize),
         "play" | "pause" | "next" | "prev" | "seek" | "volume" => {
             format!("window.__luna && window.__luna.act({}, {})", json!(action), value.filter(|v| v.is_finite()).unwrap_or(0.0))
         }

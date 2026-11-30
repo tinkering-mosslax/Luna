@@ -1436,7 +1436,8 @@
       <form class="w-search" id="w-search" data-luna>
         ${svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>')}
         <input type="text" id="w-q" autocomplete="off" spellcheck="false" />
-      </form>`;
+      </form>
+      <ul class="w-found" id="w-found" hidden></ul>`;
     $("w-q").placeholder = `Search ${widget.info.name}`;
     const act = (action, value, text) => invoke("widget_act", { index: widget.index, action, value, text }).catch((e) => showNote(String(e), 4000));
     $("w-prev").addEventListener("click", () => act("prev"));
@@ -1474,24 +1475,107 @@
       }
     });
     vol.addEventListener("change", () => act("volume", Number(vol.value)));
-    // search: the site looks, then its page shows the results to choose from
+    // choosing what to play: as you type, the site's own suggestions; Enter (or a
+    // suggestion) brings its results; picking one plays it. All without leaving Luna.
+    const q = $("w-q");
+    let typing = 0;
+    q.addEventListener("input", () => {
+      clearTimeout(typing);
+      const text = q.value.trim();
+      typing = setTimeout(() => act("suggest", null, text.length >= 2 ? text : ""), text ? 260 : 0);
+    });
     $("w-search").addEventListener("submit", (e) => {
       e.preventDefault();
-      const q = $("w-q").value.trim();
-      if (!q) return;
-      act("search", null, q);
-      $("w-q").value = "";
-      setTimeout(openPage, 250);
+      const text = q.value.trim();
+      if (!text) return;
+      clearTimeout(typing);
+      widget.searched = text;
+      act("search", null, text);
     });
+    q.addEventListener("keydown", (e) => {
+      // Esc first clears the search, then (next time) goes back
+      if (e.key === "Escape" && q.value) {
+        e.stopPropagation();
+        q.value = "";
+        widget.searched = "";
+        act("suggest", null, "");
+      }
+    });
+    widget.act = act;
     widget.player = true;
     updatePlayer();
   }
   const fill = (r) => r.style.setProperty("--fill", `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`);
   const currentTime = () => (playing ? Math.min(playing.dur || Infinity, playing.t + (playing.playing ? (performance.now() - playingAt) / 1000 : 0)) : 0);
+  // under the search: the site's suggestions, or its results (with their pictures)
+  function renderFound(found) {
+    const ul = $("w-found");
+    const q = $("w-q");
+    if (!ul || !q) return;
+    const typed = q.value.trim();
+    const kind = found && found.kind;
+    // only what belongs to what's typed now (an answer can arrive after you've typed on)
+    // an answer for older text (you've typed on since) changes nothing
+    const stale = !!(found && kind && typed && found.q !== typed && !(kind !== "suggestions" && found.q === widget.searched));
+    if (stale) return;
+    const current = !!(found && kind && typed);
+    // the page reports every second: only rebuild when something actually changed
+    const key = current ? JSON.stringify(found) : "";
+    if (ul.dataset.key === key) return;
+    ul.dataset.key = key;
+    ul.replaceChildren();
+    ul.hidden = !current || !kind;
+    if (ul.hidden) return;
+    const row = (cls) => {
+      const li = document.createElement("li");
+      li.className = cls;
+      ul.append(li);
+      return li;
+    };
+    if (kind === "searching") return (row("w-quiet").textContent = "Searching…");
+    if (kind === "suggestions") {
+      if (!found.items.length) return (ul.hidden = true);
+      for (const text of found.items) {
+        const b = document.createElement("button");
+        b.innerHTML = `${svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>')}<span></span>`;
+        b.querySelector("span").textContent = text;
+        b.addEventListener("click", () => {
+          q.value = text;
+          widget.searched = text;
+          widget.act("search", null, text);
+        });
+        row("w-sugg").append(b);
+      }
+      return;
+    }
+    if (!found.items.length) return (row("w-quiet").textContent = `Nothing to play for “${found.q}”`);
+    found.items.forEach((it, i) => {
+      const b = document.createElement("button");
+      b.innerHTML = `<span class="w-thumb"></span><span class="w-res-text"><span class="w-res-title"></span><span class="w-res-sub"></span></span>`;
+      if (it.art) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.src = it.art;
+        img.onerror = () => img.remove();
+        b.querySelector(".w-thumb").append(img);
+      } else b.querySelector(".w-thumb").innerHTML = ICON.note;
+      b.querySelector(".w-res-title").textContent = it.title;
+      b.querySelector(".w-res-sub").textContent = it.sub;
+      b.title = it.sub ? `${it.title}\n${it.sub}` : it.title;
+      b.addEventListener("click", () => {
+        widget.act("pick", i);
+        q.value = "";
+        widget.searched = "";
+        ul.hidden = true;
+      });
+      row("w-res").append(b);
+    });
+  }
   function updatePlayer() {
     if (!widget || !widget.player) return;
     const m = playing;
     const st = widget.info.state;
+    renderFound(st && st.found);
     const deck = widgetBody.querySelector(".deck");
     deck.classList.toggle("spinning", !!(m && m.playing));
     deck.classList.toggle("idle", !m);
