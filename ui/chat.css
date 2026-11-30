@@ -744,12 +744,11 @@ button.item-action { width: 100%; border: 0; background: none; font: inherit; fo
 .item-action svg { flex: none; width: 15px; height: 15px; margin: 0 -2px 0 -1px; color: var(--muted); }
 .item-form { flex-wrap: wrap; padding: 8px 10px !important; gap: 8px !important; }
 .item-form .btn { margin-left: auto; }
-.group .add-row input { flex: 1; }
 .group .preset-row { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
 /* values sit quietly on the right; where you type something new, it's a proper field */
 .group .item > input[type="text"] { flex: 1; min-width: 0; text-align: right; background: transparent; box-shadow: none; padding: 4px 0; color: var(--muted); }
 .group .item > input[type="text"]:focus { color: var(--text); }
-.group .add-row > input[type="text"], .group .item.item-form > input[type="text"] {
+.group .item.item-form > input[type="text"] {
   text-align: left;
   background: var(--well);
   box-shadow: inset 0 0 0 1px var(--rim-soft);
@@ -872,6 +871,7 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 /* using the site as a guest: one quiet line, and the site's own sign-in */
 .w-signin { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 8px 7px 11px; border-radius: 10px; background: var(--well); font-size: var(--fs-small); color: var(--muted); }
 .w-signin[hidden] { display: none; }
+.w-signin .w-ask { display: flex; gap: 6px; }
 .w-signin.done { color: var(--text); font-weight: 600; justify-content: center; }
 /* under the search: suggestions (a line each) and results (picture, name, details) */
 .w-found { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }

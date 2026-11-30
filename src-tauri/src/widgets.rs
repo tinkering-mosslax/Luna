@@ -21,6 +21,109 @@ pub enum Widget {
     File { path: String },
 }
 
+// ---------- what a bubble points at ----------
+
+/// What a bubble you added points at.
+#[derive(PartialEq, Debug)]
+pub(crate) enum TargetKind {
+    /// A program (.exe).
+    App(std::path::PathBuf),
+    /// An app from the Start menu (a shortcut: installed web apps like YouTube Music, Store
+    /// apps, anything with a Start-menu entry).
+    Installed(std::path::PathBuf),
+    Folder,
+    Web(String),
+    Other,
+}
+
+/// Where the Start menu's shortcuts live (yours, then everyone's).
+fn start_menu_dirs() -> Vec<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("LUNA_START_MENU") {
+        return vec![d.into()]; // tests
+    }
+    let mut v = vec![];
+    for var in ["APPDATA", "ProgramData"] {
+        if let Some(base) = std::env::var_os(var) {
+            v.push(std::path::PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+    }
+    v
+}
+
+/// The Start-menu shortcut for an app called `name`, if it's installed.
+pub(crate) fn start_menu_app(name: &str) -> Option<std::path::PathBuf> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    for root in start_menu_dirs() {
+        let mut stack = vec![(root, 0)];
+        while let Some((dir, depth)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if depth < 3 {
+                        stack.push((p, depth + 1));
+                    }
+                } else if p.extension().map(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("url")).unwrap_or(false)
+                    && p.file_stem().map(|s| s.to_string_lossy().to_lowercase() == want).unwrap_or(false)
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What a bubble points at. A name ("YouTube Music") finds the app in the Start menu; an
+/// app installed from a browser is really its website, which Luna runs herself.
+pub(crate) fn resolve_shortcut(sc: &crate::config::Shortcut) -> TargetKind {
+    let kind = match target_kind(&sc.target) {
+        TargetKind::Other => start_menu_app(&sc.target).or_else(|| start_menu_app(&sc.name)).map(TargetKind::Installed).unwrap_or(TargetKind::Other),
+        k => k,
+    };
+    match kind {
+        TargetKind::Installed(lnk) => web_app_url(&lnk).map(TargetKind::Web).unwrap_or(TargetKind::Installed(lnk)),
+        k => k,
+    }
+}
+
+/// The widget a bubble opens.
+pub(crate) fn widget_of(sc: &crate::config::Shortcut) -> Widget {
+    use Widget;
+    let t = sc.target.trim().trim_matches('"').to_string();
+    match resolve_shortcut(sc) {
+        TargetKind::Web(url) => Widget::Web { url },
+        TargetKind::App(p) | TargetKind::Installed(p) => Widget::App { path: p.to_string_lossy().into_owned() },
+        TargetKind::Folder => Widget::Folder { path: t },
+        TargetKind::Other => Widget::File { path: t },
+    }
+}
+
+pub(crate) fn target_kind(target: &str) -> TargetKind {
+    let t = target.trim().trim_matches('"');
+    let lower = t.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return TargetKind::Web(t.to_string());
+    }
+    if lower.starts_with("www.") || (!t.contains('\\') && !t.contains('/') && !t.contains(' ') && t.contains('.') && !lower.ends_with(".exe") && !lower.ends_with(".lnk")) {
+        return TargetKind::Web(format!("https://{t}"));
+    }
+    let p = std::path::PathBuf::from(t);
+    if p.is_dir() {
+        return TargetKind::Folder;
+    }
+    if lower.ends_with(".exe") {
+        return TargetKind::App(p);
+    }
+    if lower.ends_with(".lnk") || lower.ends_with(".url") {
+        return TargetKind::Installed(p);
+    }
+    TargetKind::Other
+}
+
 /// The window a website widget's page lives in (one per site, kept while Luna runs).
 pub fn web_label(url: &str) -> String {
     // FNV-1a: stable across runs, so the label (and the site's sign-in) never changes
@@ -32,11 +135,17 @@ pub fn web_label(url: &str) -> String {
     format!("web-{h:016x}")
 }
 
+/// The last two parts of a site's name: "music.youtube.com" -> "youtube.com".
+pub fn site_tail(url: &str) -> String {
+    let host = site_of(url);
+    let parts: Vec<&str> = host.rsplit('.').take(2).collect();
+    parts.into_iter().rev().collect::<Vec<_>>().join(".")
+}
+
 /// Is `url` on the same site as the widget's (music.youtube.com and www.youtube.com are;
 /// accounts.google.com isn't)?
 pub fn same_site(url: &str, home: &str) -> bool {
-    let tail = |h: String| h.rsplit('.').take(2).collect::<Vec<_>>().join(".");
-    tail(site_of(url)) == tail(site_of(home))
+    site_tail(url) == site_tail(home)
 }
 
 /// "https://music.youtube.com/?x=1" -> "music.youtube.com".
@@ -423,6 +532,8 @@ pub const BRIDGE: &str = r#"
       found,
       // the site offers "Sign in": you're using it as a guest (ads, nothing of yours)
       signIn: !!signInLink(),
+      // where its sign-in goes (accounts.google.com, say): signing out clears that too
+      signInHost: (() => { const el = signInLink(); try { return el && el.href ? new URL(el.href).hostname : ""; } catch (_) { return ""; } })(),
       media: has ? {
         title: (md && md.title) || "",
         artist: (md && md.artist) || "",
@@ -694,6 +805,7 @@ mod tests {
         assert!(same_site("https://music.youtube.com/watch?v=1", "https://music.youtube.com/"));
         assert!(same_site("https://www.youtube.com/", "https://music.youtube.com/"));
         assert!(!same_site("https://accounts.google.com/ServiceLogin", "https://music.youtube.com/"));
+        assert_eq!(site_tail("https://music.youtube.com/watch"), "youtube.com");
     }
 
     #[test]
@@ -717,5 +829,59 @@ mod tests {
         assert!(!names.iter().any(|n| n == ".secret"));
         assert!(names.contains(&"sub".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{resolve_shortcut, target_kind, TargetKind};
+    use crate::config::Shortcut;
+
+    #[test]
+    fn recognises_apps_folders_and_websites() {
+        assert_eq!(target_kind("https://github.com"), TargetKind::Web("https://github.com".into()));
+        assert_eq!(target_kind("github.com"), TargetKind::Web("https://github.com".into()));
+        assert_eq!(target_kind("music.youtube.com"), TargetKind::Web("https://music.youtube.com".into()));
+        assert_eq!(target_kind("www.example.org/x"), TargetKind::Web("https://www.example.org/x".into()));
+        assert_eq!(target_kind("\"C:\\Apps\\Tool.exe\""), TargetKind::App("C:\\Apps\\Tool.exe".into()));
+        let dir = std::env::temp_dir();
+        assert_eq!(target_kind(&dir.to_string_lossy()), TargetKind::Folder);
+        assert_eq!(target_kind("C:\\Notes\\todo.txt"), TargetKind::Other);
+    }
+
+    /// A .lnk holding just these arguments (Unicode), like a browser's web-app shortcut.
+    fn web_app_lnk(args: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 0x4C];
+        b[0] = 0x4C;
+        b[20..24].copy_from_slice(&((1u32 << 5) | (1 << 7)).to_le_bytes());
+        let w: Vec<u16> = args.encode_utf16().collect();
+        b.extend_from_slice(&(w.len() as u16).to_le_bytes());
+        for c in w {
+            b.extend_from_slice(&c.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn web_apps_and_websites_stay_in_luna_other_apps_open_as_apps() {
+        let _env = crate::tests::env_lock();
+        let menu = std::env::temp_dir().join(format!("luna-startmenu-{}", std::process::id()));
+        std::fs::create_dir_all(menu.join("Chrome Apps")).unwrap();
+        std::env::set_var("LUNA_START_MENU", &menu);
+        // a website is a website, installed or not
+        let yt = Shortcut { name: "YouTube Music".into(), target: "music.youtube.com".into() };
+        assert_eq!(resolve_shortcut(&yt), TargetKind::Web("https://music.youtube.com".into()));
+        // an app installed from the browser, added by its name: its website
+        let lnk = menu.join("Chrome Apps").join("YouTube Music.lnk");
+        std::fs::write(&lnk, web_app_lnk("--profile-directory=Default --app-id=x --app-url=https://music.youtube.com/")).unwrap();
+        let by_name = Shortcut { name: "".into(), target: "youtube music".into() };
+        assert_eq!(resolve_shortcut(&by_name), TargetKind::Web("https://music.youtube.com/".into()));
+        // an ordinary app from the Start menu stays an app
+        let tool = menu.join("Tool.lnk");
+        std::fs::write(&tool, web_app_lnk("--safe-mode")).unwrap();
+        let t = Shortcut { name: "".into(), target: "tool".into() };
+        assert_eq!(resolve_shortcut(&t), TargetKind::Installed(tool));
+        std::env::remove_var("LUNA_START_MENU");
+        let _ = std::fs::remove_dir_all(&menu);
     }
 }

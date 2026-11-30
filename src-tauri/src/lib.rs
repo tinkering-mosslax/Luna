@@ -12,6 +12,7 @@ mod text;
 mod sprites;
 mod util;
 mod setup;
+mod widget_host;
 mod widgets;
 
 #[cfg(test)]
@@ -19,6 +20,8 @@ mod tests;
 
 use agent::{lock, Agent, SharedAgent, Snapshot};
 use config::{Config, Selection};
+use widget_host::{shortcut_at, sync_shortcuts, web_window};
+use widgets::widget_of;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -466,13 +469,8 @@ fn start_follower(app: &AppHandle) {
                 placed = want;
             }
             #[cfg(windows)]
-            {
-                let hit = *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner());
-                if let (Some((rx, ry, rw, rh)), Some((px, py)), Some(c)) = (hit, actual, util::cursor_pos()) {
-                    // the page's pixels are the main display's scale (see fit_bubble_scale)
-                    let s = util::system_scale();
-                    let (lx, ly) = ((c.0 - px) as f64 / s, (c.1 - py) as f64 / s);
-                    let inside = lx >= rx && lx <= rx + rw && ly >= ry && ly <= ry + rh;
+            if let (Some(pos), Some(c)) = (actual, util::cursor_pos()) {
+                if let Some(inside) = on_bubble(pos, c) {
                     if inside == ignoring {
                         ignoring = !inside;
                         let _ = w.set_ignore_cursor_events(ignoring);
@@ -482,6 +480,63 @@ fn start_follower(app: &AppHandle) {
             std::thread::sleep(Duration::from_millis(16));
         }
         *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    });
+}
+
+/// Is the screen point `c` on the bubble itself (not the clear space around it), for the
+/// chat window at `pos`? None until the page has said where its bubble is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn on_bubble(pos: (i32, i32), c: (i32, i32)) -> Option<bool> {
+    let (rx, ry, rw, rh) = (*BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()))?;
+    // the page's pixels are the main display's scale (see fit_bubble_scale)
+    let s = util::system_scale();
+    let (lx, ly) = ((c.0 - pos.0) as f64 / s, (c.1 - pos.1) as f64 / s);
+    Some(lx >= rx && lx <= rx + rw && ly >= ry && ly <= ry + rh)
+}
+
+/// Every panel of Luna's closes when you click anywhere else. Normally the panel notices
+/// it has lost the focus, but Windows doesn't always give a newly shown window the focus
+/// (when another app is in front), and then that never comes. So Luna also watches the
+/// mouse buttons herself: a press that's not on the panel, and not on her, closes it.
+#[cfg(windows)]
+fn watch_outside_clicks(app: &AppHandle) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut was_down = false;
+        loop {
+            let chat = app.get_webview_window("chat").filter(|w| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst) && w.is_visible().unwrap_or(false));
+            let pages: Vec<tauri::Window> = app.windows().into_iter().filter(|(l, w)| l.starts_with("web-") && w.is_visible().unwrap_or(false)).map(|(_, w)| w).collect();
+            if chat.is_none() && pages.is_empty() {
+                was_down = false;
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+            let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0);
+            if down && !was_down {
+                if let Some(c) = util::cursor_pos() {
+                    let within = |x: i32, y: i32, w: i32, h: i32| c.0 >= x && c.0 < x + w && c.1 >= y && c.1 < y + h;
+                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false);
+                    if !on_luna {
+                        if let Some(w) = &chat {
+                            let pos = w.outer_position().ok().map(|p| (p.x, p.y));
+                            if pos.and_then(|p| on_bubble(p, c)) == Some(false) {
+                                let _ = app.emit_to("chat", "bubble-close", ());
+                            }
+                        }
+                        for p in &pages {
+                            let (Ok(pos), Ok(size)) = (p.outer_position(), p.outer_size()) else { continue };
+                            if !within(pos.x, pos.y, size.width as i32, size.height as i32) {
+                                let _ = p.hide();
+                                widget_host::page_put_away(&app, p);
+                            }
+                        }
+                    }
+                }
+            }
+            was_down = down;
+            std::thread::sleep(Duration::from_millis(16));
+        }
     });
 }
 
@@ -985,559 +1040,6 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     Ok(())
 }
 
-/// What a bubble you added points at.
-#[derive(PartialEq, Debug)]
-enum TargetKind {
-    /// A program (.exe).
-    App(std::path::PathBuf),
-    /// An app from the Start menu (a shortcut: installed web apps like YouTube Music, Store
-    /// apps, anything with a Start-menu entry).
-    Installed(std::path::PathBuf),
-    Folder,
-    Web(String),
-    Other,
-}
-
-/// Where the Start menu's shortcuts live (yours, then everyone's).
-fn start_menu_dirs() -> Vec<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("LUNA_START_MENU") {
-        return vec![d.into()]; // tests
-    }
-    let mut v = vec![];
-    for var in ["APPDATA", "ProgramData"] {
-        if let Some(base) = std::env::var_os(var) {
-            v.push(std::path::PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"));
-        }
-    }
-    v
-}
-
-/// The Start-menu shortcut for an app called `name`, if it's installed.
-fn start_menu_app(name: &str) -> Option<std::path::PathBuf> {
-    let want = name.trim().to_lowercase();
-    if want.is_empty() {
-        return None;
-    }
-    for root in start_menu_dirs() {
-        let mut stack = vec![(root, 0)];
-        while let Some((dir, depth)) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    if depth < 3 {
-                        stack.push((p, depth + 1));
-                    }
-                } else if p.extension().map(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("url")).unwrap_or(false)
-                    && p.file_stem().map(|s| s.to_string_lossy().to_lowercase() == want).unwrap_or(false)
-                {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// What a bubble points at. A name ("YouTube Music") finds the app in the Start menu; an
-/// app installed from a browser is really its website, which Luna runs herself.
-fn resolve_shortcut(sc: &config::Shortcut) -> TargetKind {
-    let kind = match target_kind(&sc.target) {
-        TargetKind::Other => start_menu_app(&sc.target).or_else(|| start_menu_app(&sc.name)).map(TargetKind::Installed).unwrap_or(TargetKind::Other),
-        k => k,
-    };
-    match kind {
-        TargetKind::Installed(lnk) => widgets::web_app_url(&lnk).map(TargetKind::Web).unwrap_or(TargetKind::Installed(lnk)),
-        k => k,
-    }
-}
-
-/// The widget a bubble opens.
-fn widget_of(sc: &config::Shortcut) -> widgets::Widget {
-    use widgets::Widget;
-    let t = sc.target.trim().trim_matches('"').to_string();
-    match resolve_shortcut(sc) {
-        TargetKind::Web(url) => Widget::Web { url },
-        TargetKind::App(p) | TargetKind::Installed(p) => Widget::App { path: p.to_string_lossy().into_owned() },
-        TargetKind::Folder => Widget::Folder { path: t },
-        TargetKind::Other => Widget::File { path: t },
-    }
-}
-
-fn target_kind(target: &str) -> TargetKind {
-    let t = target.trim().trim_matches('"');
-    let lower = t.to_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return TargetKind::Web(t.to_string());
-    }
-    if lower.starts_with("www.") || (!t.contains('\\') && !t.contains('/') && !t.contains(' ') && t.contains('.') && !lower.ends_with(".exe") && !lower.ends_with(".lnk")) {
-        return TargetKind::Web(format!("https://{t}"));
-    }
-    let p = std::path::PathBuf::from(t);
-    if p.is_dir() {
-        return TargetKind::Folder;
-    }
-    if lower.ends_with(".exe") {
-        return TargetKind::App(p);
-    }
-    if lower.ends_with(".lnk") || lower.ends_with(".url") {
-        return TargetKind::Installed(p);
-    }
-    TargetKind::Other
-}
-
-/// Hand Luna the bubbles you added (and the apps whose icons to show on them).
-#[allow(unused_variables)]
-fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
-    let list = &cfg.shortcuts;
-    #[cfg(windows)]
-    if let Some(n) = native_cat(app) {
-        use cat_native::{Icon, ShortcutBubble};
-        n.set_shortcuts(
-            list.iter()
-                .map(|s| match resolve_shortcut(s) {
-                    // programs and installed apps show their own icon (in her line style)
-                    TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
-                    TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
-                    // a site: its own icon (fetched the first time), a globe until it arrives
-                    TargetKind::Web(url) => {
-                        let picture = widgets::icon_path(&url).filter(|p| p.is_file());
-                        if picture.is_none() {
-                            fetch_icon_later(app, &url);
-                        }
-                        ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
-                    }
-                    TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
-                })
-                .collect(),
-        );
-        n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
-        n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
-    }
-}
-
-/// Fetch a site's own icon in the background (once per site while Luna runs), then redraw
-/// her bubbles with it.
-#[cfg(windows)]
-fn fetch_icon_later(app: &AppHandle, url: &str) {
-    static TRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let site = widgets::site_of(url);
-    {
-        let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-        if tried.contains(&site) {
-            return;
-        }
-        tried.push(site);
-    }
-    let (app, url) = (app.clone(), url.to_string());
-    std::thread::spawn(move || {
-        let (Some(png), Some(path)) = (widgets::fetch_site_icon(&url), widgets::icon_path(&url)) else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if std::fs::write(&path, png).is_ok() {
-            let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
-            sync_shortcuts(&app, &cfg);
-        }
-    });
-}
-
-/// Open one of the bubbles you added.
-fn open_shortcut(app: &AppHandle, k: usize) {
-    let Some(sc) = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned()) else { return };
-    let t = sc.target.trim().trim_matches('"').to_string();
-    let result = match resolve_shortcut(&sc) {
-        TargetKind::App(exe) => {
-            let mut c = std::process::Command::new(&exe);
-            if let Some(dir) = exe.parent() {
-                c.current_dir(dir);
-            }
-            c.spawn().map(|_| ())
-        }
-        // Explorer opens shortcuts, folders, files and web addresses the way Windows would
-        TargetKind::Installed(lnk) => std::process::Command::new("explorer").arg(lnk).spawn().map(|_| ()),
-        TargetKind::Web(url) => std::process::Command::new("explorer").arg(url).spawn().map(|_| ()),
-        _ => std::process::Command::new("explorer").arg(&t).spawn().map(|_| ()),
-    };
-    if result.is_err() {
-        let slot = app.state::<NativeSlot>().0.clone();
-        let name = if sc.name.is_empty() { t.clone() } else { sc.name.clone() };
-        say(app, &slot, format!("I couldn't open {name}."), Duration::from_secs(4));
-    }
-}
-
-// ---------- widgets: every bubble you add ----------
-
-/// A website widget's page: the size of the window it's shown in (logical px), and Luna's
-/// Back bar across its top.
-const PAGE_W: f64 = 420.0;
-const PAGE_H: f64 = 620.0;
-const PAGE_BAR: f64 = 44.0;
-
-/// The last thing each site widget reported (title, what's playing), by window label.
-static WIDGET_STATE: Mutex<Option<std::collections::HashMap<String, serde_json::Value>>> = Mutex::new(None);
-
-fn shortcut_at(app: &AppHandle, k: usize) -> Option<config::Shortcut> {
-    app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned())
-}
-
-/// The window a site widget's page runs in, made (hidden) the first time it's needed and
-/// kept while Luna runs, so music keeps playing while the widget is tucked away.
-fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri::Window, String> {
-    let label = widgets::web_label(url);
-    if let Some(w) = app.get_window(&label) {
-        return Ok(w);
-    }
-    let page: tauri::Url = url.parse().map_err(|_| "That address doesn't look right.".to_string())?;
-    let win = tauri::window::WindowBuilder::new(app, &label)
-        .title("Luna")
-        .inner_size(PAGE_W, PAGE_H)
-        .decorations(false)
-        .shadow(true)
-        .resizable(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .visible(false)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let bar = format!("window.__LUNA_PAGE = {};", json!({ "label": label, "site": widgets::site_of(url), "name": name }));
-    win.add_child(
-        WebviewBuilder::new(format!("{label}-bar"), WebviewUrl::App("widgetbar.html".into()))
-            .initialization_script(&bar)
-            .additional_browser_args(BROWSER_ARGS),
-        tauri::LogicalPosition::new(0.0, 0.0),
-        tauri::LogicalSize::new(PAGE_W, PAGE_BAR),
-    )
-    .map_err(|e| e.to_string())?;
-    win.add_child(
-        WebviewBuilder::new(label.clone(), WebviewUrl::External(page))
-            .initialization_script(widgets::bridge_for(&label))
-            .additional_browser_args(BROWSER_ARGS),
-        tauri::LogicalPosition::new(0.0, PAGE_BAR),
-        tauri::LogicalSize::new(PAGE_W, PAGE_H - PAGE_BAR),
-    )
-    .map_err(|e| e.to_string())?;
-    // softly rounded, with only a shadow like her other panels: no coloured outline
-    // (Windows draws one in your accent colour around the window you're using)
-    #[cfg(windows)]
-    if let Ok(hwnd) = win.hwnd() {
-        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE};
-        let round: u32 = 2; // DWMWCP_ROUND
-        let no_border: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
-        unsafe {
-            DwmSetWindowAttribute(hwnd.0 as _, DWMWA_WINDOW_CORNER_PREFERENCE as _, &round as *const u32 as *const _, 4);
-            DwmSetWindowAttribute(hwnd.0 as _, DWMWA_BORDER_COLOR as _, &no_border as *const u32 as *const _, 4);
-        }
-    }
-    // click anywhere else and the page tucks away (it keeps playing)
-    let w2 = win.clone();
-    win.on_window_event(move |e| {
-        if let WindowEvent::Focused(false) = e {
-            let w3 = w2.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
-                if !w3.is_focused().unwrap_or(false) && w3.is_visible().unwrap_or(false) {
-                    let _ = w3.hide();
-                    page_put_away(w3.app_handle(), &w3);
-                }
-            });
-        }
-    });
-    Ok(win)
-}
-
-/// The page went somewhere else (a sign-in you didn't finish, a link): back to the site,
-/// so the widget's search, player and sign-in work again.
-fn bring_page_home(app: &AppHandle, url: &str) {
-    let label = widgets::web_label(url);
-    let Some(page) = app.get_window(&label).and_then(|w| w.get_webview(&label)) else { return };
-    if let Ok(now) = page.url() {
-        if !widgets::same_site(now.as_str(), url) {
-            if let Ok(home) = url.parse() {
-                let _ = page.navigate(home);
-            }
-        }
-    }
-}
-
-/// What a widget shows: its name, what it is, and (for sites) what the page last reported.
-#[tauri::command]
-fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    let widget = widget_of(&sc);
-    let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget });
-    if let widgets::Widget::Web { url } = &widget {
-        let label = widgets::web_label(url);
-        // its page isn't on show: make sure it's on its own site
-        if !app.get_window(&label).and_then(|w| w.is_visible().ok()).unwrap_or(false) {
-            bring_page_home(&app, url);
-        }
-        let state = WIDGET_STATE.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(&label).cloned()));
-        v["label"] = json!(label);
-        v["state"] = state.unwrap_or(serde_json::Value::Null);
-        if sc.name.trim().is_empty() {
-            v["name"] = json!(widgets::site_of(url));
-        }
-    }
-    Ok(v)
-}
-
-/// Work a site widget's player: play, pause, next, prev, seek (s), volume (0..1); choose
-/// what to play: suggest and search (`text`), pick (a result's number); or report (ask the
-/// page for its state now).
-#[tauri::command]
-fn widget_act(app: AppHandle, index: usize, action: String, value: Option<f64>, text: Option<String>) -> R<()> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    let widgets::Widget::Web { url } = widget_of(&sc) else { return Ok(()) };
-    let win = web_window(&app, &url, &sc.name)?;
-    let Some(page) = win.get_webview(&widgets::web_label(&url)) else { return Ok(()) };
-    let js = match action.as_str() {
-        "report" => "window.__luna && window.__luna.report(true)".to_string(),
-        "search" | "suggest" => {
-            let q = json!(text.unwrap_or_default().chars().take(200).collect::<String>());
-            format!("window.__luna && window.__luna.{action}({q})")
-        }
-        "signin" => {
-            watch_sign_in(&app, &widgets::web_label(&url));
-            "window.__luna && window.__luna.signIn()".to_string()
-        }
-        "pick" => format!("window.__luna && window.__luna.pick({})", value.filter(|v| v.is_finite()).unwrap_or(0.0) as usize),
-        "play" | "pause" | "next" | "prev" | "seek" | "volume" => {
-            format!("window.__luna && window.__luna.act({}, {})", json!(action), value.filter(|v| v.is_finite()).unwrap_or(0.0))
-        }
-        _ => return Err("Unknown action".into()),
-    };
-    page.eval(&js).map_err(|e| e.to_string())
-}
-
-/// Show a site widget's whole page, by Luna, in place of the widget.
-#[tauri::command]
-fn widget_page(app: AppHandle, index: usize) -> R<()> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    let widgets::Widget::Web { url } = widget_of(&sc) else { return Ok(()) };
-    let win = web_window(&app, &url, &sc.name)?;
-    if let Some((cx, cy, cw, ch, work, _)) = cat_geometry(&app) {
-        let sys = util::system_scale();
-        let (x, y, above, _) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys);
-        // a little clear of her (the spot is for a bubble, whose tail reaches down to her)
-        let gap = (8.0 * sys) as i32;
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, if above { y - gap } else { y + gap })));
-    }
-    // (the widget has already tucked itself away: see `openPage` in chat.js)
-    // Luna carries the page like her chat (drag her and it comes along), and stays put
-    #[cfg(windows)]
-    if let (Some(n), Ok(h), Ok(sz)) = (native_cat(&app), win.hwnd(), win.outer_size()) {
-        n.attach_window(h.0 as isize, (sz.width as i32, sz.height as i32), (8.0 * util::system_scale()) as i32);
-    }
-    sync_cat_chat_open(&app, true);
-    let _ = win.show();
-    let _ = win.set_focus();
-    if let Some(page) = win.get_webview(&widgets::web_label(&url)) {
-        let _ = page.set_focus();
-    }
-    Ok(())
-}
-
-/// A site's page went away: Luna no longer carries it, and she's free to wander again
-/// (unless the chat has taken its place meanwhile: then that stays as it is).
-fn page_put_away(app: &AppHandle, page: &tauri::Window) {
-    #[cfg(windows)]
-    if let (Some(n), Ok(h)) = (native_cat(app), page.hwnd()) {
-        if n.attached() != h.0 as isize {
-            return;
-        }
-        n.attach_bubble(0, (0, 0));
-    }
-    #[cfg(not(windows))]
-    let _ = page;
-    sync_cat_chat_open(app, false);
-}
-
-/// Back, from a site's page (its bar): the page tucks away and the widget comes back.
-#[tauri::command]
-fn widget_back(app: AppHandle, label: String) -> R<()> {
-    if let Some(w) = app.get_window(&label) {
-        let _ = w.hide();
-        page_put_away(&app, &w);
-    }
-    // you came back without finishing: stop waiting for it
-    SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(l, _)| *l != label);
-    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
-    let k = shortcuts.iter().position(|s| matches!(widget_of(s), widgets::Widget::Web { url } if widgets::web_label(&url) == label));
-    if let Some(widgets::Widget::Web { url }) = k.and_then(|k| shortcuts.get(k)).map(widget_of) {
-        bring_page_home(&app, &url);
-    }
-    match k {
-        Some(k) => open_bubble(&app, &format!("widget:{k}")),
-        None => Ok(()),
-    }
-}
-
-/// Sign-ins under way: the site's page label, and how many reports in a row (from its own
-/// site) haven't offered "Sign in" any more.
-static SIGNING_IN: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
-
-/// You pressed Sign in: watch for it to finish (the page asks itself once a second; it
-/// can't be relied on to say so by itself while Google's pages come and go).
-fn watch_sign_in(app: &AppHandle, label: &str) {
-    {
-        let mut s = SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner());
-        s.retain(|(l, _)| l != label);
-        s.push((label.to_string(), 0));
-    }
-    let (app, label) = (app.clone(), label.to_string());
-    std::thread::spawn(move || {
-        for _ in 0..900 {
-            std::thread::sleep(Duration::from_secs(1));
-            if !SIGNING_IN.lock().map(|s| s.iter().any(|(l, _)| *l == label)).unwrap_or(false) {
-                return;
-            }
-            if let Some(page) = app.get_window(&label).and_then(|w| w.get_webview(&label)) {
-                let _ = page.eval("window.__luna && window.__luna.report(true)");
-            }
-        }
-        SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(l, _)| *l != label);
-    });
-}
-
-/// One report from a site being signed in to: true once it's gone three in a row without
-/// offering "Sign in" (and then it's no longer being watched).
-fn sign_in_tick(watching: &mut Vec<(String, u32)>, label: &str, signed_out: bool) -> bool {
-    let Some(entry) = watching.iter_mut().find(|(l, _)| l == label) else { return false };
-    entry.1 = if signed_out { 0 } else { entry.1 + 1 };
-    let done = entry.1 >= 3;
-    if done {
-        watching.retain(|(l, _)| l != label);
-    }
-    done
-}
-
-/// Back on its own site, and three reports in a row without "Sign in": you're signed in.
-/// The page closes and the widget comes back, saying so.
-fn sign_in_progress(app: &AppHandle, label: &str, signed_out: bool) {
-    let done = sign_in_tick(&mut SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()), label, signed_out);
-    if !done {
-        return;
-    }
-    if let Some(w) = app.get_window(label) {
-        let _ = w.hide();
-        page_put_away(app, &w);
-    }
-    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
-    let k = shortcuts.iter().position(|s| matches!(widget_of(s), widgets::Widget::Web { url } if widgets::web_label(&url) == label));
-    if let Some(k) = k {
-        let _ = open_bubble(app, &format!("widget:{k}:signed-in"));
-    }
-}
-
-/// A site's page reporting what it shows and plays (from the bridge in `widgets`).
-#[tauri::command]
-fn widget_state(app: AppHandle, label: String, state: serde_json::Value) {
-    // while the page is on another site (a sign-in), keep what its own site last said
-    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
-    let home = shortcuts.iter().find_map(|s| match widget_of(s) {
-        widgets::Widget::Web { url } if widgets::web_label(&url) == label => Some(url),
-        _ => None,
-    });
-    let site = state.get("site").and_then(|s| s.as_str()).unwrap_or("");
-    if let Some(home) = &home {
-        if !site.is_empty() && !widgets::same_site(&format!("https://{site}/"), home) {
-            return;
-        }
-    }
-    if let Ok(mut m) = WIDGET_STATE.lock() {
-        m.get_or_insert_with(Default::default).insert(label.clone(), state.clone());
-    }
-    let _ = app.emit_to("chat", "widget-state", json!({ "label": label, "state": state }));
-    // only the site's own address counts (not, say, a consent page on the same domain)
-    let exact = home.as_deref().map(|h| site.trim_start_matches("www.") == widgets::site_of(h).trim_start_matches("www.")).unwrap_or(false);
-    if exact {
-        sign_in_progress(&app, &label, state.get("signIn").and_then(|v| v.as_bool()).unwrap_or(false));
-    }
-}
-
-/// A site's own icon (PNG), kept for its bubble in Luna's menu.
-#[tauri::command]
-fn widget_icon(app: AppHandle, label: String, png: String) {
-    use base64::Engine;
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(png.as_bytes()) else { return };
-    if bytes.len() > 256 * 1024 || !bytes.starts_with(b"\x89PNG") || !label.starts_with("web-") || !label[4..].chars().all(|c| c.is_ascii_hexdigit()) {
-        return;
-    }
-    let Some(dir) = config::config_dir().map(|d| d.join("icons")) else { return };
-    let path = dir.join(format!("{label}.png"));
-    if path.is_file() {
-        return;
-    }
-    let _ = std::fs::create_dir_all(&dir);
-    if std::fs::write(&path, bytes).is_ok() {
-        let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
-        sync_shortcuts(&app, &cfg);
-    }
-}
-
-/// A folder widget's contents, newest first.
-#[tauri::command]
-fn widget_folder(app: AppHandle, index: usize) -> R<Vec<widgets::Entry>> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    match widget_of(&sc) {
-        widgets::Widget::Folder { path } => Ok(widgets::folder_entries(std::path::Path::new(&path), 14)),
-        _ => Ok(vec![]),
-    }
-}
-
-/// Open something from a folder widget (only things inside that folder).
-#[tauri::command]
-fn widget_open_item(app: AppHandle, index: usize, path: String) -> R<()> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    let widgets::Widget::Folder { path: dir } = widget_of(&sc) else { return Err("Not a folder".into()) };
-    let p = std::path::Path::new(&path);
-    if p.parent() != Some(std::path::Path::new(&dir)) {
-        return Err("Not in that folder".into());
-    }
-    std::process::Command::new("explorer").arg(p).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
-/// Open what a widget points at the usual way (a program, a file, the folder itself).
-#[tauri::command]
-fn widget_launch(app: AppHandle, index: usize) {
-    open_shortcut(&app, index);
-}
-
-// ---------- getting an agent you added ready ----------
-
-fn custom_agent(app: &AppHandle, id: &str) -> Option<config::CustomAgent> {
-    let id = id.strip_prefix("custom:").unwrap_or(id);
-    lock(&app.state::<SharedAgent>().inner).cfg.custom_agents.iter().find(|a| a.id == id).cloned()
-}
-
-/// Is an agent you added installed and signed in?
-#[tauri::command]
-async fn agent_status(app: AppHandle, id: String) -> R<setup::Readiness> {
-    let agent = custom_agent(&app, &id).ok_or("That agent was removed.")?;
-    tauri::async_runtime::spawn_blocking(move || setup::readiness(&agent)).await.map_err(|e| e.to_string())
-}
-
-/// Install an agent you added, or sign it in: a terminal window runs the tool's own step;
-/// when you close it, the chat and Settings check again ("agents-changed").
-#[tauri::command]
-fn agent_setup(app: AppHandle, id: String, step: String) -> R<()> {
-    let agent = custom_agent(&app, &id).ok_or("That agent was removed.")?;
-    if step == "prereq" {
-        // what installing it needs first: its download page, in your browser
-        let url = match setup::readiness(&agent).needs.as_deref() {
-            Some("Node.js") => "https://nodejs.org/en/download",
-            Some("Python") => "https://www.python.org/downloads/",
-            _ => return Ok(()),
-        };
-        return std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string());
-    }
-    let app2 = app.clone();
-    setup::open_window(&agent, &step, move || {
-        let _ = app2.emit("agents-changed", ());
-    })
-}
-
 /// Hand the current chat over to Orca: open Orca on the same worktree, step Luna's agent
 /// aside so the two never write to the same conversation, and tuck the bubble away.
 #[tauri::command]
@@ -1819,6 +1321,7 @@ pub fn run() {
                             std::thread::sleep(Duration::from_secs(6));
                             warm_site_pages(&h5);
                         });
+                        watch_outside_clicks(&handle);
                         native_started = true;
                     }
                     Err(e) => util::log(&format!("native cat unavailable ({e}); using the classic cat")),
@@ -1899,19 +1402,20 @@ pub fn run() {
             cat_moment,
             open_in_orca,
             quit_app,
-            widget_info,
-            widget_act,
-            widget_page,
-            widget_back,
-            widget_state,
-            widget_icon,
-            widget_folder,
-            widget_open_item,
-            widget_launch,
+            widget_host::widget_info,
+            widget_host::widget_act,
+            widget_host::widget_page,
+            widget_host::widget_back,
+            widget_host::widget_state,
+            widget_host::widget_icon,
+            widget_host::widget_folder,
+            widget_host::widget_open_item,
+            widget_host::widget_launch,
             pick_folder,
             delete_conversation,
-            agent_status,
-            agent_setup
+            setup::agent_status,
+            setup::agent_setup,
+            widget_host::widget_sign_out
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Luna")
@@ -1935,59 +1439,6 @@ pub fn run() {
         });
 }
 
-#[cfg(test)]
-mod shortcut_tests {
-    use super::{resolve_shortcut, target_kind, TargetKind};
-    use crate::config::Shortcut;
-
-    #[test]
-    fn recognises_apps_folders_and_websites() {
-        assert_eq!(target_kind("https://github.com"), TargetKind::Web("https://github.com".into()));
-        assert_eq!(target_kind("github.com"), TargetKind::Web("https://github.com".into()));
-        assert_eq!(target_kind("music.youtube.com"), TargetKind::Web("https://music.youtube.com".into()));
-        assert_eq!(target_kind("www.example.org/x"), TargetKind::Web("https://www.example.org/x".into()));
-        assert_eq!(target_kind("\"C:\\Apps\\Tool.exe\""), TargetKind::App("C:\\Apps\\Tool.exe".into()));
-        let dir = std::env::temp_dir();
-        assert_eq!(target_kind(&dir.to_string_lossy()), TargetKind::Folder);
-        assert_eq!(target_kind("C:\\Notes\\todo.txt"), TargetKind::Other);
-    }
-
-    /// A .lnk holding just these arguments (Unicode), like a browser's web-app shortcut.
-    fn web_app_lnk(args: &str) -> Vec<u8> {
-        let mut b = vec![0u8; 0x4C];
-        b[0] = 0x4C;
-        b[20..24].copy_from_slice(&((1u32 << 5) | (1 << 7)).to_le_bytes());
-        let w: Vec<u16> = args.encode_utf16().collect();
-        b.extend_from_slice(&(w.len() as u16).to_le_bytes());
-        for c in w {
-            b.extend_from_slice(&c.to_le_bytes());
-        }
-        b
-    }
-
-    #[test]
-    fn web_apps_and_websites_stay_in_luna_other_apps_open_as_apps() {
-        let _env = crate::tests::env_lock();
-        let menu = std::env::temp_dir().join(format!("luna-startmenu-{}", std::process::id()));
-        std::fs::create_dir_all(menu.join("Chrome Apps")).unwrap();
-        std::env::set_var("LUNA_START_MENU", &menu);
-        // a website is a website, installed or not
-        let yt = Shortcut { name: "YouTube Music".into(), target: "music.youtube.com".into() };
-        assert_eq!(resolve_shortcut(&yt), TargetKind::Web("https://music.youtube.com".into()));
-        // an app installed from the browser, added by its name: its website
-        let lnk = menu.join("Chrome Apps").join("YouTube Music.lnk");
-        std::fs::write(&lnk, web_app_lnk("--profile-directory=Default --app-id=x --app-url=https://music.youtube.com/")).unwrap();
-        let by_name = Shortcut { name: "".into(), target: "youtube music".into() };
-        assert_eq!(resolve_shortcut(&by_name), TargetKind::Web("https://music.youtube.com/".into()));
-        // an ordinary app from the Start menu stays an app
-        let tool = menu.join("Tool.lnk");
-        std::fs::write(&tool, web_app_lnk("--safe-mode")).unwrap();
-        let t = Shortcut { name: "".into(), target: "tool".into() };
-        assert_eq!(resolve_shortcut(&t), TargetKind::Installed(tool));
-        std::env::remove_var("LUNA_START_MENU");
-        let _ = std::fs::remove_dir_all(&menu);
-    }
-}
 
 #[cfg(test)]
 mod permission_tests {
@@ -1998,7 +1449,7 @@ mod permission_tests {
         let src = include_str!("lib.rs");
         let block = &src[src.find("tauri::generate_handler![").unwrap()..];
         let block = &block[block.find('[').unwrap() + 1..block.find("])").unwrap()];
-        let handled: Vec<&str> = block.split(',').map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
+        let handled: Vec<&str> = block.split(',').map(|c| c.trim().rsplit("::").next().unwrap_or("")).filter(|c| !c.is_empty()).collect();
         let build = include_str!("../build.rs");
         let granted = include_str!("../capabilities/default.json");
         let remote = include_str!("../capabilities/widgets.json");
@@ -2012,22 +1463,3 @@ mod permission_tests {
     }
 }
 
-#[cfg(test)]
-mod sign_in_tests {
-    use super::sign_in_tick;
-
-    #[test]
-    fn signed_in_only_after_the_site_stops_offering_sign_in_for_a_while() {
-        let mut w = vec![("web-1".to_string(), 0)];
-        // the page loads back on the site: not drawn yet, then "Sign in" still there
-        assert!(!sign_in_tick(&mut w, "web-1", false));
-        assert!(!sign_in_tick(&mut w, "web-1", true));
-        // three in a row without it: done, and no longer watched
-        assert!(!sign_in_tick(&mut w, "web-1", false));
-        assert!(!sign_in_tick(&mut w, "web-1", false));
-        assert!(sign_in_tick(&mut w, "web-1", false));
-        assert!(w.is_empty());
-        // a page nobody's signing in to is ignored
-        assert!(!sign_in_tick(&mut w, "web-2", false));
-    }
-}

@@ -42,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "delete_conversation",
     "agent_status",
     "agent_setup",
+    "widget_sign_out",
 ];
 
 fn main() {

@@ -192,6 +192,44 @@ pub fn open_window(agent: &CustomAgent, step: &str, done: impl FnOnce() + Send +
     }
 }
 
+// ---------- the commands ----------
+
+use crate::agent::{lock, SharedAgent};
+use tauri::{AppHandle, Emitter, Manager};
+type R<T> = Result<T, String>;
+
+fn custom_agent(app: &AppHandle, id: &str) -> Option<CustomAgent> {
+    let id = id.strip_prefix("custom:").unwrap_or(id);
+    lock(&app.state::<SharedAgent>().inner).cfg.custom_agents.iter().find(|a| a.id == id).cloned()
+}
+
+/// Is an agent you added installed and signed in?
+#[tauri::command]
+pub(crate) async fn agent_status(app: AppHandle, id: String) -> R<Readiness> {
+    let agent = custom_agent(&app, &id).ok_or("That agent was removed.")?;
+    tauri::async_runtime::spawn_blocking(move || readiness(&agent)).await.map_err(|e| e.to_string())
+}
+
+/// Install an agent you added, or sign it in: a terminal window runs the tool's own step;
+/// when you close it, the chat and Settings check again ("agents-changed").
+#[tauri::command]
+pub(crate) fn agent_setup(app: AppHandle, id: String, step: String) -> R<()> {
+    let agent = custom_agent(&app, &id).ok_or("That agent was removed.")?;
+    if step == "prereq" {
+        // what installing it needs first: its download page, in your browser
+        let url = match readiness(&agent).needs.as_deref() {
+            Some("Node.js") => "https://nodejs.org/en/download",
+            Some("Python") => "https://www.python.org/downloads/",
+            _ => return Ok(()),
+        };
+        return std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    let app2 = app.clone();
+    open_window(&agent, &step, move || {
+        let _ = app2.emit("agents-changed", ());
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

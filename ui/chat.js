@@ -868,6 +868,11 @@
       if (!document.hasFocus()) closeBubble();
     }, 120);
   });
+  // a click on the clear space around the bubble (it can land there before the window
+  // starts letting clicks through) is a click outside it too
+  document.addEventListener("pointerdown", (e) => {
+    if (!bubbleEl.contains(e.target) && !(openList && openList.list.contains(e.target))) closeBubble();
+  });
 
   $("btn-new").addEventListener("click", async () => {
     if (!sel.conversation && !items.size) return els.input.focus();
@@ -1486,6 +1491,7 @@
     $("widget-title").textContent = info.name || "";
     $("btn-widget-open").hidden = info.widget.kind === "missing";
     $("btn-widget-volume").hidden = info.widget.kind !== "web";
+    $("btn-widget-account").hidden = true;
     els.widget.hidden = false;
     widgetBody.textContent = "";
     if (info.widget.kind === "web") {
@@ -1698,9 +1704,12 @@
     const m = playing;
     const st = widget.info.state;
     renderFound(st && st.found);
+    // signed in: an account button in the top bar (for signing out)
+    $("btn-widget-account").hidden = !(st && st.signIn === false && st.site);
     // just signed in: say so for a moment; otherwise offer sign-in while it's needed
     const welcome = widget.signedInAt && performance.now() - widget.signedInAt < 4000;
     const row = $("w-signin");
+    if (widget.askingSignOut) return;
     row.classList.toggle("done", !!welcome);
     row.querySelector("span").textContent = welcome ? "Signed in. Play whatever you like." : "Sign in to use your own account";
     $("w-signin-btn").hidden = !!welcome;
@@ -1752,6 +1761,46 @@
     }
     tickTime();
   }
+  // Sign out: a "Sign out of …?" in the sign-in row, then the site's sign-in cookies go
+  $("btn-widget-account").addEventListener("click", () => {
+    if (!widget || widget.askingSignOut) return;
+    const row = $("w-signin");
+    if (!row) return;
+    widget.askingSignOut = true;
+    row.hidden = false;
+    row.classList.remove("done");
+    const text = row.querySelector("span");
+    const btn = $("w-signin-btn");
+    text.textContent = `Sign out of ${widget.info.name}?`;
+    btn.hidden = true;
+    const keep = document.createElement("button");
+    keep.className = "btn tiny";
+    keep.textContent = "Keep";
+    const out = document.createElement("button");
+    out.className = "btn tiny danger";
+    out.textContent = "Sign out";
+    const actions = document.createElement("span");
+    actions.className = "w-ask";
+    actions.append(keep, out);
+    row.append(actions);
+    const finish = () => {
+      actions.remove();
+      if (widget) widget.askingSignOut = false;
+      updatePlayer();
+    };
+    keep.addEventListener("click", finish);
+    out.addEventListener("click", async () => {
+      text.textContent = "Signing out…";
+      actions.remove();
+      try {
+        await invoke("widget_sign_out", { index: widget.index });
+      } catch (e) {
+        showNote(String(e), 5000);
+      }
+      if (widget) widget.askingSignOut = false;
+      updatePlayer();
+    });
+  });
   // the volume lives behind the speaker in the top bar (most of the time it isn't needed)
   $("btn-widget-volume").addEventListener("click", () => {
     const row = $("w-vol-row");

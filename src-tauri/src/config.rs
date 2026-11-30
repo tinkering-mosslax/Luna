@@ -74,6 +74,9 @@ pub struct Config {
     /// Bubbles taken out of her menu: "chat" and/or "orca" (Settings always stays, so you
     /// can get back to it).
     pub hidden_bubbles: Vec<String>,
+    /// Where each site widget's sign-in goes (its page label -> e.g. "accounts.google.com"),
+    /// so signing out can clear that too.
+    pub sign_in_hosts: std::collections::BTreeMap<String, String>,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
     /// Last cat position (physical pixels).
@@ -113,6 +116,7 @@ impl Default for Config {
             shortcuts: vec![],
             menu_order: vec![],
             hidden_bubbles: vec![],
+            sign_in_hosts: Default::default(),
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
             cat_y: None,
