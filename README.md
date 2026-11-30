@@ -3,7 +3,7 @@
 A tiny pixel black cat with blue eyes who lives on your Windows desktop and lets you chat
 with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is closed.
 
-- Click Luna and she hops, and three round bubbles pop out of her: **Chat** (with Pi or your
+- Rest the pointer on Luna (or click her) and three round bubbles pop out of her: **Chat** (with Pi or your
   chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
   or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
 - Add up to three bubbles of your own (Settings → Bubbles): a website or web app, a folder,

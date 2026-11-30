@@ -872,6 +872,8 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .w-signin { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 8px 7px 11px; border-radius: 10px; background: var(--well); font-size: var(--fs-small); color: var(--muted); }
 .w-signin[hidden] { display: none; }
 .w-signin .w-ask { display: flex; gap: 6px; }
+/* leaving: the words go first, then the line folds shut (see foldAway in chat.js) */
+.folding { overflow: hidden; opacity: 0; padding-top: 0 !important; padding-bottom: 0 !important; transition: height 0.42s var(--move), margin 0.42s var(--move), padding 0.42s var(--move), opacity 0.16s var(--exit); }
 .w-signin.done { color: var(--text); font-weight: 600; justify-content: center; }
 /* under the search: suggestions (a line each) and results (picture, name, details) */
 .w-found { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }

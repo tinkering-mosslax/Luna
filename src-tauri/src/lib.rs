@@ -914,6 +914,8 @@ struct AgentInfo {
     name: String,
     available: bool,
     path: String,
+    /// It keeps conversations you can come back to.
+    conversations: bool,
 }
 
 #[tauri::command]
@@ -922,7 +924,8 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
         let g = lock(&agent.inner);
         (g.cfg.claude_path.clone(), g.cfg.pi_path.clone())
     };
-    let custom = lock(&agent.inner).cfg.custom_agents.clone();
+    let cfg = lock(&agent.inner).cfg.clone();
+    let custom = cfg.custom_agents.clone();
     let mut list: Vec<AgentInfo> = [("pi", "Pi", pp), ("claude", "Claude Code", cp)]
         .into_iter()
         .map(|(id, name, o)| {
@@ -932,6 +935,7 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
                 name: name.into(),
                 available: found.is_some(),
                 path: found.map(|p| p.display().to_string()).unwrap_or_default(),
+                conversations: true,
             }
         })
         .collect();
@@ -944,14 +948,16 @@ fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
             name: c.name.clone(),
             available: found.is_some(),
             path: found.map(|p| p.display().to_string()).unwrap_or_default(),
+            conversations: !setup::conversation_kind(&cfg, &format!("custom:{}", c.id)).is_empty(),
         });
     }
     list
 }
 
 #[tauri::command]
-fn list_conversations(agent: String, cwd: String) -> Vec<sessions::Conversation> {
-    sessions::list_conversations(&agent, &cwd)
+fn list_conversations(state: State<SharedAgent>, agent: String, cwd: String) -> Vec<sessions::Conversation> {
+    let kind = setup::conversation_kind(&lock(&state.inner).cfg, &agent);
+    sessions::list_conversations(kind, &cwd)
 }
 
 /// Delete a conversation (to the Recycle Bin). Not the one she's busy answering in.

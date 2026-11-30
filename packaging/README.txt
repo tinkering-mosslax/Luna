@@ -16,7 +16,8 @@ INSTALL
   Luna starts: click "More info" > "Run anyway". (The app isn't code-signed.)
 
 USE
-  - Click Luna           -> three bubbles pop out: Chat, Orca, Settings
+  - Hover over Luna      -> her bubbles pop out: Chat, Orca, Settings
+                            (and yours); they tuck away when you move off
                             (click her again or elsewhere to tuck them away)
   - Ctrl+Alt+L           -> straight to the chat
   - "<" Back or Esc      -> one step back (ends at her three bubbles)

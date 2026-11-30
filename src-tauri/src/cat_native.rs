@@ -957,6 +957,16 @@ impl Brain {
             Motion::Held | Motion::Still => {}
         }
 
+        // You're pointing at her: she stops where she is and stays, so she's easy to reach
+        // (a stroll or a pounce about to happen waits until you move off)
+        if self.hovering {
+            if let Motion::Walk { .. } | Motion::Crouch { .. } = self.motion {
+                self.motion = Motion::Still;
+                self.v = 0.0;
+                self.rest = Rest::Sit;
+            }
+            self.next_decision = self.next_decision.max(now + Duration::from_secs(2));
+        }
         if matches!(self.motion, Motion::Still) && now >= self.next_decision {
             self.decide(now, i, w);
         }
@@ -1892,6 +1902,10 @@ mod win {
     struct Menu {
         since: Instant,
         closing: Option<Instant>,
+        /// Came out because you rested the pointer on her (tucks away when you move off).
+        by_hover: bool,
+        /// Since when the pointer has been away from her and her bubbles.
+        away_since: Option<Instant>,
         /// Button under the pointer, and since when (for the hover spring).
         hover: Option<(usize, Instant)>,
         pressed: Option<usize>,
@@ -2025,6 +2039,9 @@ mod win {
         status_since: Option<(Status, Instant)>,
         /// What she says when you rest the pointer on her (kept for the whole hover).
         hover_line: Option<String>,
+        /// Her bubbles already came out for this visit of the pointer (they don't pop
+        /// back out until you leave her and come back).
+        hover_menu_shown: bool,
     }
 
     thread_local! {
@@ -2402,6 +2419,8 @@ mod win {
                 slot,
                 row: (0.0, 1.0),
                 drag: None,
+                by_hover: false,
+                away_since: None,
             });
             self.bubble = None; // she stops mid-sentence to listen
             self.last_key = None;
@@ -2502,6 +2521,42 @@ mod win {
             }
             if self.menu.is_some() {
                 inputs.chat_open = true; // she stays put while her menu is out
+            }
+            // Rest the pointer on her and her bubbles come out (no click needed).
+            if !self.brain.hovering {
+                self.hover_menu_shown = false;
+            }
+            let rested = self.brain.hover_since.map(|t| now - t >= Duration::from_millis(250)).unwrap_or(false);
+            if self.menu.is_none() && rested && !self.hover_menu_shown && !self.dragging && self.pressed.is_none() && !self.inputs.chat_open && self.leaving.is_none() {
+                self.hover_menu_shown = true;
+                self.open_menu(now);
+                if let Some(m) = self.menu.as_mut() {
+                    m.by_hover = true;
+                }
+            }
+            // ...and tuck away once the pointer has been off her and them for a moment (the
+            // space between her and the row counts as hers, so moving down to one is fine)
+            if self.menu.as_ref().map(|m| m.by_hover && m.closing.is_none() && m.drag.is_none()).unwrap_or(false) {
+                let mut pt = POINT { x: 0, y: 0 };
+                unsafe { GetCursorPos(&mut pt) };
+                let pad = 14.0 * self.ui();
+                let (x, y, w, h) = self.cat_box;
+                let (mut l, mut t, mut r, mut b) = (x as f64, y as f64, (x + w) as f64, (y + h) as f64);
+                for (cx, cy, rad) in &self.menu_hits {
+                    if *cx > -1e8 {
+                        l = l.min(cx - rad);
+                        t = t.min(cy - rad);
+                        r = r.max(cx + rad);
+                        b = b.max(cy + rad);
+                    }
+                }
+                let near = (pt.x as f64) >= l - pad && (pt.x as f64) <= r + pad && (pt.y as f64) >= t - pad && (pt.y as f64) <= b + pad;
+                let m = self.menu.as_mut().unwrap();
+                if near {
+                    m.away_since = None;
+                } else if m.away_since.get_or_insert(now).elapsed() >= Duration::from_millis(450) {
+                    self.close_menu(now);
+                }
             }
             // The menu tucks away on its own: after a while untouched, or when you click elsewhere.
             if let Some(m) = &self.menu {
@@ -3596,6 +3651,7 @@ mod win {
                     bed_since: None,
                     status_since: None,
                     hover_line: None,
+                    hover_menu_shown: false,
                 };
                 state.refresh_metrics();
                 let (screens, n) = all_screens();
@@ -3872,6 +3928,43 @@ mod tests {
                 assert!(d <= JUMP_REACH + 1.0, "hopped {d} px from {before:?}");
             }
         }
+    }
+
+    #[test]
+    fn she_stops_and_stays_while_you_point_at_her() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((1000.0, 980.0), t0, 7);
+        let i = inputs();
+        let w = world(None, None);
+        let mut now = t0;
+        while !matches!(b.motion, Motion::Walk { .. }) {
+            now += Duration::from_millis(100);
+            b.tick(now, &i, &w);
+            assert!(now - t0 < Duration::from_secs(600), "she never set off");
+        }
+        b.set_hover(true, now);
+        now += Duration::from_millis(16);
+        b.tick(now, &i, &w);
+        assert!(matches!(b.motion, Motion::Still), "she stops at once");
+        let at = b.pos;
+        // and stays put however long you point at her
+        for _ in 0..3000 {
+            now += Duration::from_millis(100);
+            b.tick(now, &i, &w);
+        }
+        assert!(matches!(b.motion, Motion::Still) && b.pos == at, "she waited while hovered");
+        // off her again: she carries on with her day
+        b.set_hover(false, now);
+        let mut moved = false;
+        for _ in 0..6000 {
+            now += Duration::from_millis(100);
+            b.tick(now, &i, &w);
+            if !matches!(b.motion, Motion::Still) {
+                moved = true;
+                break;
+            }
+        }
+        assert!(moved, "she sets off again in time");
     }
 
     #[test]

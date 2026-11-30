@@ -43,6 +43,8 @@ pub struct Snapshot {
 
 struct Proc {
     kind: String,
+    /// When it started (an agent you added: to find the conversation it made).
+    started_ms: u64,
     child: Child,
     stdin: Option<ChildStdin>,
     stderr_tail: Arc<Mutex<String>>,
@@ -212,7 +214,8 @@ impl Agent {
         if sel.worktree.is_empty() || sel.conversation.is_empty() {
             return;
         }
-        let history = sessions::load_history(&sel.agent, &sel.worktree, &sel.conversation, 40);
+        let kind = crate::setup::conversation_kind(&g.cfg, &sel.agent);
+        let history = sessions::load_history(kind, &sel.worktree, &sel.conversation, 40);
         for h in history {
             let id = g.next_id;
             g.next_id += 1;
@@ -229,16 +232,15 @@ impl Agent {
         config::save(&g.cfg);
         self.load_selection_history(&mut g);
         if !g.sel.conversation.is_empty() {
-            let age_ms = sessions::conversation_mtime(&g.sel.agent, &g.sel.worktree, &g.sel.conversation)
+            let kind = crate::setup::conversation_kind(&g.cfg, &g.sel.agent);
+            let age_ms = sessions::conversation_mtime(kind, &g.sel.worktree, &g.sel.conversation)
                 .map(|m| now_ms().saturating_sub(m))
                 .unwrap_or(u64::MAX);
-            if g.sel.fork {
-                self.push(&mut g, "info", "You're in a copy of this conversation. The original stays untouched.".into(), Value::Null);
-            } else if age_ms < 120_000 {
-                self.push(&mut g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, or pick \"Open a copy\" so the two don't overwrite each other.".into(), json!({ "warn": true }));
+            if age_ms < 120_000 {
+                self.push(&mut g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
             } else if age_ms < 12 * 3_600_000 && crate::util::orca_running() {
                 // Orca keeps agent sessions open in the background, so a quiet file can still be in use.
-                self.push(&mut g, "info", "Orca is open. If this conversation is also open in an Orca tab, both apps will write to it — tick \"Open a copy\" to be safe.".into(), json!({ "warn": true }));
+                self.push(&mut g, "info", "Orca is open. If this conversation is also open in an Orca tab, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
             }
         }
         self.emit_reset(&g);
@@ -316,7 +318,7 @@ impl Agent {
         if sel.agent == "pi" {
             args.extend(["--mode", "rpc"].map(String::from));
             if !sel.conversation.is_empty() {
-                args.push(if sel.fork { "--fork".into() } else { "--session".into() });
+                args.push("--session".into());
                 args.push(sel.conversation.clone());
             }
         } else {
@@ -334,9 +336,6 @@ impl Agent {
             if !sel.conversation.is_empty() {
                 args.push("--resume".into());
                 args.push(sel.conversation.clone());
-                if sel.fork {
-                    args.push("--fork-session".into());
-                }
             }
         }
 
@@ -405,7 +404,7 @@ impl Agent {
             });
         }
 
-        g.proc = Some(Proc { kind: sel.agent.clone(), child, stdin, stderr_tail });
+        g.proc = Some(Proc { kind: sel.agent.clone(), started_ms: now_ms(), child, stdin, stderr_tail });
         g.pi_commands = None;
         if sel.agent == "pi" {
             // Ask Pi which session file it is using, so we can resume it later.
@@ -572,6 +571,12 @@ impl Agent {
             .or_else(|| Some(std::path::PathBuf::from(def.command.trim().trim_matches('"'))).filter(|p| p.is_file()))
             .ok_or_else(|| format!("{} isn't installed yet. Install it from Settings → Your agents.", def.name))?;
         let mut args = crate::util::split_args(&def.args);
+        // Codex keeps conversations: carry on with the one you're in. `resume <id>` goes
+        // after Codex's own options and right before your message (it takes no options).
+        if crate::setup::program(&def) == "codex" && !sel.conversation.is_empty() && args.first().map(|a| a == "exec").unwrap_or(false) {
+            let at = args.iter().position(|a| a.contains("{prompt}")).unwrap_or(args.len());
+            args.splice(at..at, ["resume".to_string(), sel.conversation.clone()]);
+        }
         let via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
         for a in args.iter_mut() {
             *a = a.replace("{prompt}", text);
@@ -645,7 +650,7 @@ impl Agent {
                 me.on_exit(gen);
             });
         }
-        g.proc = Some(Proc { kind: sel.agent.clone(), child, stdin: None, stderr_tail });
+        g.proc = Some(Proc { kind: sel.agent.clone(), started_ms: now_ms(), child, stdin: None, stderr_tail });
         Ok(())
     }
 
@@ -681,6 +686,12 @@ impl Agent {
             let replied = g.streaming.is_some();
             if let Some(id) = g.streaming {
                 self.update(&mut g, id, |i| i.text = i.text.trim_end().to_string());
+            }
+            // its first message started a conversation (Codex): keep going in that one
+            if code == Some(0) && g.sel.conversation.is_empty() && crate::setup::conversation_kind(&g.cfg, &p.kind) == "codex" {
+                if let Some(id) = sessions::newest_codex_conversation(&g.sel.worktree, p.started_ms) {
+                    self.remember_conversation(&mut g, id);
+                }
             }
             if code != Some(0) || !replied {
                 let detail = one_line(crate::util::strip_ansi(tail.trim()).trim(), 400);
@@ -727,11 +738,10 @@ impl Agent {
     }
 
     fn remember_conversation(&self, g: &mut Inner, id: String) {
-        if id.is_empty() || (g.sel.conversation == id && !g.sel.fork) {
+        if id.is_empty() || g.sel.conversation == id {
             return;
         }
         g.sel.conversation = id;
-        g.sel.fork = false;
         g.cfg.last = g.sel.clone();
         config::save(&g.cfg);
         self.emit_status(g);

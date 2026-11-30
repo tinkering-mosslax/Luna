@@ -12,10 +12,8 @@ pub struct Selection {
     pub worktree: String,
     /// "claude" or "pi".
     pub agent: String,
-    /// Empty = new conversation. Claude: session id. Pi: session file path.
+    /// Empty = new conversation. Claude and Codex: session id. Pi: session file path.
     pub conversation: String,
-    /// Open a copy of the conversation instead of continuing the original.
-    pub fork: bool,
 }
 
 /// One of your own bubbles in Luna's menu: opens an app, a folder or a website.
@@ -168,21 +166,33 @@ pub fn menu_order_keys(order: &[usize], shortcuts: &[Shortcut]) -> Vec<String> {
 
 pub fn load() -> Config {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
-    let pi_default = |mut c: Config| {
+    // settings from older versions, brought up to date
+    let migrate = |mut c: Config| {
+        // Codex added with the first preset: it couldn't edit files (Codex is read-only by
+        // default) or work in a folder that isn't a git repository
+        let mut updated = false;
+        for a in c.custom_agents.iter_mut() {
+            if a.command.trim() == "codex" && a.args.trim() == "exec {prompt}" {
+                a.args = "exec --sandbox workspace-write --skip-git-repo-check {prompt}".into();
+                updated = true;
+            }
+        }
+        if updated {
+            save(&c);
+        }
         if !c.pi_default_applied {
             // Pi is the default agent now. Switch once; after that the last choice sticks.
             c.pi_default_applied = true;
             if c.last.agent != "pi" {
                 c.last.agent = "pi".into();
                 c.last.conversation.clear();
-                c.last.fork = false;
             }
             save(&c);
         }
         c
     };
     if let Some(c) = read(config_path()) {
-        return pi_default(c);
+        return migrate(c);
     }
     // Coming from the earlier "Purrca" build: carry the settings over once.
     let old = config_path().parent().and_then(|d| d.parent()).map(|d| d.join("purrca").join("config.json"));
@@ -190,7 +200,7 @@ pub fn load() -> Config {
         c.cat_x = None; // the new cat is a different size; start in the corner
         c.cat_y = None;
         save(&c);
-        return pi_default(c);
+        return migrate(c);
     }
     Config::default()
 }

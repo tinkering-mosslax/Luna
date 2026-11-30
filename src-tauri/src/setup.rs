@@ -14,20 +14,18 @@ use std::path::PathBuf;
 pub struct Steps {
     pub install: String,
     pub login: String,
-    /// Any of: `file:<path>` (exists), `env:<NAME>` (set), separated by `|`. Empty: unknown.
+    /// Any of: `run:<command>` (succeeds; what it prints says how), `file:<path>` (exists),
+    /// `env:<NAME>` (set), separated by `|`. Empty: unknown.
     pub check: String,
 }
 
 /// The steps for the well-known tools, by the program's name; for anything else, signing
 /// in is running the program once (most tools ask on their first run).
 pub fn steps_for(agent: &CustomAgent) -> Steps {
-    // the program's own name: "C:\\...\\npm\\gemini.cmd" -> "gemini"
-    let cmd = agent.command.trim().trim_matches('"');
-    let file = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd);
-    let program = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file).to_lowercase();
+    let program = program(agent);
     let s = |install: &str, login: &str, check: &str| Steps { install: install.into(), login: login.into(), check: check.into() };
     match program.as_str() {
-        "codex" => s("npm install -g @openai/codex", "codex login", "file:~/.codex/auth.json|env:OPENAI_API_KEY"),
+        "codex" => s("npm install -g @openai/codex", "codex login", "run:codex login status"),
         "gemini" => s("npm install -g @google/gemini-cli", "gemini", "file:~/.gemini/oauth_creds.json|env:GEMINI_API_KEY|env:GOOGLE_API_KEY"),
         "opencode" => s("npm install -g opencode-ai", "opencode auth login", "file:~/.local/share/opencode/auth.json"),
         "aider" => s(
@@ -39,6 +37,29 @@ pub fn steps_for(agent: &CustomAgent) -> Steps {
     }
 }
 
+/// The program's own name: "C:\\...\\npm\\gemini.cmd" -> "gemini".
+pub fn program(agent: &CustomAgent) -> String {
+    let cmd = agent.command.trim().trim_matches('"');
+    let file = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd);
+    file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file).to_lowercase()
+}
+
+/// Whose saved conversations an agent has (see `sessions`): "pi", "claude", "codex", or ""
+/// for an agent that answers one message at a time.
+pub fn conversation_kind(cfg: &crate::config::Config, agent: &str) -> &'static str {
+    match agent {
+        "pi" => "pi",
+        "claude" => "claude",
+        id => {
+            let id = id.strip_prefix("custom:").unwrap_or(id);
+            match cfg.custom_agents.iter().find(|a| a.id == id).map(program).as_deref() {
+                Some("codex") => "codex",
+                _ => "",
+            }
+        }
+    }
+}
+
 /// Where an agent stands.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +67,8 @@ pub struct Readiness {
     pub installed: bool,
     /// Signed in: yes, no, or can't tell.
     pub signed_in: Option<bool>,
+    /// How, in the tool's own words ("Logged in using ChatGPT"), or what was found.
+    pub how: Option<String>,
     /// What installing it needs first and isn't there: "Node.js" or "Python".
     pub needs: Option<String>,
     pub can_install: bool,
@@ -67,30 +90,72 @@ pub fn readiness(agent: &CustomAgent) -> Readiness {
     } else {
         None
     };
+    let (signed_in, how) = if installed { sign_in_state(&steps.check) } else { (None, None) };
     Readiness {
         installed,
-        signed_in: if installed { signed_in(&steps.check) } else { None },
+        signed_in,
+        how,
         needs,
         can_install: !steps.install.is_empty(),
         can_sign_in: !steps.login.is_empty(),
     }
 }
 
-/// Whether any of the check's signs is there (None: no way to tell).
-pub fn signed_in(check: &str) -> Option<bool> {
+/// Whether any of the check's signs is there (None: no way to tell), and how.
+pub fn sign_in_state(check: &str) -> (Option<bool>, Option<String>) {
     let signs: Vec<&str> = check.split('|').map(str::trim).filter(|s| !s.is_empty()).collect();
     if signs.is_empty() {
-        return None;
+        return (None, None);
     }
-    Some(signs.iter().any(|s| {
-        if let Some(p) = s.strip_prefix("file:") {
-            expand_home(p).is_file()
+    for s in &signs {
+        if let Some(cmd) = s.strip_prefix("run:") {
+            if let Some((ok, said)) = run_check(cmd) {
+                if ok {
+                    return (Some(true), said);
+                }
+            }
+        } else if let Some(p) = s.strip_prefix("file:") {
+            if expand_home(p).is_file() {
+                return (Some(true), Some("Signed in".into()));
+            }
         } else if let Some(name) = s.strip_prefix("env:") {
-            env_value(name).map(|v| !v.trim().is_empty()).unwrap_or(false)
-        } else {
-            false
+            if env_value(name).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                return (Some(true), Some(format!("Using an API key ({name})")));
+            }
         }
-    }))
+    }
+    (Some(false), None)
+}
+
+/// Run a tool's own status check (hidden, at most 15 s): did it succeed, and its first line.
+fn run_check(cmd: &str) -> Option<(bool, Option<String>)> {
+    let parts = crate::util::split_args(cmd);
+    let (prog, args) = parts.split_first()?;
+    let exe = crate::util::find_executable(prog, "")?;
+    let mut c = std::process::Command::new(exe);
+    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    crate::util::hide_console(&mut c);
+    let mut child = c.spawn().ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            let mut out = String::new();
+            if let Some(mut o) = child.stdout.take() {
+                let _ = std::io::Read::read_to_string(&mut o, &mut out);
+            }
+            if let Some(mut e) = child.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut e, &mut out);
+            }
+            // the tool's own words, without its warnings
+            let said = out.lines().map(str::trim).find(|l| !l.is_empty() && !l.to_uppercase().starts_with("WARNING")).map(String::from);
+            return Some((status.success(), said));
+        }
+        if start.elapsed() > std::time::Duration::from_secs(15) {
+            let _ = child.kill();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 fn expand_home(p: &str) -> PathBuf {
@@ -256,10 +321,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("auth.json");
         let check = format!("file:{}|env:LUNA_TEST_NO_SUCH_KEY", file.display());
-        assert_eq!(signed_in(&check), Some(false));
+        assert_eq!(sign_in_state(&check).0, Some(false));
         std::fs::write(&file, "{}").unwrap();
-        assert_eq!(signed_in(&check), Some(true));
-        assert_eq!(signed_in(""), None);
+        assert_eq!(sign_in_state(&check).0, Some(true));
+        assert_eq!(sign_in_state("").0, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_the_tool_itself_whether_it_is_signed_in_and_how() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("luna-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.display().to_string()
+        };
+        let yes = tool("yes-tool", "echo 'WARNING: something'; echo 'Logged in using ChatGPT'; exit 0");
+        let no = tool("no-tool", "echo 'Not logged in'; exit 1");
+        assert_eq!(sign_in_state(&format!("run:{yes} login status")), (Some(true), Some("Logged in using ChatGPT".into())));
+        assert_eq!(sign_in_state(&format!("run:{no} login status")), (Some(false), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -273,3 +357,4 @@ mod tests {
         assert!(script("O'Brien", "installing", "x").contains("O''Brien"));
     }
 }
+

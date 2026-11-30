@@ -26,7 +26,7 @@
   const contentEl = $("content");
   const stageEl = $("stage");
 
-  let sel = { project: "", worktree: "", agent: "pi", conversation: "", fork: false };
+  let sel = { project: "", worktree: "", agent: "pi", conversation: "" };
   let projects = [];
   let worktrees = [];
   let conversations = [];
@@ -128,7 +128,7 @@
     // the project is already named in the header; the input stays one short line
     els.input.placeholder = `Ask ${shortName(sel.agent)}${isCustom(sel.agent) ? "" : " · / for skills"}`;
     let how;
-    if (isCustom(sel.agent)) how = "one message at a time";
+    if (isCustom(sel.agent)) how = keepsConversations(sel.agent) ? "remembers the conversation" : "one message at a time";
     else if (sel.agent === "pi") how = "runs commands without asking";
     else how = { ask: "asks before commands & edits", acceptEdits: "auto-approves edits", bypass: "allowed to do everything" }[settings.claudePermissionMode] || "";
     els.input.title = `${agentName(sel.agent)} · ${how}`;
@@ -346,6 +346,8 @@
 
   const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || (id === "pi" ? "Pi" : id === "claude" ? "Claude Code" : "Agent");
   const isCustom = (id) => String(id || "").startsWith("custom:");
+  // Pi, Claude Code and Codex keep conversations you can come back to; most others don't
+  const keepsConversations = (id) => !isCustom(id) || !!(agents.find((a) => a.id === id) || {}).conversations;
 
   function renderAgents() {
     els.agent.innerHTML = "";
@@ -360,7 +362,7 @@
       b.setAttribute("aria-checked", String(a.id === sel.agent));
       els.agent.append(b);
     }
-    $("conversation-row").hidden = isCustom(sel.agent);
+    $("conversation-row").hidden = !keepsConversations(sel.agent);
     // how much Claude Code may do: right where you choose it
     $("claude-perm").hidden = sel.agent !== "claude";
     // changing it restarts Claude Code, so not while it's answering
@@ -457,14 +459,12 @@
     sel.worktree = worktrees[0] ? worktrees[0].path : "";
     renderWorktrees();
     sel.conversation = "";
-    sel.fork = false;
     await loadConversations();
     await applySelection();
   });
   els.worktree.addEventListener("change", async () => {
     sel.worktree = els.worktree.value;
     sel.conversation = "";
-    sel.fork = false;
     await loadConversations();
     await applySelection();
   });
@@ -473,13 +473,11 @@
     if (!b || b.disabled || b.dataset.agent === sel.agent) return;
     sel.agent = b.dataset.agent;
     sel.conversation = "";
-    sel.fork = false;
     await loadConversations();
     await applySelection();
   });
   els.conversation.addEventListener("change", async () => {
     sel.conversation = els.conversation.value;
-    sel.fork = false;
     renderConversations();
     await applySelection();
   });
@@ -726,7 +724,7 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   function want() {
     // a widget is as tall as what it shows; Settings and the picker take the full height
-    if (!els.widget.hidden) return Math.min(maxH(), $("widget-head").offsetHeight + widgetBody.scrollHeight);
+    if (!els.widget.hidden) return Math.min(maxH(), els.widget.offsetHeight);
     return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
   }
   // jump straight to the right height (while out of sight)
@@ -877,7 +875,6 @@
   $("btn-new").addEventListener("click", async () => {
     if (!sel.conversation && !items.size) return els.input.focus();
     sel.conversation = "";
-    sel.fork = false;
     renderConversations();
     await applySelection();
     els.input.focus({ preventScroll: true });
@@ -1019,7 +1016,7 @@
     if (!r.installed) return r.canInstall ? { text: "Not installed", step: "install", label: "Install" } : { text: "Not found · check its command", step: "" };
     if (r.signedIn === false) return { text: "Sign in once to use it", step: "login", label: "Sign in" };
     if (r.signedIn === null && r.canSignIn) return { text: "Installed · sign in if it asks", step: "login", label: "Sign in", optional: true };
-    return { text: "Ready", step: "" };
+    return { text: r.how ? `Ready · ${r.how}` : "Ready", step: "" };
   }
   async function showReadiness(id, textEl, btn) {
     const name = (agents.find((x) => x.id === id) || {}).name || "It";
@@ -1717,9 +1714,13 @@
     if (welcome && !widget.welcomeTimer) {
       widget.welcomeTimer = setTimeout(() => {
         if (!widget) return;
-        widget.signedInAt = 0;
-        widget.welcomeTimer = 0;
-        updatePlayer();
+        // it fades and folds away; the glass follows it down, frame by frame
+        foldAway(row, () => {
+          if (!widget) return;
+          widget.signedInAt = 0;
+          widget.welcomeTimer = 0;
+          updatePlayer();
+        });
       }, 4000 - (performance.now() - widget.signedInAt));
     }
     const deck = widgetBody.querySelector(".deck");
@@ -1801,6 +1802,34 @@
       updatePlayer();
     });
   });
+  // A line leaving a panel: its words fade, it folds shut, and the bubble's edge follows it
+  // exactly (no jump, nothing left to catch up). `done` runs once it's gone.
+  function foldAway(el, done) {
+    if (reduced.matches || el.hidden) {
+      el.hidden = true;
+      return done();
+    }
+    const gap = parseFloat(getComputedStyle(el.parentElement).rowGap) || 0;
+    el.style.height = `${el.offsetHeight}px`;
+    void el.offsetHeight;
+    el.classList.add("folding");
+    el.style.height = "0px";
+    el.style.marginTop = `${-gap}px`;
+    const t0 = performance.now();
+    (function follow() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      H = target = want();
+      V = 0;
+      applyH();
+      if (performance.now() - t0 < 460) return requestAnimationFrame(follow);
+      el.hidden = true;
+      el.classList.remove("folding");
+      el.style.height = el.style.marginTop = "";
+      done();
+      snapHeight();
+    })();
+  }
   // the volume lives behind the speaker in the top bar (most of the time it isn't needed)
   $("btn-widget-volume").addEventListener("click", () => {
     const row = $("w-vol-row");
