@@ -1,5 +1,5 @@
 //! Tests against the real tools. Run with:
-//!   cargo test -- --test-threads=1            (fast tests)
+//!   cargo test                                (fast tests)
 //!   cargo test -- --ignored --test-threads=1  (needs `claude` / `pi` installed and logged in)
 
 use crate::agent::{lock, Agent, SharedAgent, Snapshot};
@@ -16,10 +16,18 @@ fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
-/// Keep Luna's own config out of the real user folder.
-fn isolate_config() {
-    let d = temp_dir("config");
-    std::env::set_var("XDG_CONFIG_HOME", &d);
+/// Tests that point environment variables somewhere take turns: the variables are shared by
+/// the whole test run, so two at once would read each other's folders.
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keep Luna's own config out of the real user folder (held until the test ends).
+fn isolate_config() -> std::sync::MutexGuard<'static, ()> {
+    let g = env_lock();
+    std::env::set_var("XDG_CONFIG_HOME", temp_dir("config"));
+    g
 }
 
 fn new_agent(cfg: Config) -> SharedAgent {
@@ -43,6 +51,7 @@ fn wait_until<F: Fn(&Snapshot) -> bool>(a: &SharedAgent, secs: u64, f: F) -> Sna
 #[test]
 fn reads_orca_project_list_from_sqlite() {
     let root = temp_dir("orca");
+    let _env = env_lock();
     std::env::set_var("XDG_CONFIG_HOME", &root);
     let orca = root.join("orca");
     let prof = orca.join("profiles").join("p1");
@@ -103,7 +112,7 @@ fn folder_without_git_is_its_own_worktree() {
 #[test]
 #[ignore]
 fn claude_code_end_to_end() {
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("claude-work");
     let cwd = work.to_string_lossy().to_string();
     let a = new_agent(Config::default());
@@ -162,7 +171,7 @@ fn claude_code_end_to_end() {
 #[test]
 #[ignore]
 fn pi_rpc_basics() {
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("pi-work");
     let cwd = work.to_string_lossy().to_string();
     let a = new_agent(Config::default());
@@ -181,7 +190,7 @@ fn pi_rpc_basics() {
 #[test]
 fn pi_streaming_with_fake_pi() {
     use std::os::unix::fs::PermissionsExt;
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("fakepi-work");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
@@ -234,7 +243,7 @@ for line in sys.stdin:
 #[test]
 fn pi_skills_are_listed_and_run_like_in_orca() {
     use std::os::unix::fs::PermissionsExt;
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("fakepi-skills");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
@@ -291,6 +300,7 @@ fn claude_skills_and_commands_are_found() {
 #[test]
 fn pi_session_files_are_listed_and_read() {
     let root = temp_dir("pisessions");
+    let _env = env_lock();
     std::env::set_var("PI_CODING_AGENT_SESSION_DIR", &root);
     let cwd = "/home/me/Second Brain";
     let dir = root.join(sessions::pi_folder_name(cwd));
@@ -327,7 +337,7 @@ fn pi_session_files_are_listed_and_read() {
 #[test]
 fn agents_do_not_inherit_orca_identity() {
     use std::os::unix::fs::PermissionsExt;
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("env-work");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
@@ -365,6 +375,7 @@ for line in sys.stdin:
 #[test]
 fn large_claude_conversation_title_and_history() {
     let root = temp_dir("bigclaude");
+    let _env = env_lock();
     std::env::set_var("CLAUDE_CONFIG_DIR", &root);
     let cwd = "/home/me/Big Project";
     let dir = root.join("projects").join(sessions::claude_folder_name(cwd));
@@ -409,7 +420,7 @@ fn voice_never_deadlocks_the_agent() {
     use crate::companion::{Companion, Prefs};
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex, OnceLock};
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("voice-work");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
@@ -482,7 +493,7 @@ fn custom_agent_script(dir: &std::path::Path, body: &str) -> String {
 #[test]
 fn custom_agent_with_prompt_argument() {
     use crate::config::CustomAgent;
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("custom-arg");
     let cwd = work.to_string_lossy().to_string();
     let cmd = custom_agent_script(
@@ -515,7 +526,7 @@ sys.stdout.write("cwd=" + os.path.basename(os.getcwd()) + "\n")"#,
 #[test]
 fn custom_agent_reads_prompt_from_input() {
     use crate::config::CustomAgent;
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("custom-stdin");
     let cwd = work.to_string_lossy().to_string();
     let cmd = custom_agent_script(&work, r#"print("you said: " + sys.stdin.read().strip())"#);
@@ -535,7 +546,7 @@ fn custom_agent_reads_prompt_from_input() {
 #[test]
 fn custom_agent_failure_is_reported() {
     use crate::config::CustomAgent;
-    isolate_config();
+    let _env = isolate_config();
     let work = temp_dir("custom-fail");
     let cwd = work.to_string_lossy().to_string();
     let cmd = custom_agent_script(&work, r#"sys.stderr.write("error: not logged in\n"); sys.exit(2)"#);

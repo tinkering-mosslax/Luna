@@ -120,7 +120,7 @@ Tests:
 
 ```bash
 cd src-tauri
-cargo test -- --test-threads=1                 # fast
+cargo test                                      # fast
 cargo test -- --ignored --test-threads=1       # uses the real claude / pi CLIs
 ```
 

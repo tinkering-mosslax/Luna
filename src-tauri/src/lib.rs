@@ -6,7 +6,7 @@ mod config;
 mod projects;
 mod sessions;
 mod talk;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 mod text;
 #[cfg(any(windows, test))]
 mod sprites;
@@ -411,7 +411,7 @@ static BUBBLE_HIT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 /// Keep the bubble with Luna when she moves (carried, flicked, or riding a window).
 fn follow_cat(app: &AppHandle) {
     let (Some(w), Some((x, y, _))) = (app.get_webview_window("chat"), bubble_placement(app)) else { return };
-    let _ = w.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
     emit_anchor(app);
 }
 
@@ -496,7 +496,7 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
             // the warmed-up bubble: put it on Luna, then let the page pop it in
             if let Some((x, y, a)) = bubble_placement(app) {
-                let _ = w.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
+                let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
                 *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some((a.side, (a.tail * 2.0).round() as i64));
                 let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": a, "mode": mode }));
             } else {
@@ -584,7 +584,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
     let win = b.build().map_err(|e| e.to_string())?;
     fit_bubble_scale(&win);
     if let Some((x, y, _)) = place {
-        let _ = win.set_position(Position::Physical(tauri::PhysicalPosition::new(x, y)));
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
     }
     let app2 = app.clone();
     win.on_window_event(move |e| {

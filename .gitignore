@@ -2,3 +2,4 @@
 /dist
 /src-tauri/gen
 __pycache__/
+__*.html

@@ -127,12 +127,8 @@
 
   const shortName = (id) => (id === "claude" ? "Claude" : agentName(id));
   function updateNote() {
-    const w = worktrees.find((x) => x.path === sel.worktree);
-    const p = projects.find((x) => x.path === sel.project);
-    // always the project's name: worktree names are often just a branch ("main")
-    const where = p ? p.name : w ? w.name : "";
-    const skills = isCustom(sel.agent) ? "" : " · / for skills";
-    els.input.placeholder = where ? `Ask ${shortName(sel.agent)} about ${where}${skills}` : `Ask ${shortName(sel.agent)}${skills}`;
+    // the project is already named in the header; the input stays one short line
+    els.input.placeholder = `Ask ${shortName(sel.agent)}${isCustom(sel.agent) ? "" : " · / for skills"}`;
     let how;
     if (isCustom(sel.agent)) how = "one message at a time";
     else if (sel.agent === "pi") how = "runs commands without asking";
@@ -825,20 +821,24 @@
   // your own bubbles in Luna's menu
   const MAX_SHORTCUTS = 3;
   let shortcuts = [];
+  // one row of a list you can remove things from
+  function removableRow(ul, text, title, onRemove) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+    li.querySelector("span").textContent = text;
+    li.title = title;
+    li.querySelector("button").onclick = onRemove;
+    ul.append(li);
+  }
   function renderShortcuts() {
     const ul = $("shortcut-list");
     ul.innerHTML = "";
     for (const sc of shortcuts) {
-      const li = document.createElement("li");
-      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
-      li.querySelector("span").textContent = sc.name ? `${sc.name} · ${sc.target}` : sc.target;
-      li.title = sc.target;
-      li.querySelector("button").onclick = () => {
+      removableRow(ul, sc.name ? `${sc.name} · ${sc.target}` : sc.target, sc.target, () => {
         shortcuts = shortcuts.filter((x) => x !== sc);
         renderShortcuts();
         saveShortcuts("Removed");
-      };
-      ul.append(li);
+      });
     }
     const full = shortcuts.length >= MAX_SHORTCUTS;
     $("shortcut-form").classList.toggle("full", full);
@@ -869,15 +869,10 @@
     const ul = $("custom-agent-list");
     ul.innerHTML = "";
     for (const a of customAgents) {
-      const li = document.createElement("li");
-      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
-      li.querySelector("span").textContent = `${a.name} — ${a.command} ${a.args}`;
-      li.title = `${a.command} ${a.args}`;
-      li.querySelector("button").onclick = () => {
+      removableRow(ul, `${a.name} — ${a.command} ${a.args}`, `${a.command} ${a.args}`, () => {
         customAgents = customAgents.filter((x) => x !== a);
         renderCustomAgents();
-      };
-      ul.append(li);
+      });
     }
   }
   $("agent-presets").addEventListener("click", (e) => {
@@ -902,16 +897,11 @@
     const ul = $("extra-list");
     ul.innerHTML = "";
     for (const f of extraFolders) {
-      const li = document.createElement("li");
-      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
-      li.querySelector("span").textContent = f;
-      li.title = f;
-      li.querySelector("button").onclick = () => {
+      removableRow(ul, f, f, () => {
         extraFolders = extraFolders.filter((x) => x !== f);
         renderExtra();
         saveProjects({ extraProjects: extraFolders });
-      };
-      ul.append(li);
+      });
     }
   }
   async function openSettings() {

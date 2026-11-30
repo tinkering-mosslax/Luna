@@ -341,15 +341,7 @@ impl Agent {
         }
 
         let mut cmd = Command::new(&exe);
-        // If Luna was started from an Orca terminal it inherited that pane's ORCA_* identity.
-        // Orca's Claude hooks and Pi extension would then report our agent as that Orca tab
-        // (and Claude's hook could even weigh in on approvals). Start agents as plain processes.
-        for (key, _) in std::env::vars_os() {
-            let k = key.to_string_lossy().to_ascii_uppercase();
-            if k.starts_with("ORCA_") || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
-                cmd.env_remove(&key);
-            }
-        }
+        as_plain_process(&mut cmd);
         cmd.args(&args)
             .current_dir(&sel.worktree)
             .stdin(Stdio::piped())
@@ -583,12 +575,7 @@ impl Agent {
             *a = a.replace("{prompt}", text);
         }
         let mut cmd = Command::new(&exe);
-        for (key, _) in std::env::vars_os() {
-            let k = key.to_string_lossy().to_ascii_uppercase();
-            if k.starts_with("ORCA_") || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
-                cmd.env_remove(&key);
-            }
-        }
+        as_plain_process(&mut cmd);
         // plain output, no colours or pagers
         cmd.env("NO_COLOR", "1").env("TERM", "dumb").env("PAGER", "cat");
         cmd.args(&args)
@@ -995,6 +982,18 @@ fn write_line(g: &mut Inner, v: &Value) -> Result<(), String> {
     s.push('\n');
     stdin.write_all(s.as_bytes()).map_err(|e| e.to_string())?;
     stdin.flush().map_err(|e| e.to_string())
+}
+
+/// If Luna was started from an Orca terminal it inherited that pane's ORCA_* identity.
+/// Orca's Claude hooks and Pi extension would then report our agent as that Orca tab
+/// (and Claude's hook could even weigh in on approvals). Start agents as plain processes.
+fn as_plain_process(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let k = key.to_string_lossy().to_ascii_uppercase();
+        if k.starts_with("ORCA_") || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
+            cmd.env_remove(&key);
+        }
+    }
 }
 
 /// Kill the agent and anything it started (on Windows `claude.cmd`/`pi.cmd` run through cmd.exe).

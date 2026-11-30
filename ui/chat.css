@@ -185,14 +185,6 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   overscroll-behavior: contain;
 }
 .bubble.compact .messages { display: none; }
-.empty {
-  margin: auto;
-  text-align: center;
-  color: var(--muted);
-  max-width: 240px;
-}
-.empty img { width: 66px; height: 54px; }
-.empty p { margin: 6px 0 0; }
 .msg {
   max-width: 86%;
   padding: 7px 11px;
@@ -378,6 +370,7 @@ textarea {
   padding: 6px 0;
 }
 textarea::placeholder { color: var(--muted); }
+textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .send {
   flex: none;
   width: 30px;
