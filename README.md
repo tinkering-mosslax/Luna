@@ -47,8 +47,8 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   moment; she hops when a long task finishes and says how long it took, tells you what finished
   while you were away, and sums up the day in the evening.
 - Pi is the default agent; Claude Code is built in too, and you can add any other
-  command-line agent (Codex, Gemini CLI, OpenCode, Aider…) in Settings → Agents. Tap the chip at the top of the bubble to choose
-  **Project → Worktree → Agent → Conversation**, the same way Orca organises things.
+  command-line agent (Codex, Gemini CLI, OpenCode, Aider…) in Settings → Your agents. Tap the chip at the top of the bubble to choose
+  **Agent**, then **Project → Worktree → Conversation**, the same way Orca organises things.
 - Continue an existing conversation (including ones started in Orca) or start a new one.
 - Claude Code's approval requests appear as **Allow / Always allow / Deny** buttons.
 - The agent only runs while you chat; after a few idle minutes it's closed to free memory.

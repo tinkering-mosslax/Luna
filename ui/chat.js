@@ -124,6 +124,17 @@
   }
 
   const shortName = (id) => (id === "claude" ? "Claude" : agentName(id));
+  // One way to save, for every setting in Luna: it applies the moment you change it.
+  async function saveSettings(patch) {
+    try {
+      await invoke("save_settings", { settings: patch });
+      settings = { ...settings, ...patch };
+      return true;
+    } catch (e) {
+      showNote(`Couldn't save: ${e}`, 5000);
+      return false;
+    }
+  }
   function updateNote() {
     // the project is already named in the header; the input stays one short line
     els.input.placeholder = `Ask ${shortName(sel.agent)}${isCustom(sel.agent) ? "" : " · / for skills"}`;
@@ -373,13 +384,7 @@
   }
   for (const r of document.querySelectorAll('input[name="perm"]')) {
     r.addEventListener("change", async () => {
-      try {
-        await invoke("save_settings", { settings: { claudePermissionMode: r.value } });
-        settings = { ...settings, claudePermissionMode: r.value };
-        updateNote();
-      } catch (e) {
-        showNote(String(e), 4000);
-      }
+      if (await saveSettings({ claudePermissionMode: r.value })) updateNote();
     });
   }
 
@@ -964,21 +969,11 @@
   async function setHidden(key, hide) {
     hiddenBubbles = hide ? [...new Set(hiddenBubbles.concat(key))] : hiddenBubbles.filter((k) => k !== key);
     renderShortcuts();
-    try {
-      await invoke("save_settings", { settings: { hiddenBubbles } });
-      settings = { ...settings, hiddenBubbles };
-    } catch (e) {
-      showNote(String(e), 5000);
-    }
+    await saveSettings({ hiddenBubbles: [...hiddenBubbles] });
   }
   // bubbles apply straight away: add one and it's on Luna the next time you click her
   async function saveShortcuts(note) {
-    try {
-      await invoke("save_settings", { settings: { shortcuts } });
-      showNote(note, 1600);
-    } catch (e) {
-      showNote(String(e), 5000);
-    }
+    if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) showNote(note, 1600);
   }
   let customAgents = [];
   // each agent you added: its name, where it stands, and the next step (Install, Sign in)
@@ -1101,9 +1096,8 @@
   });
   // your agents apply straight away (like bubbles and projects): they're in the chat at once
   async function saveCustomAgents() {
+    if (!(await saveSettings({ customAgents: customAgents.map((a) => ({ ...a })) }))) return;
     try {
-      await invoke("save_settings", { settings: { customAgents } });
-      settings = { ...settings, customAgents: customAgents.map((a) => ({ ...a })) };
       agents = await invoke("get_agents");
       // the one you were chatting with was removed: back to Pi
       if (isCustom(sel.agent) && !agents.some((x) => x.id === sel.agent)) {
@@ -1172,13 +1166,9 @@
   });
   // Projects and Orca live with the chat: changes apply straight away
   async function saveProjects(patch) {
-    try {
-      await invoke("save_settings", { settings: patch });
-      settings = await invoke("get_settings");
-      await loadProjects();
-    } catch (e) {
-      showNote(String(e), 5000);
-    }
+    if (!(await saveSettings(patch))) return;
+    settings = await invoke("get_settings");
+    await loadProjects();
   }
   // Windows' folder picker: the folder becomes a project you can choose above
   async function addFolder() {
@@ -1211,37 +1201,37 @@
   }
   $("set-size").addEventListener("click", (e) => {
     const b = e.target.closest("button");
-    if (b) setSize(parseFloat(b.dataset.size));
+    if (!b) return;
+    setSize(parseFloat(b.dataset.size));
+    if (chosenSize !== settings.catScale) saveSettings({ catScale: chosenSize });
   });
   $("btn-quit").addEventListener("click", () => invoke("quit_app"));
-  $("btn-save-settings").addEventListener("click", async () => {
-    const next = {
-      idleMinutes: Math.max(0, parseInt($("set-idle").value || "0", 10)),
-      wander: $("set-wander").checked,
-      perch: $("set-perch").checked,
-      speed: parseFloat($("set-speed").value),
-      catScale: chosenSize,
-      claudePath: $("set-claude-path").value.trim(),
-      piPath: $("set-pi-path").value.trim(),
-      customAgents,
-      shortcuts,
-    };
-    try {
-      await invoke("save_settings", { settings: next });
-      settings = await invoke("get_settings");
-      // the chat's agents and projects are up to date before Settings closes
+  // Everything in Settings applies as you change it, like the rest of Luna. Switches and
+  // choices save on the tap; typed values when you leave the box or press Enter.
+  $("set-wander").addEventListener("change", (e) => saveSettings({ wander: e.target.checked }));
+  $("set-perch").addEventListener("change", (e) => saveSettings({ perch: e.target.checked }));
+  $("set-speed").addEventListener("change", (e) => saveSettings({ speed: parseFloat(e.target.value) }));
+  $("set-idle").addEventListener("change", (e) => {
+    const v = Math.min(240, Math.max(0, parseInt(e.target.value || "0", 10) || 0));
+    e.target.value = v;
+    if (v !== settings.idleMinutes) saveSettings({ idleMinutes: v });
+  });
+  for (const [id, key] of [["set-claude-path", "claudePath"], ["set-pi-path", "piPath"]]) {
+    $(id).addEventListener("change", async (e) => {
+      const v = e.target.value.trim();
+      e.target.value = v;
+      if (v === (settings[key] || "") || !(await saveSettings({ [key]: v }))) return;
+      // the chat's Agent row knows straight away whether the program is there now
       agents = await invoke("get_agents");
       renderAgents();
-      if (settingsFromMenu) return closeSettings();
-      els.settings.hidden = true;
-      retarget();
-      await loadProjects();
-      updateNote();
-      showNote("Saved", 2000);
-    } catch (e) {
-      showNote(`Couldn't save: ${e}`, 6000);
-    }
-  });
+    });
+  }
+  // Enter in a typed setting is done: it saves (via change) and steps out of the box
+  for (const id of ["set-idle", "set-claude-path", "set-pi-path"]) {
+    $(id).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") e.target.blur();
+    });
+  }
 
   // ---------- Luna's own dropdowns ----------
   // The real <select> stays (hidden) as the source of truth, so the rest of the code is

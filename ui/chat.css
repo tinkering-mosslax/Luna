@@ -684,7 +684,7 @@ select option { color: #1d1d22; }
 .preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .btn.tiny { padding: 3px 9px; font-size: var(--fs-small); }
 #shortcut-form.full { display: none; }
-.sheet-actions { display: flex; justify-content: space-between; margin-top: 14px; }
+.group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */
 
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--hair); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
@@ -698,7 +698,7 @@ select option { color: #1d1d22; }
    No boxed cards: each section is a quiet heading with a fine rule across, and its rows
    light up softly under the pointer. On/off and pick-one use the same small light Luna
    uses for her status: lit (white on dark, ink on light) when it's on or chosen. */
-.group-title, .group, .group-note, .sheet-actions { flex: none; } /* the panel scrolls; nothing squashes */
+.group-title, .group, .group-note { flex: none; } /* the panel scrolls; nothing squashes */
 .group-title {
   display: flex;
   align-items: center;
@@ -757,7 +757,8 @@ button.item-action { width: 100%; border: 0; background: none; font: inherit; fo
   color: var(--text);
 }
 .group .item.item-form > input[type="text"] { flex: 1 1 100%; }
-.group .item input[type="number"] { width: 56px; text-align: center; }
+.group .item input[type="number"] { width: 56px; text-align: center; appearance: textfield; }
+.group .item input[type="number"]::-webkit-inner-spin-button, .group .item input[type="number"]::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .group .item input[type="range"] { flex: 1; max-width: 190px; accent-color: var(--accent); }
 .group .item .select-wrap { flex: 1; min-width: 0; display: flex; justify-content: flex-end; }
 .group .item .select-btn { width: auto; max-width: 100%; background: transparent; box-shadow: none; padding: 6px 0 6px 8px; color: var(--muted); justify-content: flex-end; }

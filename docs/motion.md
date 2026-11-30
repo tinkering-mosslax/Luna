@@ -9,6 +9,12 @@ independent studios and individuals (Linear, Raycast, Vercel, Rauno Freiberg, Em
 game animators). Borrow aspects, never a whole look: Luna should look like Luna, not like
 iOS or any one product.
 
+Luna is one system, not a set of separate parts. Every surface behaves the same way: the
+same words, the same controls, the same motion, the same rules. Settings apply the moment
+you change them, everywhere (switches and choices on the tap, typed values when you leave
+the box or press Enter); nothing waits for a Save button. When one part changes, the
+parts that work like it change with it.
+
 ## Rules
 
 1. **No bounce unless you flung something.** Things that simply appear (menus, bubbles,
