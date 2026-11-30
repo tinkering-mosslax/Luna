@@ -225,11 +225,103 @@ fn remove_old_purrca_entry() {
     }
 }
 
+// Luna starts at sign-in through a Task Scheduler task that runs "at log on". Windows
+// holds the ordinary Run-key start-up apps back for a while after you sign in; a logon
+// task starts straight away. If the task can't be made, the Run key is the fallback.
+
+#[cfg(windows)]
+mod logon_task {
+    use crate::util::hide_console;
+    use std::path::Path;
+    use std::process::Command;
+
+    const NAME: &str = "Luna";
+
+    fn schtasks(args: &[&str]) -> Result<String, String> {
+        let mut c = Command::new("schtasks");
+        c.args(args);
+        hide_console(&mut c);
+        let out = c.output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    /// The program the task starts, if there is a task.
+    pub fn command() -> Option<String> {
+        let xml = schtasks(&["/Query", "/TN", NAME, "/XML"]).ok()?;
+        let a = xml.find("<Command>")? + "<Command>".len();
+        let b = xml[a..].find("</Command>")? + a;
+        Some(xml[a..b].trim_matches('"').replace("&amp;", "&"))
+    }
+
+    pub fn create(exe: &Path) -> Result<(), String> {
+        let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+        let xml = super::logon_task_xml(&user, &exe.display().to_string());
+        // schtasks wants the file in UTF-16 with a byte-order mark
+        let path = std::env::temp_dir().join(format!("luna-task-{}.xml", std::process::id()));
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in xml.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        let r = schtasks(&["/Create", "/TN", NAME, "/XML", &path.to_string_lossy(), "/F"]);
+        let _ = std::fs::remove_file(&path);
+        r.map(|_| ())
+    }
+
+    pub fn delete() {
+        let _ = schtasks(&["/Delete", "/TN", NAME, "/F"]);
+    }
+}
+
+/// The Task Scheduler definition that starts Luna when `user` signs in.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn logon_task_xml(user: &str, exe: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts Luna as soon as you sign in.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>"{exe}"</Command><Arguments>--autostart</Arguments></Exec></Actions>
+</Task>"#,
+            user = esc(user),
+            exe = esc(exe)
+        )
+}
+
+/// 0 = not known yet, 1 = off, 2 = on. Asking Windows takes a moment, so remember it.
+#[cfg(windows)]
+static AUTOSTART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// True when Luna will really start at sign-in.
 pub fn autostart_enabled() -> bool {
     #[cfg(windows)]
     {
-        run_value_exists() && !disabled_in_task_manager()
+        use std::sync::atomic::Ordering;
+        match AUTOSTART.load(Ordering::SeqCst) {
+            1 => false,
+            2 => true,
+            _ => {
+                let on = logon_task::command().is_some() || (run_value_exists() && !disabled_in_task_manager());
+                AUTOSTART.store(if on { 2 } else { 1 }, Ordering::SeqCst);
+                on
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -237,9 +329,9 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
-/// Start with Windows is on by default: switch it on at first launch. On later launches,
-/// keep the entry pointing at the current .exe (in case Luna was moved), without
-/// overriding a choice made in Luna or in Task Manager.
+/// Start with Windows is on by default: switch it on at first launch. Later, keep it
+/// pointing at this copy of Luna, and move an older Run-key setup over to the quicker
+/// logon task, without overriding a choice made in Luna or in Task Manager.
 pub fn ensure_autostart(cfg: &mut Config) {
     #[cfg(windows)]
     {
@@ -249,8 +341,19 @@ pub fn ensure_autostart(cfg: &mut Config) {
                 cfg.autostart_initialized = true;
                 save(cfg);
             }
-        } else if run_value_exists() {
-            let _ = write_run_value();
+            return;
+        }
+        let exe = std::env::current_exe().ok();
+        match logon_task::command() {
+            Some(cmd) => {
+                if exe.as_ref().map(|e| e.to_string_lossy() != cmd.as_str()).unwrap_or(false) {
+                    let _ = set_autostart(true);
+                }
+            }
+            None if run_value_exists() && !disabled_in_task_manager() => {
+                let _ = set_autostart(true);
+            }
+            None => {}
         }
     }
     #[cfg(not(windows))]
@@ -271,25 +374,51 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         };
-        if enable {
-            write_run_value()?;
-            // Clear a "Disabled" set in Task Manager, so turning it on here really turns it on.
-            if let Ok(k) = hkcu.open_subkey_with_flags(APPROVED_KEY, winreg::enums::KEY_SET_VALUE) {
-                ignore_missing(k.delete_value(RUN_VALUE))?;
+        let remove_run_value = || match hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE) {
+            Ok(k) => ignore_missing(k.delete_value(RUN_VALUE)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        let result = if enable {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            match logon_task::create(&exe) {
+                // the quick way worked: drop the slower Run-key entry so she starts once
+                Ok(()) => remove_run_value(),
+                Err(_) => {
+                    write_run_value()?;
+                    // Clear a "Disabled" set in Task Manager, so turning it on here really turns it on.
+                    if let Ok(k) = hkcu.open_subkey_with_flags(APPROVED_KEY, winreg::enums::KEY_SET_VALUE) {
+                        ignore_missing(k.delete_value(RUN_VALUE))?;
+                    }
+                    Ok(())
+                }
             }
-            Ok(())
         } else {
-            let key = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE);
-            match key {
-                Ok(k) => ignore_missing(k.delete_value(RUN_VALUE)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e.to_string()),
-            }
-        }
+            logon_task::delete();
+            remove_run_value()
+        };
+        AUTOSTART.store(0, std::sync::atomic::Ordering::SeqCst);
+        result
     }
     #[cfg(not(windows))]
     {
         let _ = enable;
         Err("Start with Windows is only available on Windows.".into())
+    }
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    #[test]
+    fn the_sign_in_task_starts_luna_at_once_for_this_user() {
+        let xml = super::logon_task_xml("PC\\Me & You", r"C:\Users\Me\AppData\Local\Programs\Luna\Luna.exe");
+        assert!(xml.contains("<LogonTrigger><Enabled>true</Enabled><UserId>PC\\Me &amp; You</UserId></LogonTrigger>"));
+        assert!(xml.contains("<Priority>4</Priority>"), "normal priority, not Task Scheduler's below-normal default");
+        assert!(xml.contains(r#"<Command>"C:\Users\Me\AppData\Local\Programs\Luna\Luna.exe"</Command><Arguments>--autostart</Arguments>"#));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"), "never stopped after a while");
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"), "starts on battery too");
+        if let Ok(dir) = std::env::var("LUNA_PREVIEW_DIR") {
+            std::fs::write(format!("{dir}/task.xml"), &xml).unwrap();
+        }
     }
 }

@@ -1157,14 +1157,18 @@ pub fn run() {
     walk_state.set_target(None, Some(60.0));
     let walk_for_setup = walk_state.clone();
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = open_chat_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // started again by hand: bring up the chat (but not when Windows starts it)
+            if !args.iter().any(|a| a == "--autostart") {
+                let _ = open_chat_window(app);
+            }
         }))
         .manage(Walker(walk_state))
         .setup(move |app| {
             let handle = app.handle().clone();
-            let mut cfg = config::load();
-            config::ensure_autostart(&mut cfg);
+            let cfg = config::load();
+            // checking/updating "start with Windows" can take a moment: never make her wait
+            std::thread::spawn(|| config::ensure_autostart(&mut config::load()));
             let slot: Arc<OnceLock<NativeCat>> = Arc::new(OnceLock::new());
             app.manage(NativeSlot(slot.clone()));
             // Luna's voice
