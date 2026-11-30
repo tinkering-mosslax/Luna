@@ -266,6 +266,7 @@
   }
 
   function renderStatus() {
+    for (const r of document.querySelectorAll('input[name="perm"]')) r.disabled = busy;
     // Only say something when there's something to know.
     let text = "";
     let cls = "";
@@ -352,6 +353,24 @@
       els.agent.append(b);
     }
     $("conversation-row").hidden = isCustom(sel.agent);
+    // how much Claude Code may do: right where you choose it
+    $("claude-perm").hidden = sel.agent !== "claude";
+    // changing it restarts Claude Code, so not while it's answering
+    for (const r of document.querySelectorAll('input[name="perm"]')) {
+      r.checked = r.value === (settings.claudePermissionMode || "ask");
+      r.disabled = busy;
+    }
+  }
+  for (const r of document.querySelectorAll('input[name="perm"]')) {
+    r.addEventListener("change", async () => {
+      try {
+        await invoke("save_settings", { settings: { claudePermissionMode: r.value } });
+        settings = { ...settings, claudePermissionMode: r.value };
+        updateNote();
+      } catch (e) {
+        showNote(String(e), 4000);
+      }
+    });
   }
 
   function renderConversations() {
@@ -1030,7 +1049,6 @@
   }
   async function openSettings() {
     settings = await invoke("get_settings");
-    for (const r of document.querySelectorAll('input[name="perm"]')) r.checked = r.value === (settings.claudePermissionMode || "ask");
     $("set-idle").value = settings.idleMinutes;
     $("set-wander").checked = settings.wander;
     $("set-perch").checked = settings.perch;
@@ -1040,11 +1058,9 @@
     $("set-pi-path").value = settings.piPath;
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
-    // short: "Found automatically", or "Not found" (paste its location to fix)
-    $("set-claude-path").placeholder = a && a.path ? "Found automatically" : "Not found";
-    $("set-pi-path").placeholder = p && p.path ? "Found automatically" : "Not found";
-    $("set-claude-path").title = a && a.path ? a.path : "Paste where claude.exe is";
-    $("set-pi-path").title = p && p.path ? p.path : "Paste where pi is";
+    // a location only shows when Luna couldn't find the program (or you set one yourself)
+    $("claude-path-row").hidden = !!(a && a.path) && !settings.claudePath;
+    $("pi-path-row").hidden = !!(p && p.path) && !settings.piPath;
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
     renderShortcuts();
@@ -1116,9 +1132,7 @@
   });
   $("btn-quit").addEventListener("click", () => invoke("quit_app"));
   $("btn-save-settings").addEventListener("click", async () => {
-    const perm = document.querySelector('input[name="perm"]:checked');
     const next = {
-      claudePermissionMode: perm ? perm.value : "ask",
       idleMinutes: Math.max(0, parseInt($("set-idle").value || "0", 10)),
       wander: $("set-wander").checked,
       perch: $("set-perch").checked,

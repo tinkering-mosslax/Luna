@@ -58,6 +58,16 @@
         <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup"></div></div>
       </div>
 
+      <!-- with Claude Code: how much it may do without asking (applies at once) -->
+      <div id="claude-perm" hidden>
+        <p class="group-title">Claude Code may</p>
+        <div class="group radios">
+          <label class="item"><span class="item-label">Ask before commands and edits</span><input type="radio" name="perm" value="ask" /></label>
+          <label class="item"><span class="item-label">Edit, but ask before commands</span><input type="radio" name="perm" value="acceptEdits" /></label>
+          <label class="item"><span class="item-label">Do everything without asking</span><input type="radio" name="perm" value="bypass" /></label>
+        </div>
+      </div>
+
       <p class="group-title">Project</p>
       <div class="group">
         <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
@@ -112,18 +122,12 @@
       </div>
       <p class="group-note" id="shortcut-cap"></p>
 
-      <p class="group-title">Claude Code</p>
-      <div class="group radios">
-        <label class="item"><span class="item-label">Ask before commands and edits</span><input type="radio" name="perm" value="ask" /></label>
-        <label class="item"><span class="item-label">Allow edits, ask before commands</span><input type="radio" name="perm" value="acceptEdits" /></label>
-        <label class="item"><span class="item-label">Allow everything</span><input type="radio" name="perm" value="bypass" /></label>
-      </div>
-
       <p class="group-title">Agents</p>
       <div class="group">
         <label class="item"><span class="item-label">Close when idle for</span><span class="item-value"><input type="number" id="set-idle" min="0" max="240" step="1" /> min</span></label>
-        <label class="item"><span class="item-label">Claude Code</span><input type="text" id="set-claude-path" placeholder="Found automatically" /></label>
-        <label class="item"><span class="item-label">Pi</span><input type="text" id="set-pi-path" placeholder="Found automatically" /></label>
+        <!-- only when Luna can't find one by herself -->
+        <label class="item" id="claude-path-row" hidden><span class="item-label">Claude Code</span><input type="text" id="set-claude-path" placeholder="Paste where claude.exe is" /></label>
+        <label class="item" id="pi-path-row" hidden><span class="item-label">Pi</span><input type="text" id="set-pi-path" placeholder="Paste where pi is" /></label>
       </div>
 
       <p class="group-title">Your agents</p>

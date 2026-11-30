@@ -753,6 +753,7 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .group.radios .item { cursor: pointer; }
+.group.radios .item:has(input:disabled) { opacity: 0.5; cursor: default; }
 .group .item:has(input.toggle:not(:checked)) .item-label { color: var(--muted); }
 
 /* size: small chips, like the agent chips */
