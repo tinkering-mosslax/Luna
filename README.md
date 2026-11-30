@@ -22,6 +22,9 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - **Skills:** type `/` in the chat to list your agent's skills, prompt templates and
   commands (Pi reports its own; for Claude Code, its skill and command folders). Pick one
   and it's filled in; it runs just as it does in Orca (`/skill:name …`).
+- **Model:** `/model` lists the models your agent can use (search as you type) and switches
+  to the one you pick. Pi switches on the spot; Claude Code carries on in the same
+  conversation with your next message. Luna remembers it for next time.
 - Drag her anywhere, on any monitor, or give her a flick and she glides to a soft stop.
   She glances toward the pointer when it comes near; wiggle it near her and she crouches,
   wiggles and pounces on it. Stroke the pointer back and forth over her and she purrs.

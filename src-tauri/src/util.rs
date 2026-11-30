@@ -199,6 +199,8 @@ pub fn quiet_mode() -> bool {
 pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
+        // the Recycle Bin wants an everyday path, not the long \\?\ form
+        let path = plain_path(path);
         use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
         // a list of paths, each ending in a zero, and the list in one more
         let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
@@ -209,13 +211,27 @@ pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
         op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
         let r = unsafe { SHFileOperationW(&mut op) };
         if r != 0 || op.fAnyOperationsAborted != 0 {
-            return Err("Couldn't delete it (is it still open somewhere?)".into());
+            return Err("It's still open somewhere, maybe Orca. Close it there and try again.".into());
         }
         Ok(())
     }
     #[cfg(not(windows))]
     {
         std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+/// A path as people write it: Windows' long `\\?\C:\...` form (what resolving a path
+/// gives) back to `C:\...`, which older parts of Windows such as the Recycle Bin need.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn plain_path(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -524,6 +540,15 @@ mod orca_cli_tests {
 #[cfg(test)]
 mod exe_in_tests {
     use super::exe_in;
+
+    #[test]
+    fn long_windows_paths_become_everyday_ones() {
+        use crate::util::plain_path;
+        use std::path::Path;
+        assert_eq!(plain_path(Path::new(r"\\?\C:\Users\me\.pi\a.jsonl")), Path::new(r"C:\Users\me\.pi\a.jsonl"));
+        assert_eq!(plain_path(Path::new(r"\\?\UNC\nas\share\a.jsonl")), Path::new(r"\\nas\share\a.jsonl"));
+        assert_eq!(plain_path(Path::new(r"C:\plain.jsonl")), Path::new(r"C:\plain.jsonl"));
+    }
 
     #[test]
     fn finds_the_program_in_command_and_icon_entries() {

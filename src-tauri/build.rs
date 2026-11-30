@@ -4,6 +4,9 @@
 const COMMANDS: &[&str] = &[
     "bubble_region",
     "list_commands",
+    "list_models",
+    "set_model",
+    "open_link",
     "back_to_menu",
     "show_luna_menu",
     "tuck_away",

@@ -524,6 +524,28 @@ async fn list_commands(agent: State<'_, SharedAgent>) -> R<Vec<Value>> {
     tauri::async_runtime::spawn_blocking(move || a.commands()).await.map_err(|e| e.to_string())?
 }
 
+/// /model: the models the chosen agent can use, and the one it's on.
+#[tauri::command]
+async fn list_models(agent: State<'_, SharedAgent>) -> R<Value> {
+    let a = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || a.models()).await.map_err(|e| e.to_string())?
+}
+
+/// A link in a reply: it opens in your browser (web addresses only).
+#[tauri::command]
+fn open_link(url: String) -> R<()> {
+    let ok = (url.starts_with("https://") || url.starts_with("http://")) && !url.chars().any(|c| c.is_whitespace() || c == '"');
+    if !ok {
+        return Err("That isn't a web address.".into());
+    }
+    util::open_with_windows(&url)
+}
+
+#[tauri::command]
+fn set_model(agent: State<SharedAgent>, id: String) -> R<()> {
+    agent.set_model(&id)
+}
+
 /// "Back" from the chat or Settings: the bubble (which has already tucked itself away)
 /// is hidden, kept warm for coming back, and Luna's three bubbles return.
 #[tauri::command]
@@ -711,15 +733,37 @@ fn list_conversations(state: State<SharedAgent>, agent: String, cwd: String) -> 
 
 /// Delete a conversation (to the Recycle Bin). Not the one she's busy answering in.
 #[tauri::command]
-fn delete_conversation(state: State<SharedAgent>, agent: String, cwd: String, id: String) -> R<()> {
-    let kind = {
+async fn delete_conversation(state: State<'_, SharedAgent>, agent: String, cwd: String, id: String) -> R<()> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || delete_conversation_now(&state, &agent, &cwd, &id)).await.map_err(|e| e.to_string())?
+}
+
+fn delete_conversation_now(state: &Agent, agent: &str, cwd: &str, id: &str) -> R<()> {
+    let (kind, current) = {
         let g = lock(&state.inner);
         if g.busy && g.sel.conversation == id {
             return Err("She's still answering in that one. Stop her first.".into());
         }
-        setup::conversation_kind(&g.cfg, &agent)
+        let current = (g.sel.conversation == id).then(|| g.sel.clone());
+        (setup::conversation_kind(&g.cfg, agent), current)
     };
-    sessions::delete_conversation(kind, &cwd, &id)
+    // the one you're in: on to a new conversation first, so its agent lets go of the file
+    // (that takes Windows a moment, so try again for a little while)
+    let tries = if let Some(sel) = current {
+        state.select(Selection { conversation: String::new(), ..sel });
+        8
+    } else {
+        1
+    };
+    let mut result = sessions::delete_conversation(kind, cwd, id);
+    for _ in 1..tries {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        result = sessions::delete_conversation(kind, cwd, id);
+    }
+    result
 }
 
 #[tauri::command]
@@ -785,7 +829,7 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         let sel = lock(&agent.inner).sel.clone();
         agent.select(sel);
     }
-    let _ = app.emit("settings-changed", get_settings(agent.clone()));
+    let _ = app.emit_to("chat", "settings-changed", get_settings(agent.clone()));
     sync_cat_settings(&app);
     let cfg = lock(&agent.inner).cfg.clone();
     sync_shortcuts(&app, &cfg);
@@ -910,7 +954,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     g.cfg.wander
                 };
                 let _ = roam2.set_checked(on);
-                let _ = app.emit("settings-changed", get_settings(agent));
+                let _ = app.emit_to("chat", "settings-changed", get_settings(agent));
                 sync_cat_settings(app);
             }
             "home" => bring_cat_back(app.clone()),
@@ -1009,7 +1053,8 @@ pub fn run() {
                         }
                         voice.on_chat_event(&payload);
                     }
-                    let _ = emitter.emit(event, payload);
+                    // only the bubble listens: Luna's other pages (sites in widgets) never get the chat
+                    let _ = emitter.emit_to("chat", event, payload);
                 }),
                 cfg.clone(),
             );
@@ -1082,6 +1127,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bubble_region,
             list_commands,
+            list_models,
+            set_model,
+            open_link,
             back_to_menu,
             show_luna_menu,
             tuck_away,

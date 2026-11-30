@@ -972,7 +972,8 @@ impl Brain {
     }
 
     pub fn status(&self, i: &Inputs) -> Option<Status> {
-        if self.is_held() {
+        // while her bubble is out it shows all of this itself
+        if self.is_held() || i.chat_open {
             None
         } else if i.waiting {
             Some(Status::Ask)
@@ -2036,6 +2037,11 @@ mod win {
         menu: Option<Menu>,
         /// Menu buttons on screen: centre x, centre y, radius (physical px).
         menu_hits: Vec<(f64, f64, f64)>,
+        /// The status bubble over her (working dots, "Reply", "Needs OK"): x, y, w, h. A
+        /// click on it opens the chat.
+        status_hit: Option<(f64, f64, f64, f64)>,
+        /// It's being pressed (it dips a little, like her menu bubbles).
+        status_pressed: bool,
         /// Where Luna was drawn (x, y, w, h), for telling her apart from her menu.
         cat_box: (i32, i32, i32, i32),
         /// The mouse is being tracked for WM_MOUSELEAVE.
@@ -2462,6 +2468,11 @@ mod win {
         }
 
         /// Which menu button is at this screen point.
+        fn on_status(&self, x: i32, y: i32) -> bool {
+            let (x, y) = (x as f64, y as f64);
+            self.status_hit.map(|(bx, by, bw, bh)| x >= bx - 2.0 && x <= bx + bw + 2.0 && y >= by - 2.0 && y <= by + bh + 2.0).unwrap_or(false)
+        }
+
         fn menu_hit(&self, x: i32, y: i32) -> Option<usize> {
             if !self.menu_open() {
                 return None;
@@ -2920,7 +2931,7 @@ mod win {
             });
             // a status pill fading in changes every frame for a moment
             let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
-            let key = (view.clone(), format!("{sig}|{status_fade}|{}|{menu_sig:?}", self.dark), cx, cy);
+            let key = (view.clone(), format!("{sig}|{status_fade}|{}|{}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
             if self.last_key.as_ref() == Some(&key) {
                 return;
             }
@@ -2928,7 +2939,6 @@ mod win {
 
             // where the tail points: the middle of her, not her head, so turning to look
             // around doesn't make her words jump from side to side
-            // shouldn't make her words jump from side to side
             let head_x = (base_x + cw / 2) as f64;
             // content: text mask and padding, or the dots
             let mut text_mask = None;
@@ -2959,13 +2969,19 @@ mod win {
                         if self.reduced_motion { (0.0, 1.0) } else { (((1.0 - settle(age, 0.22)) * 2.0 * dpi).round(), smoothstep(age / 0.14)) }
                     }
                 };
+                // pressed, the status bubble dips a pixel toward her (whole pixels: crisp)
+                let press = if self.status_pressed && !matches!(o, Over::Words { .. }) { dpi.round().max(1.0) } else { 0.0 };
                 let mut sh = speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity);
                 // it rises toward its place from Luna's side (from below if it's above her)
                 let toward = if sh.tip.1 < sh.y { -1.0 } else { 1.0 };
-                sh.y += toward * rise;
-                sh.tip.1 += toward * rise;
+                sh.y += toward * (rise - press);
+                sh.tip.1 += toward * (rise - press);
                 sh
             });
+            self.status_hit = match (&over, &shape) {
+                (Some(Over::Dots | Over::Pill { .. }), Some(sh)) => Some((sh.x, sh.y, sh.w, sh.h)),
+                _ => None,
+            };
 
             // the menu: three round bubbles in a row under her (or over her near the bottom)
             struct Btn {
@@ -3328,6 +3344,11 @@ mod win {
                         }
                         return;
                     }
+                    if s.on_status(pt.x, pt.y) {
+                        s.status_pressed = true;
+                        s.last_key = None;
+                        return;
+                    }
                     s.pressed = Some((pt, s.brain.pos));
                     s.dragging = false;
                     s.brain.pressed = true; // instant feedback on press, before release
@@ -3419,6 +3440,13 @@ mod win {
                         if msg == WM_LBUTTONUP {
                             m.drag = None;
                         }
+                    }
+                    // the status bubble: let go on it and the chat opens, straight to the reply
+                    if std::mem::take(&mut s.status_pressed) {
+                        s.last_key = None;
+                        let mut pt = POINT { x: 0, y: 0 };
+                        GetCursorPos(&mut pt);
+                        return (msg == WM_LBUTTONUP && s.on_status(pt.x, pt.y)).then(|| (true, (0, 0), s.cb.clone()));
                     }
                     if msg == WM_LBUTTONUP {
                         if let Some(i) = s.menu.as_mut().and_then(|m| m.pressed.take()) {
@@ -3633,6 +3661,8 @@ mod win {
                     epoch: now,
                     menu: None,
                     menu_hits: Vec::new(),
+                    status_hit: None,
+                    status_pressed: false,
                     cat_box: (0, 0, 0, 0),
                     tracking: false,
                     bubble_last: (0, 0, 0),
@@ -3860,6 +3890,19 @@ mod tests {
         assert!(matches!(b.motion, Motion::Still));
         assert_eq!(b.status(&i), Some(Status::Dots));
         i.waiting = true;
+        assert_eq!(b.status(&i), Some(Status::Ask));
+    }
+
+    #[test]
+    fn her_status_bubble_waits_while_the_chat_is_open() {
+        let b = Brain::new((100.0, 100.0), Instant::now(), 1);
+        let mut i = Inputs { busy: true, unread: false, waiting: false, chat_open: true, wander: true, perch: true, speed: 1.0, size: 1.0 };
+        // the chat shows the work itself: no dots over her while it's open
+        assert_eq!(b.status(&i), None);
+        i.waiting = true;
+        assert_eq!(b.status(&i), None);
+        // closed, and she says so again
+        i.chat_open = false;
         assert_eq!(b.status(&i), Some(Status::Ask));
     }
 

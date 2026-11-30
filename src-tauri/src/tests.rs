@@ -568,3 +568,51 @@ fn splits_arguments_like_a_shell() {
     assert_eq!(crate::util::split_args("  -p   {prompt} "), vec!["-p", "{prompt}"]);
     assert_eq!(crate::util::strip_ansi("\x1b[1;32mok\x1b[0m\r\n"), "ok\n");
 }
+
+#[test]
+#[ignore]
+fn pi_lists_its_models_and_switches_on_the_spot() {
+    let _cfg = isolate_config();
+    let dir = temp_dir("pi-models");
+    let cfg = Config { last: Selection { project: dir.display().to_string(), worktree: dir.display().to_string(), agent: "pi".into(), conversation: String::new() }, ..Config::default() };
+    let a = new_agent(cfg);
+    let list = a.models().expect("Pi lists its models");
+    let models = list["models"].as_array().unwrap();
+    assert!(!models.is_empty());
+    assert!(models[0]["id"].as_str().unwrap().contains('/'), "provider/model ids");
+    // another model than the one it's on
+    let current = list["current"].as_str().unwrap().to_string();
+    let other = models.iter().map(|m| m["id"].as_str().unwrap().to_string()).find(|id| *id != current).unwrap();
+    a.set_model(&other).unwrap();
+    let s = wait_until(&a, 15, |s| s.items.iter().any(|i| i.role == "info" && i.text.contains("from now on")));
+    eprintln!("{:?}", s.items.last().map(|i| &i.text));
+    assert_eq!(lock(&a.inner).cfg.pi_model, other);
+    assert_eq!(a.models().unwrap()["current"], other.as_str());
+    // a model Pi doesn't have: it says why, and keeps the one it had
+    a.set_model("nowhere/not-a-model").unwrap();
+    wait_until(&a, 15, |s| s.items.iter().any(|i| i.role == "error"));
+    assert_eq!(lock(&a.inner).cfg.pi_model, other);
+    a.shutdown();
+}
+
+#[test]
+#[ignore]
+fn pi_starts_on_the_model_you_chose() {
+    let _cfg = isolate_config();
+    let dir = temp_dir("pi-model-start");
+    let first = {
+        let cfg = Config { last: Selection { project: dir.display().to_string(), worktree: dir.display().to_string(), agent: "pi".into(), conversation: String::new() }, ..Config::default() };
+        let a = new_agent(cfg);
+        let l = a.models().unwrap();
+        let id = l["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).find(|id| *id != l["current"]).unwrap();
+        a.shutdown();
+        id
+    };
+    let cfg = Config { pi_model: first.clone(), last: Selection { project: dir.display().to_string(), worktree: dir.display().to_string(), agent: "pi".into(), conversation: String::new() }, ..Config::default() };
+    let a = new_agent(cfg);
+    let l = a.models().unwrap();
+    // Pi reports the model it started on
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(a.models().unwrap()["current"], first.as_str(), "{l}");
+    a.shutdown();
+}

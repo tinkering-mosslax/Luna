@@ -232,6 +232,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .no-anim { animation: none !important; }
 .msg.assistant p { margin: 0 0 6px; }
 .msg.assistant p:last-child { margin-bottom: 0; }
+.msg a.link { color: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--muted); cursor: pointer; }
+.msg a.link:hover { text-decoration-color: currentColor; }
 .msg.assistant ul, .msg.assistant ol { margin: 2px 0 6px; padding-left: 18px; }
 .msg.assistant h4 { margin: 6px 0 4px; font-size: var(--fs-read); }
 .msg code {

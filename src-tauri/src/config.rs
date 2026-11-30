@@ -45,6 +45,10 @@ pub struct CustomAgent {
 pub struct Config {
     /// "ask" | "acceptEdits" | "bypass"
     pub claude_permission_mode: String,
+    /// The model chosen with /model ("" = the agent's own default). Claude Code: an alias
+    /// such as "opus"; Pi: "provider/model".
+    pub claude_model: String,
+    pub pi_model: String,
     /// Shut the agent down after this many idle minutes (0 = keep running).
     pub idle_minutes: u64,
     /// Let the cat walk around the screen.
@@ -123,6 +127,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             claude_permission_mode: "ask".into(),
+            claude_model: String::new(),
+            pi_model: String::new(),
             idle_minutes: 5,
             wander: true,
             stay_on_floor: true,

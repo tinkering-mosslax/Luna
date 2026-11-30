@@ -69,6 +69,12 @@ pub struct Inner {
     req_counter: u64,
     /// What Pi says it can run (skills, prompt templates, extension commands), once asked.
     pi_commands: Option<Vec<Value>>,
+    /// Pi's models (each {id: "provider/model", name, detail}), once asked, and the one it uses.
+    pi_models: Option<Vec<Value>>,
+    pi_model_now: String,
+    /// When Luna's own agent last wrote to each conversation (ms), so a change she made
+    /// herself is never mistaken for Orca's.
+    own_writes: HashMap<String, u64>,
 }
 
 /// Sends an event to the UI windows (a closure so the logic can be tested without a window).
@@ -77,6 +83,10 @@ pub type EmitFn = Box<dyn Fn(&str, Value) + Send + Sync>;
 pub struct Agent {
     pub inner: Mutex<Inner>,
     emit: EmitFn,
+    /// A reply's words waiting to go to the chat: everything that streams in within one
+    /// frame goes as one message (an agent sends a word or two at a time).
+    outbox: Mutex<Option<(u64, String)>>,
+    outbox_ready: std::sync::Condvar,
 }
 
 pub type SharedAgent = Arc<Agent>;
@@ -105,8 +115,30 @@ impl Agent {
                 last_activity: Instant::now(),
                 req_counter: 0,
                 pi_commands: None,
+                pi_models: None,
+                pi_model_now: String::new(),
+                own_writes: HashMap::new(),
             }),
             emit,
+            outbox: Mutex::new(None),
+            outbox_ready: std::sync::Condvar::new(),
+        });
+        // Sends waiting words a frame after the first of them arrives.
+        let weak = Arc::downgrade(&agent);
+        std::thread::spawn(move || loop {
+            let Some(a) = weak.upgrade() else { break };
+            let waiting = {
+                let o = a.outbox.lock().unwrap_or_else(|e| e.into_inner());
+                let (o, _) = a.outbox_ready.wait_timeout_while(o, Duration::from_secs(2), |o| o.is_none()).unwrap_or_else(|e| e.into_inner());
+                o.is_some()
+            };
+            drop(a);
+            if waiting {
+                std::thread::sleep(Duration::from_millis(16));
+                if let Some(a) = weak.upgrade() {
+                    a.send_words(&mut a.outbox.lock().unwrap_or_else(|e| e.into_inner()));
+                }
+            }
         });
         // Load the history of the last conversation so the chat isn't empty on first open.
         {
@@ -135,17 +167,41 @@ impl Agent {
 
     // ---------- events to the UI ----------
 
+    /// Send an event to the chat, after any words still waiting (everything stays in order).
+    fn tell_chat(&self, payload: Value) {
+        let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        self.send_words(&mut o);
+        (self.emit)("chat", payload);
+    }
+
+    fn send_words(&self, o: &mut Option<(u64, String)>) {
+        if let Some((id, text)) = o.take() {
+            (self.emit)("chat", json!({ "kind": "delta", "id": id, "text": text }));
+        }
+    }
+
+    /// More of a reply: it joins the words waiting to be sent.
+    fn queue_words(&self, id: u64, text: &str) {
+        let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        match o.as_mut() {
+            Some((at, waiting)) if *at == id => waiting.push_str(text),
+            _ => {
+                self.send_words(&mut o);
+                *o = Some((id, text.to_string()));
+                self.outbox_ready.notify_one();
+            }
+        }
+    }
+
     fn emit_item(&self, item: &Item) {
-        (self.emit)("chat", json!({ "kind": "item", "item": item }));
+        self.tell_chat(json!({ "kind": "item", "item": item }));
     }
 
     pub fn emit_status(&self, g: &Inner) {
-        (self.emit)(
-            "chat",
+        self.tell_chat(
             json!({
                 "kind": "status",
                 "busy": g.busy,
-                "running": g.proc.is_some(),
                 "unread": g.unread,
                 "waitingForYou": !g.pending_perms.is_empty(),
                 "selection": g.sel,
@@ -155,7 +211,7 @@ impl Agent {
     }
 
     fn emit_reset(&self, g: &Inner) {
-        (self.emit)("chat", json!({ "kind": "reset", "snapshot": snapshot(g) }));
+        self.tell_chat(json!({ "kind": "reset", "snapshot": snapshot(g) }));
     }
 
     fn push(&self, g: &mut Inner, role: &str, text: String, meta: Value) -> u64 {
@@ -187,7 +243,7 @@ impl Agent {
                 // message on every token made long replies cost O(n²).
                 if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
                     item.text.push_str(delta);
-                    (self.emit)("chat", json!({ "kind": "delta", "id": id, "text": delta }));
+                    self.queue_words(id, delta);
                 }
             }
             None => {
@@ -198,6 +254,7 @@ impl Agent {
     }
 
     fn finish_turn(&self, g: &mut Inner) {
+        note_own_write(g);
         g.busy = false;
         g.streaming = None;
         if !g.chat_open {
@@ -228,6 +285,9 @@ impl Agent {
 
     pub fn select(&self, sel: Selection) -> Snapshot {
         let mut g = lock(&self.inner);
+        if g.proc.is_some() {
+            note_own_write(&mut g);
+        }
         self.stop_proc(&mut g);
         g.busy = false;
         g.sel = sel;
@@ -236,10 +296,11 @@ impl Agent {
         self.load_selection_history(&mut g);
         if !g.sel.conversation.is_empty() {
             let kind = crate::setup::conversation_kind(&g.cfg, &g.sel.agent);
-            let age_ms = sessions::conversation_mtime(kind, &g.sel.worktree, &g.sel.conversation)
-                .map(|m| now_ms().saturating_sub(m))
-                .unwrap_or(u64::MAX);
-            if age_ms < 120_000 {
+            let mtime = sessions::conversation_mtime(kind, &g.sel.worktree, &g.sel.conversation).unwrap_or(0);
+            let age_ms = now_ms().saturating_sub(mtime);
+            if mtime == 0 || luna_wrote_last(mtime, g.own_writes.get(&g.sel.conversation).copied()) {
+                // nothing to warn about: it's quiet, or the last word in it was Luna's
+            } else if age_ms < 120_000 {
                 self.push(&mut g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
             } else if age_ms < 12 * 3_600_000 && crate::util::orca_running() {
                 // Orca keeps agent sessions open in the background, so a quiet file can still be in use.
@@ -320,6 +381,10 @@ impl Agent {
         let mut args: Vec<String> = vec![];
         if sel.agent == "pi" {
             args.extend(["--mode", "rpc"].map(String::from));
+            // the model you chose with /model (provider and id apart: an id can hold a ':')
+            if let Some((provider, model)) = g.cfg.pi_model.split_once('/') {
+                args.extend(["--provider", provider, "--model", model].map(String::from));
+            }
             if !sel.conversation.is_empty() {
                 args.push("--session".into());
                 args.push(sel.conversation.clone());
@@ -335,6 +400,10 @@ impl Agent {
                     args.extend(["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"].map(String::from))
                 }
                 _ => args.extend(["--permission-prompt-tool", "stdio"].map(String::from)),
+            }
+            if !g.cfg.claude_model.is_empty() {
+                args.push("--model".into());
+                args.push(g.cfg.claude_model.clone());
             }
             if !sel.conversation.is_empty() {
                 args.push("--resume".into());
@@ -380,6 +449,8 @@ impl Agent {
 
         g.proc = Some(Proc { kind: sel.agent.clone(), started_ms: now_ms(), child, stdin, stderr_tail });
         g.pi_commands = None;
+        g.pi_models = None;
+        g.pi_model_now.clear();
         if sel.agent == "pi" {
             // Ask Pi which session file it is using, so we can resume it later.
             let _ = write_line(g, &json!({ "id": "luna-state", "type": "get_state" }));
@@ -467,6 +538,76 @@ impl Agent {
             "claude" => Ok(claude_commands(std::path::Path::new(&cwd), dirs::home_dir().as_deref())),
             _ => Ok(vec![]),
         }
+    }
+
+    /// The models the chosen agent can use, and the one it's using ("" = its default).
+    pub fn models(self: &Arc<Self>) -> Result<Value, String> {
+        let agent = lock(&self.inner).sel.agent.clone();
+        match agent.as_str() {
+            "claude" => {
+                let now = lock(&self.inner).cfg.claude_model.clone();
+                // Claude Code's names for its models: each always means the latest of its kind
+                let models: Vec<Value> = CLAUDE_MODELS.iter().map(|(id, name, detail)| json!({ "id": id, "name": name, "detail": detail })).collect();
+                Ok(json!({ "current": if now.is_empty() { "default".to_string() } else { now }, "models": models }))
+            }
+            "pi" => {
+                {
+                    let mut g = lock(&self.inner);
+                    if g.pi_models.is_none() {
+                        if g.proc.is_none() {
+                            self.spawn(&mut g)?;
+                        }
+                        write_line(&mut g, &json!({ "id": "luna-models", "type": "get_available_models" }))?;
+                    }
+                }
+                for _ in 0..160 {
+                    {
+                        let g = lock(&self.inner);
+                        if let Some(m) = &g.pi_models {
+                            let now = if g.pi_model_now.is_empty() { g.cfg.pi_model.clone() } else { g.pi_model_now.clone() };
+                            return Ok(json!({ "current": now, "models": m }));
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err("Pi didn't list its models in time.".into())
+            }
+            _ => Err("Choose this agent's model in its own settings.".into()),
+        }
+    }
+
+    /// Use another model from now on (and next time too). Pi switches on the spot; Claude
+    /// Code starts again on it with your next message, in the same conversation.
+    pub fn set_model(&self, id: &str) -> Result<(), String> {
+        let mut g = lock(&self.inner);
+        if g.busy {
+            return Err("Still working · change the model once she's done".into());
+        }
+        match g.sel.agent.clone().as_str() {
+            "claude" => {
+                let name = CLAUDE_MODELS.iter().find(|m| m.0 == id).map(|m| m.1).ok_or("Claude Code doesn't have that model.")?;
+                g.cfg.claude_model = if id == "default" { String::new() } else { id.to_string() };
+                config::save(&g.cfg);
+                self.stop_proc(&mut g);
+                self.push(&mut g, "info", format!("Claude Code uses {name} from now on."), Value::Null);
+                self.emit_status(&g);
+            }
+            "pi" => {
+                let (provider, model) = id.split_once('/').ok_or("Pi doesn't have that model.")?;
+                g.cfg.pi_model = id.to_string();
+                config::save(&g.cfg);
+                if g.proc.is_some() {
+                    // Pi answers with the model (or why not), and Luna says so then
+                    write_line(&mut g, &json!({ "id": "luna-set-model", "type": "set_model", "provider": provider, "modelId": model }))?;
+                } else {
+                    let name = model_name(g.pi_models.as_deref(), id);
+                    g.pi_model_now = id.to_string();
+                    self.push(&mut g, "info", format!("Pi uses {name} from now on."), Value::Null);
+                }
+            }
+            _ => return Err("Choose this agent's model in its own settings.".into()),
+        }
+        Ok(())
     }
 
     pub fn interrupt(&self) {
@@ -829,9 +970,26 @@ impl Agent {
                 let ok = v["success"].as_bool().unwrap_or(false);
                 if cmd == "get_commands" && ok {
                     g.pi_commands = Some(v["data"]["commands"].as_array().cloned().unwrap_or_default());
+                } else if cmd == "get_available_models" && ok {
+                    g.pi_models = Some(v["data"]["models"].as_array().map(|a| a.iter().map(pi_model).collect()).unwrap_or_default());
+                } else if cmd == "set_model" {
+                    if ok {
+                        g.pi_model_now = pi_model(&v["data"])["id"].as_str().unwrap_or("").to_string();
+                        let name = pi_model(&v["data"])["name"].as_str().unwrap_or("that model").to_string();
+                        self.push(g, "info", format!("Pi uses {name} from now on."), Value::Null);
+                    } else {
+                        // not saved after all: Pi keeps the one it had
+                        g.cfg.pi_model = g.pi_model_now.clone();
+                        config::save(&g.cfg);
+                        let why = v["error"].as_str().unwrap_or("Pi couldn't switch to that model.").to_string();
+                        self.push(g, "error", why, Value::Null);
+                    }
                 } else if cmd == "get_state" && ok {
                     if let Some(f) = v["data"]["sessionFile"].as_str() {
                         self.remember_conversation(g, f.to_string());
+                    }
+                    if v["data"]["model"].is_object() {
+                        g.pi_model_now = pi_model(&v["data"]["model"])["id"].as_str().unwrap_or("").to_string();
                     }
                 } else if cmd == "prompt" {
                     if !ok {
@@ -923,6 +1081,42 @@ impl Agent {
             _ => {}
         }
     }
+}
+
+/// Claude Code's model names: (what it takes, what Luna shows, a few words about it).
+const CLAUDE_MODELS: &[(&str, &str, &str)] = &[
+    ("default", "Default", "Claude Code's own choice"),
+    ("opus", "Opus", "the most capable"),
+    ("sonnet", "Sonnet", "fast and capable"),
+    ("haiku", "Haiku", "the quickest"),
+];
+
+/// One of Pi's models as Luna lists it: {id: "provider/model", name, detail: provider}.
+fn pi_model(m: &Value) -> Value {
+    let (provider, id) = (m["provider"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""));
+    json!({ "id": format!("{provider}/{id}"), "name": m["name"].as_str().unwrap_or(id), "detail": provider })
+}
+
+fn model_name(models: Option<&[Value]>, id: &str) -> String {
+    models
+        .and_then(|ms| ms.iter().find(|m| m["id"] == id))
+        .and_then(|m| m["name"].as_str())
+        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id))
+        .to_string()
+}
+
+/// Luna's agent has (just) written to the conversation it's in.
+fn note_own_write(g: &mut Inner) {
+    if !g.sel.conversation.is_empty() {
+        let c = g.sel.conversation.clone();
+        g.own_writes.insert(c, now_ms());
+    }
+}
+
+/// The last change to a conversation was Luna's own agent (so it isn't open in Orca because
+/// of it). A few seconds' leeway covers the agent finishing its write as it stops.
+fn luna_wrote_last(mtime: u64, own: Option<u64>) -> bool {
+    own.map(|o| mtime <= o + 3_000).unwrap_or(false)
 }
 
 fn snapshot(g: &Inner) -> Snapshot {
@@ -1071,4 +1265,80 @@ fn frontmatter(path: &std::path::Path) -> (Option<String>, Option<String>) {
         desc = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty() && *l != "---").map(|l| l.to_string());
     }
     (name.filter(|n| !n.is_empty()), desc.map(|d| d.chars().take(140).collect()))
+}
+
+#[cfg(test)]
+mod own_write_tests {
+    use super::luna_wrote_last;
+
+    #[test]
+    fn her_own_writes_never_look_like_orca() {
+        let t = 1_000_000;
+        // nothing of hers in it: someone else's
+        assert!(!luna_wrote_last(t, None));
+        // her agent's last write, even as it stopped a moment later
+        assert!(luna_wrote_last(t, Some(t)));
+        assert!(luna_wrote_last(t + 2_000, Some(t)));
+        // changed after she'd finished: someone else (Orca, a terminal)
+        assert!(!luna_wrote_last(t + 30_000, Some(t)));
+    }
+}
+
+#[cfg(test)]
+mod outbox_tests {
+    use super::*;
+
+    #[test]
+    fn a_replys_words_go_together_and_in_order() {
+        let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = got.clone();
+        let a = Agent::new(Box::new(move |_, v| sink.lock().unwrap().push(v)), Config::default());
+        {
+            let mut g = lock(&a.inner);
+            a.append_assistant(&mut g, "Hel"); // the reply's first words make its bubble
+            for w in ["lo", ", ", "there", "!"] {
+                a.append_assistant(&mut g, w);
+            }
+            g.busy = false;
+            a.emit_status(&g); // the turn ends straight after
+        }
+        let kinds: Vec<String> = got.lock().unwrap().iter().map(|v| v["kind"].as_str().unwrap_or("").to_string()).collect();
+        let evs = got.lock().unwrap().clone();
+        let at = kinds.iter().position(|k| k == "delta").expect("words were sent");
+        // four pieces, one message, before the status
+        assert_eq!(kinds.iter().filter(|k| *k == "delta").count(), 1);
+        assert_eq!(evs[at]["text"], "lo, there!");
+        assert!(at < kinds.iter().rposition(|k| k == "status").unwrap());
+        // and words left waiting go on their own a frame later
+        {
+            let mut g = lock(&a.inner);
+            a.append_assistant(&mut g, " More.");
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let last = got.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((last["kind"].as_str(), last["text"].as_str()), (Some("delta"), Some(" More.")));
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn claude_codes_model_is_one_of_its_names_and_sticks() {
+        let _cfg = crate::tests::env_lock();
+        std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join(format!("luna-model-{}", std::process::id())));
+        let cfg = Config { last: Selection { agent: "claude".into(), ..Selection::default() }, ..Config::default() };
+        let a = Agent::new(Box::new(|_, _| {}), cfg);
+        let l = a.models().unwrap();
+        assert_eq!(l["current"], "default");
+        assert!(l["models"].as_array().unwrap().iter().any(|m| m["id"] == "opus"));
+        a.set_model("opus").unwrap();
+        assert_eq!(lock(&a.inner).cfg.claude_model, "opus");
+        assert_eq!(a.models().unwrap()["current"], "opus");
+        assert!(a.snapshot().items.last().unwrap().text.contains("Opus"));
+        assert!(a.set_model("gpt-9").is_err());
+        a.set_model("default").unwrap();
+        assert_eq!(lock(&a.inner).cfg.claude_model, "");
+    }
 }
