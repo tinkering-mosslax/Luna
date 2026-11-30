@@ -45,6 +45,7 @@
     "allow-widget-back",
     "allow-widget-folder",
     "allow-widget-open-item",
-    "allow-widget-launch"
+    "allow-widget-launch",
+    "allow-pick-folder"
   ]
 }

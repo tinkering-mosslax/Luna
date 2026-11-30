@@ -149,12 +149,36 @@ fn text_of_content(content: &Value) -> Option<String> {
 
 /// Text typed by a person (skips tool results, system reminders and slash-command wrappers).
 fn human_text(content: &Value) -> Option<String> {
-    let t = text_of_content(content)?;
+    let t = readable(&text_of_content(content)?);
     let t = t.trim();
     if t.is_empty() || t.starts_with('<') {
         return None;
     }
     Some(t.to_string())
+}
+
+/// What you actually typed, for a conversation's title. A skill or command you ran is stored
+/// with its whole text wrapped in tags (Pi: `<skill name="review" ...>...</skill> your words`,
+/// Claude: `<command-name>/review</command-name><command-args>...`): it reads "/review your
+/// words" instead.
+pub fn readable(text: &str) -> String {
+    let t = text.trim();
+    let between = |open: &str, close: &str| -> Option<String> {
+        let a = t.find(open)? + open.len();
+        let b = t[a..].find(close)? + a;
+        Some(t[a..b].trim().to_string())
+    };
+    if t.starts_with("<skill") {
+        let name = between("name=\"", "\"").unwrap_or_default();
+        let after = t.rfind("</skill>").map(|i| t[i + "</skill>".len()..].trim()).unwrap_or("");
+        return format!("/{name} {after}").trim().to_string();
+    }
+    if let Some(name) = between("<command-name>", "</command-name>") {
+        let args = between("<command-args>", "</command-args>").unwrap_or_default();
+        let name = if name.starts_with('/') { name } else { format!("/{name}") };
+        return format!("{name} {args}").trim().to_string();
+    }
+    t.to_string()
 }
 
 // ---------- listing ----------
@@ -305,7 +329,7 @@ fn claude_title(path: &Path) -> Option<String> {
     named
         .or(summary)
         .or(first_user)
-        .map(|t| one_line(&t, 80))
+        .map(|t| one_line(&t, 140))
         // A big file whose first message we couldn't see still deserves a row.
         .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
@@ -349,6 +373,7 @@ fn pi_title(path: &Path) -> Option<String> {
                 let m = v.get("message");
                 if m.and_then(|m| m.get("role")).and_then(|r| r.as_str()) == Some("user") {
                     if let Some(t) = m.and_then(|m| m.get("content")).and_then(text_of_content) {
+                        let t = readable(&t);
                         if !t.trim().is_empty() {
                             first_user = Some(t);
                         }
@@ -359,7 +384,7 @@ fn pi_title(path: &Path) -> Option<String> {
         }
     }
     name.or(first_user)
-        .map(|t| one_line(&t, 80))
+        .map(|t| one_line(&t, 140))
         .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
 
@@ -540,5 +565,20 @@ mod tests {
         assert_eq!(pi_folder_name("/home/me/proj"), "--home-me-proj--");
         assert_eq!(claude_folder_name(r"F:\Tinkering Mosslax\Sur Le Papier"), "F--Tinkering-Mosslax-Sur-Le-Papier");
         assert_eq!(claude_folder_name(r"e:\FYP\fyp"), "e--FYP-fyp");
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::readable;
+
+    #[test]
+    fn a_skill_or_command_reads_as_what_you_typed() {
+        let pi = "<skill name=\"review\" location=\"/home/me/.pi/skills/review/SKILL.md\">\n# Review\nCheck the diff...\n</skill>\n\nthe parser changes";
+        assert_eq!(readable(pi), "/review the parser changes");
+        assert_eq!(readable("<skill name=\"standup\">x</skill>"), "/standup");
+        let claude = "<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>src/lib.rs</command-args>";
+        assert_eq!(readable(claude), "/review src/lib.rs");
+        assert_eq!(readable("  Fix the flaky test  "), "Fix the flaky test");
     }
 }

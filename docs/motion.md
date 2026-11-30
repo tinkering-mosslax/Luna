@@ -44,3 +44,12 @@ iOS or any one product.
 - [12 principles for game animation](https://www.gamedeveloper.com/game-platforms/12-principles-for-game-animation)
   and [Pixelblog 8: Intro to Animation](https://www.slynyrd.com/blog/2018/8/19/pixelblog-8-intro-to-animation):
   anticipation, follow-through, one-pixel moves.
+
+## Size changes never relayout what's inside
+
+When the bubble grows or shrinks (the picker opening, a widget appearing), only the glass, a
+plain rounded shape, changes size. Everything on it is laid out once at full size. The clip's
+edge follows the glass by a translate, and its contents move back by the same amount, so the
+GPU reveals and hides them and they never move or get laid out again. That took the picker's
+repaints from about 250 to about 130 per opening, and the text no longer moves at all. The
+words of a panel that's leaving fade first (0.1 s), so the glass shrinks back over nothing.

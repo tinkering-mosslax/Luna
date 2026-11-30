@@ -11,7 +11,12 @@
 <div class="stage" id="stage">
 <div class="bubble" id="bubble">
   <svg class="tail" id="tail" viewBox="0 0 24 11" aria-hidden="true"><path d="M0 0h24c-4.2 0-6.6 2.2-8.6 6.1C14.3 8.7 13.3 10.5 12 10.5S9.7 8.7 8.6 6.1C6.6 2.2 4.2 0 0 0Z"/></svg>
-  <div class="clip">
+  <!-- the glass grows and shrinks (a plain shape: cheap to redraw); everything on it is laid
+       out once at full size and revealed by the clip's moving edge, so nothing inside is
+       laid out or painted again while the bubble changes size -->
+  <div class="glass" id="glass"></div>
+  <div class="clip" id="clip">
+  <div class="clip-inner" id="clip-inner">
   <div class="content" id="content">
     <!-- the same top bar as every panel: Back · who you're talking to · one action -->
     <header class="sheet-head chat-head">
@@ -57,26 +62,21 @@
       <div class="group">
         <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
         <label class="item"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
+        <!-- folders you added that aren't in Orca, and a way to add one -->
+        <ul class="folder-list" id="extra-list"></ul>
+        <button class="item item-action" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a folder</button>
+        <label class="item" id="orca-path-row" hidden><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Not found · paste Orca.exe's location" /></label>
       </div>
 
       <div id="conversation-row">
         <p class="group-title">Conversation</p>
         <div class="group">
-          <label class="item"><span class="item-label">Continue</span><select id="sel-conversation"></select></label>
+          <!-- each one: what it was about, and when; the native list stays underneath for the logic -->
+          <select id="sel-conversation" hidden></select>
+          <ul class="conv-list" id="conv-list" role="listbox" aria-label="Conversation"></ul>
           <label class="item" id="fork-row" hidden><span class="item-label">Open as a copy</span><input type="checkbox" class="toggle" id="sel-fork" /></label>
         </div>
         <p class="group-note" id="picker-hint"></p>
-      </div>
-
-      <p class="group-title">From Orca</p>
-      <div class="group">
-        <div class="item"><span class="item-label" id="orca-status"></span></div>
-        <ul class="folder-list" id="extra-list"></ul>
-        <div class="item add-row">
-          <input type="text" id="extra-input" placeholder="Add a folder" />
-          <button class="btn" id="btn-add-folder">Add</button>
-        </div>
-        <label class="item"><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Found automatically" /></label>
       </div>
     </div>
   </section>
@@ -99,7 +99,7 @@
             <button data-size="1.25" role="radio">Large</button>
           </div>
         </div>
-        <button class="item item-action" id="btn-home">Move her back to the corner</button>
+        <button class="item item-action" id="btn-home"><svg viewBox="0 0 24 24"><path d="M7 7l10 10"/><path d="M17 9v8H9"/></svg>Move her back to the corner</button>
       </div>
 
       <p class="group-title">Bubbles</p>
@@ -164,6 +164,7 @@
     <div class="widget-body" id="widget-body"></div>
   </div>
 
+</div>
 </div>
 </div>
 </div>

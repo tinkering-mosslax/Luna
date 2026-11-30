@@ -38,6 +38,7 @@ const COMMANDS: &[&str] = &[
     "widget_folder",
     "widget_open_item",
     "widget_launch",
+    "pick_folder",
 ];
 
 fn main() {

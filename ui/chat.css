@@ -5,15 +5,14 @@
 
 :root {
   /* see-through glass, kept dark enough under the text that it stays easy to read */
-  --surface: rgba(246, 246, 249, 0.74);
+  --surface: rgba(243, 243, 247, 0.95); /* one surface for every panel: chat, picker, Settings, widgets */
   --focus: rgba(28, 28, 33, 0.42);
   --tint-strong: rgba(250, 250, 252, 0.94);
-  --sheet: rgba(242, 242, 246, 0.82);
   --group: #ffffff;
   --edge: rgba(0, 0, 0, 0.2);
   --rim: rgba(255, 255, 255, 0.95);
   --rim-soft: rgba(0, 0, 0, 0.06);
-  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.08) 45%, rgba(255, 255, 255, 0) 70%);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0) 70%);
   --text: #1c1c21;
   --muted: rgba(28, 28, 33, 0.54);
   --hair: rgba(28, 28, 33, 0.075);
@@ -49,15 +48,14 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface: rgba(16, 16, 20, 0.7);
+    --surface: rgba(16, 16, 20, 0.94);
     --focus: rgba(255, 255, 255, 0.55);
     --tint-strong: rgba(30, 30, 34, 0.96);
-    --sheet: rgba(16, 16, 20, 0.8);
     --group: #212126;
     --edge: rgba(255, 255, 255, 0.2);
     --rim: rgba(255, 255, 255, 0.16);
     --rim-soft: rgba(255, 255, 255, 0.07);
-    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0) 50%);
+    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0) 50%);
     --text: #f3f3f5;
     --muted: rgba(243, 243, 245, 0.56);
     --hair: rgba(255, 255, 255, 0.09);
@@ -97,8 +95,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   left: 20px;
   right: 20px;
   bottom: 12px;
-  height: 96px; /* driven by a spring in chat.js */
-  pointer-events: auto;
+  height: 488px; /* the tallest it gets (set in chat.js); what shows is the glass's height */
+  pointer-events: none;
   /* no filter or will-change here: either makes Chromium draw the text into a texture
      first and then filter/scale it, which softens it. The shadow lives on the glass. */
   transform-origin: var(--tail-x) calc(100% + 11px); /* grows out of the tail, i.e. out of Luna */
@@ -110,15 +108,28 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .bubble.instant, .bubble.instant * { transition: none !important; animation: none !important; }
 [data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
 
+.glass {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 96px; /* driven by a spring in chat.js */
+  border-radius: 24px;
+  background: var(--sheen), var(--surface);
+  box-shadow: inset 0 1px 0 var(--rim), var(--glass-shadow);
+}
+[data-side="below"] .glass { bottom: auto; top: 0; }
+/* The clip's edge follows the glass by moving (translate), and its contents move back by the
+   same amount, so they stay exactly still: the GPU does it, nothing is relaid out. */
 .clip {
   position: absolute;
   inset: 0;
   border-radius: 24px;
   overflow: hidden;
   overflow: clip;
-  background: var(--sheen), var(--surface);
-  box-shadow: inset 0 1px 0 var(--rim), var(--glass-shadow);
+  pointer-events: auto;
 }
+.clip-inner { position: absolute; inset: 0; }
 .tail {
   position: absolute;
   width: 24px;
@@ -154,16 +165,15 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop { animation: morph-in 0.5s var(--apple) both, fade-in 0.14s var(--enter) both; }
 /* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */
-.bubble.pop .clip > :is(.content, .sheet.open, #settings:not([hidden]), #widget:not([hidden])) { animation: contents-in 0.5s var(--move) both; }
+.bubble.pop .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), #widget:not([hidden])) { animation: contents-in 0.5s var(--move) both; }
 /* the words leave first (0.1 s); only then does the empty glass go back into her */
-:is(.bubble.closing, .bubble.settle) .clip > :is(.content, .sheet.open, #settings:not([hidden]), #widget:not([hidden])) { animation: contents-out 0.1s var(--move) both; }
+.bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), #widget:not([hidden])) { animation: contents-out 0.1s var(--move) both; }
 @keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
 @keyframes contents-out { to { opacity: 0; } }
 /* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker */
 .bubble.closing, .bubble.settle { animation: morph-out 0.32s 0.1s var(--apple) both, fade-out 0.12s 0.28s var(--exit) both; }
 /* Settings or a widget, opened from Luna's bubbles, stands alone: the chat isn't underneath */
 .bubble.solo .content { visibility: hidden; }
-.bubble.solo .content > * { filter: none !important; }
 .bubble.flip { animation: fade-out-in 0.24s var(--move) both; }
 @keyframes fade-out-in { 45% { opacity: 0; } }
 /* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
@@ -171,8 +181,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 @keyframes nudge { 30% { transform: translateY(-3px); } }
 
 /* When a sheet slides up, the chat behind it softly recedes (blur + dim). */
-.content > * { transition: filter 0.24s var(--move), opacity 0.24s var(--move); }
-.bubble:has(.sheet.open, #settings:not([hidden]), #widget:not([hidden])) .content > * { filter: blur(6px); opacity: 0.2; }
+.content { transition: opacity 0.18s var(--move); }
+.bubble:has(.sheet.open, #settings:not([hidden]), #widget:not([hidden])) .content { opacity: 0; pointer-events: none; }
 
 /* ---------- messages ---------- */
 .messages {
@@ -325,7 +335,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- the chat's top bar (the same layout as every panel's) ---------- */
 .chat-head { padding: 7px 8px 3px 6px; }
-.chat-head .chip { grid-column: 2; justify-self: center; max-width: 190px; }
+.chat-head .chip { grid-column: 2; justify-self: center; max-width: 230px; }
 .head-end { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 2px; }
 
 /* ---------- "/" skills and commands ---------- */
@@ -474,15 +484,15 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   overflow: clip;
   display: flex;
   flex-direction: column;
-  /* solid, not glass: text on a fully opaque surface gets Windows' sharpest rendering
-     (ClearType), which a see-through background turns off */
-  background: var(--sheet);
+  /* the bubble's own glass shows through: every panel is the same colour */
+  background: transparent;
   box-shadow: inset 0 1px 0 var(--rim);
   z-index: 10;
   transform: translateY(12px);
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.2s var(--exit), opacity 0.16s var(--exit);
+  /* leaving: its words go first, quickly, so the glass shrinks back over nothing */
+  transition: transform 0.2s var(--exit), opacity 0.1s var(--exit);
 }
 .sheet.open, #settings:not([hidden]), #widget:not([hidden]) {
   transform: none;
@@ -491,6 +501,9 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   transition: transform 0.3s var(--enter), opacity 0.2s var(--enter);
 }
 #settings[hidden], #widget[hidden] { display: flex !important; }
+/* a widget is as tall as what it shows, against Luna's side like the chat */
+#widget { top: auto; bottom: 0; max-height: 100%; }
+[data-side="below"] #widget { top: 0; bottom: auto; }
 /* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */
 .sheet-head {
   display: grid;
@@ -691,7 +704,8 @@ select option { color: #1d1d22; }
 .item-label { flex: none; color: var(--text); }
 .item-value { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 button.item-action { width: 100%; border: 0; background: none; font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer; }
-.group > button.item-action { color: var(--accent-text); }
+.group > button.item-action { color: var(--text); justify-content: flex-start; }
+.item-action svg { flex: none; width: 15px; height: 15px; margin: 0 -2px 0 -1px; color: var(--muted); }
 .item-form { flex-wrap: wrap; padding: 8px 10px !important; gap: 8px !important; }
 .item-form .btn { margin-left: auto; }
 .group .add-row input { flex: 1; }
@@ -741,6 +755,16 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .group .item .segmented button { border-radius: 8px; padding: 4px 11px; background: var(--hair); color: var(--muted); }
 /* chosen = her accent, the same as the chosen agent */
 .group .item .segmented button[aria-checked="true"] { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: none; }
+
+/* conversations: what each was about, in two lines, and when; the chosen one lit */
+.conv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.conv-list li { display: flex; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 9px; cursor: pointer; transition: background 0.16s var(--move); outline: none; }
+.conv-list li:hover, .conv-list li:focus-visible { background: var(--well); }
+.conv-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.conv-title { font-size: var(--fs-ui); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.conv-meta { font-size: var(--fs-label); color: var(--muted); }
+.conv-light { flex: none; width: 9px; height: 9px; margin: 0 3px; border-radius: 2px; box-shadow: inset 0 0 0 1.5px var(--hair); transition: background 0.2s var(--move), box-shadow 0.2s var(--move); }
+.conv-list li[aria-selected="true"] .conv-light { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent); }
 
 /* ---------- widgets: the bubbles you added ---------- */
 .widget-body { flex: 0 1 auto; min-height: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }

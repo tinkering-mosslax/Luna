@@ -304,7 +304,8 @@
     }
     const name = shortName(sel.agent);
     const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
-    const wt = w && !w.isMain && w.name !== p.name ? ` · ${esc(w.name)}` : "";
+    // the worktree too, so you always know which copy of the project she's working in
+    const wt = w && w.name !== p.name ? ` · ${esc(w.name)}` : "";
     els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
     els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}${sel.fork ? " (copy)" : ""}`;
   }
@@ -361,6 +362,7 @@
       els.conversation.append(option(sel.conversation, "Current conversation"));
     }
     els.conversation.value = sel.conversation;
+    renderConvList();
     els.forkRow.hidden = !sel.conversation;
     els.fork.checked = !!sel.fork;
     const recent = conversations.find((c) => c.id === sel.conversation && c.recent);
@@ -368,11 +370,40 @@
     renderSummary();
   }
 
+  // the conversations as rows: what each was about (two lines) and when, the chosen one lit
+  function renderConvList() {
+    const ul = $("conv-list");
+    ul.innerHTML = "";
+    const rows = [{ id: "", title: "New conversation", meta: "" }].concat(
+      conversations.map((c) => ({ id: c.id, title: c.title, meta: rel(c.updatedMs) + (c.recent ? " · open in Orca" : "") }))
+    );
+    if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) rows.push({ id: sel.conversation, title: "Current conversation", meta: "" });
+    for (const r of rows) {
+      const li = document.createElement("li");
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", String(r.id === sel.conversation));
+      li.tabIndex = 0;
+      li.innerHTML = `<span class="conv-text"><span class="conv-title"></span><span class="conv-meta"></span></span><i class="conv-light"></i>`;
+      li.querySelector(".conv-title").textContent = r.title;
+      li.querySelector(".conv-meta").textContent = r.meta;
+      li.querySelector(".conv-meta").hidden = !r.meta;
+      li.title = r.title;
+      const choose = () => {
+        if (els.conversation.value === r.id) return;
+        els.conversation.value = r.id;
+        els.conversation.dispatchEvent(new Event("change"));
+      };
+      li.addEventListener("click", choose);
+      li.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), choose()));
+      ul.append(li);
+    }
+  }
+
   async function loadProjects() {
     try {
       const res = await invoke("get_projects");
       projects = res.projects;
-      $("orca-status").textContent = res.orcaStatus;
+      $("orca-path-row").hidden = res.orcaFound !== false;
     } catch (e) {
       projects = [];
     }
@@ -724,10 +755,27 @@
     applyH();
     raf = requestAnimationFrame(step);
   }
+  // The glass takes the height; the clip's edge moves with it (a translate) and its contents
+  // move back by the same amount, so they never move and are never laid out again.
+  const glassEl = $("glass"), clipEl = $("clip"), innerEl = $("clip-inner");
+  let fullH = 0;
   function applyH() {
-    bubbleEl.style.height = `${H.toFixed(2)}px`;
+    const full = maxH();
+    if (full !== fullH) {
+      fullH = full;
+      bubbleEl.style.height = `${full}px`;
+    }
+    glassEl.style.height = `${H.toFixed(2)}px`;
+    const off = (full - H) * (stageEl.dataset.side === "below" ? -1 : 1);
+    clipEl.style.transform = off ? `translateY(${off.toFixed(2)}px)` : "";
+    innerEl.style.transform = off ? `translateY(${(-off).toFixed(2)}px)` : "";
     scheduleRegion();
   }
+  window.addEventListener("resize", () => {
+    fullH = 0;
+    retarget();
+    applyH();
+  });
   new ResizeObserver(retarget).observe(contentEl);
   // a widget's content changes without its box resizing (it's held to the bubble's height)
   new MutationObserver(retarget).observe(widgetBody, { childList: true, subtree: true, characterData: true });
@@ -758,6 +806,7 @@
     if (!a) return;
     const place = () => {
       stageEl.dataset.side = a.side;
+      applyH();
       const bw = bubbleEl.offsetWidth || window.innerWidth - 40;
       const tx = Math.max(28, Math.min(bw - 28, a.tail - bubbleEl.offsetLeft));
       bubbleEl.style.setProperty("--tail-x", `${tx}px`);
@@ -963,16 +1012,23 @@
       showNote(String(e), 5000);
     }
   }
-  function addFolder() {
-    const v = $("extra-input").value.trim().replace(/^"|"$/g, "");
-    $("extra-input").value = "";
+  // Windows' folder picker: the folder becomes a project you can choose above
+  async function addFolder() {
+    let v = null;
+    try {
+      v = await invoke("pick_folder");
+    } catch (_) {}
     if (!v || extraFolders.includes(v)) return;
     extraFolders.push(v);
     renderExtra();
-    saveProjects({ extraProjects: extraFolders });
+    await saveProjects({ extraProjects: extraFolders });
+    // and it's chosen straight away
+    if (projects.some((p) => p.path === v)) {
+      els.project.value = v;
+      els.project.dispatchEvent(new Event("change"));
+    }
   }
   $("btn-add-folder").addEventListener("click", addFolder);
-  $("extra-input").addEventListener("keydown", (e) => e.key === "Enter" && addFolder());
   $("set-orca-path").addEventListener("change", (e) => saveProjects({ orcaPath: e.target.value.trim() }));
   function showProjectSettings() {
     extraFolders = [...(settings.extraProjects || [])];
@@ -1141,7 +1197,7 @@
   document.addEventListener("pointerdown", (e) => {
     if (openList && !openList.list.contains(e.target) && !openList.btn.contains(e.target)) closeList();
   }, true);
-  for (const id of ["sel-project", "sel-worktree", "sel-conversation"]) enhanceSelect($(id));
+  for (const id of ["sel-project", "sel-worktree"]) enhanceSelect($(id));
 
   // ---------- widgets: the bubbles you added ----------
   // Each one is built from what it points at, never from which app it is: a site shows what

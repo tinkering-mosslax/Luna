@@ -32,8 +32,10 @@ pub struct Worktree {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectList {
     pub projects: Vec<Project>,
-    /// Human-readable note about where the list came from (shown in settings).
+    /// Human-readable note about where the list came from.
     pub orca_status: String,
+    /// Orca itself is installed where Luna can find it (else its location can be set).
+    pub orca_found: bool,
 }
 
 pub fn orca_data_dir() -> Option<PathBuf> {
@@ -212,7 +214,7 @@ pub fn list_projects(extra: &[String]) -> ProjectList {
             status.push_str(&format!(" · {}", plural(added, "folder with conversations", "folders with conversations")));
         }
     }
-    ProjectList { projects, orca_status: status }
+    ProjectList { projects, orca_status: status, orca_found: false }
 }
 
 /// List a project's worktrees with `git worktree list`. Non-git folders get one entry.

@@ -810,8 +810,26 @@ fn open_chat(app: AppHandle) -> R<()> {
 
 #[tauri::command]
 fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
-    let extra = lock(&agent.inner).cfg.extra_projects.clone();
-    projects::list_projects(&extra)
+    let (extra, orca_path) = {
+        let g = lock(&agent.inner);
+        (g.cfg.extra_projects.clone(), g.cfg.orca_path.clone())
+    };
+    let mut list = projects::list_projects(&extra);
+    list.orca_found = util::find_orca(&orca_path).0.is_some();
+    list
+}
+
+/// Windows' own folder picker, for adding a project that isn't in Orca. None if cancelled.
+#[tauri::command]
+async fn pick_folder() -> Option<String> {
+    #[cfg(windows)]
+    {
+        rfd::AsyncFileDialog::new().set_title("Add a folder").pick_folder().await.map(|f| f.path().to_string_lossy().into_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 #[tauri::command]
@@ -1655,7 +1673,8 @@ pub fn run() {
             widget_icon,
             widget_folder,
             widget_open_item,
-            widget_launch
+            widget_launch,
+            pick_folder
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Luna")
