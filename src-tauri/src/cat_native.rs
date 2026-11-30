@@ -164,6 +164,8 @@ pub struct View {
 const BLINK_LEN: Duration = Duration::from_millis(140);
 const EAR_LEN: Duration = Duration::from_millis(260);
 const HOP_LEN: f64 = 0.5;
+/// How long the one-pixel settle after a landing lasts.
+const LAND_SETTLE: Duration = Duration::from_millis(110);
 const HEART_LEN: f64 = 1.4;
 const DUST_LEN: f64 = 0.45;
 const AWAY_SECS: f64 = 300.0;
@@ -222,6 +224,8 @@ pub struct Brain {
     gaze: bool,
     /// She's saying goodbye (Luna is quitting): no more plans of her own.
     pub leaving: bool,
+    /// When she last landed from a jump (a one-pixel settle as she absorbs it).
+    landed_at: Option<Instant>,
     /// Where her goodbye bed is (she lies there), and since when she's been asleep in it.
     pub bed: Option<(f64, f64)>,
     pub in_bed_since: Option<Instant>,
@@ -271,6 +275,7 @@ impl Brain {
             gaze: true,
             leaving: false,
             bed: None,
+            landed_at: None,
             in_bed_since: None,
             trail: Vec::new(),
             last_pounce: now,
@@ -384,6 +389,7 @@ impl Brain {
             || self.hop_since.is_some()
             || !self.hearts.is_empty()
             || !self.dust.is_empty()
+            || self.landed_at.map(|t| now - t < LAND_SETTLE).unwrap_or(false)
             || self.last_ride.map(|t| now - t < Duration::from_millis(300)).unwrap_or(false)
     }
 
@@ -505,6 +511,7 @@ impl Brain {
     }
 
     fn land(&mut self, now: Instant) {
+        self.landed_at = Some(now);
         self.motion = Motion::Still;
         self.rest = Rest::Sit;
         self.v = 0.0;
@@ -993,6 +1000,9 @@ impl Brain {
         if self.pressed {
             dy += px; // a one-pixel squish the instant you press on her
         }
+        if self.landed_at.map(|t| now - t < LAND_SETTLE).unwrap_or(false) {
+            dy += px; // follow-through: she sinks a pixel as she lands, then rises
+        }
         if let Some(t) = self.hop_since {
             let s = (now - t).as_secs_f64();
             let h = 5.0 * px;
@@ -1098,15 +1108,15 @@ pub fn pm(rgba: [u8; 4], opacity: u8) -> u32 {
     (a << 24) | (c(rgba[0]) << 16) | (c(rgba[1]) << 8) | c(rgba[2])
 }
 
-/// A damped spring from 0 to 1 (response ~0.38 s, a whisper of overshoot), at time `t` s.
-pub fn spring(t: f64) -> f64 {
+/// A critically damped spring from 0 to 1 at time `t` s: it eases into place and never
+/// overshoots (things that simply appear shouldn't bounce; only a flick earns a bounce).
+/// `response` is how long it takes to look settled.
+pub fn settle(t: f64, response: f64) -> f64 {
     if t <= 0.0 {
         return 0.0;
     }
-    let (resp, zeta): (f64, f64) = (0.38, 0.8);
-    let w = std::f64::consts::TAU / resp;
-    let wd = w * (1.0 - zeta * zeta).sqrt();
-    1.0 - (-zeta * w * t).exp() * ((wd * t).cos() + zeta * w / wd * (wd * t).sin())
+    let w = std::f64::consts::TAU / response;
+    1.0 - (-w * t).exp() * (1.0 + w * t)
 }
 
 /// Signed distance to a rounded rectangle centred at (cx, cy) with half-size (hw, hh).
@@ -1888,6 +1898,8 @@ mod win {
         leaving: Option<(Instant, bool)>,
         /// When her goodbye bed appeared.
         bed_since: Option<Instant>,
+        /// The status pill shown and since when (for its fade-in).
+        status_since: Option<(Status, Instant)>,
         /// What she says when you rest the pointer on her (kept for the whole hover).
         hover_line: Option<String>,
     }
@@ -2372,6 +2384,7 @@ mod win {
                     || self.brain.animating(now)
                     || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
                     || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
+                    || self.status_since.map(|(_, t)| now - t < Duration::from_millis(350)).unwrap_or(false)
                     || self.menu.as_ref().map(|m| now - m.since < Duration::from_millis(700) || m.closing.is_some() || !m.settled || self.pointer_near_menu()).unwrap_or(false))
         }
 
@@ -2623,7 +2636,7 @@ mod win {
             let over = if let Some(b) = &self.bubble {
                 let t = (now - b.since).as_secs_f64();
                 let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
-                let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - spring(t)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
+                let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
                 Some(Over::Speech { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
             } else if hover_ok {
                 let text = match status {
@@ -2649,7 +2662,7 @@ mod win {
                     self.label = Some((text.clone(), now));
                 }
                 let t = self.label.as_ref().map(|(_, since)| (now - *since).as_secs_f64()).unwrap_or(1.0);
-                let (rise, opacity) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - spring(t)) * 4.0 * dpi, smoothstep(t / 0.14)) };
+                let (rise, opacity) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.26)) * 4.0 * dpi, smoothstep(t / 0.14)) };
                 Some(Over::Label { text, rise: rise.round(), opacity })
             } else if self.menu.is_some() {
                 self.label = None;
@@ -2665,6 +2678,15 @@ mod win {
                     None => None,
                 }
             };
+            // when the status shown changed (it fades in)
+            let shown_status = match &over {
+                Some(Over::Dots) => Some(Status::Dots),
+                Some(Over::Pill { text, .. }) => Some(if *text == "Reply" { Status::Alert } else { Status::Ask }),
+                _ => None,
+            };
+            if shown_status != self.status_since.map(|(s, _)| s) {
+                self.status_since = shown_status.map(|s| (s, now));
+            }
             let phase = (now - self.epoch).as_secs_f64();
             let sig = match &over {
                 Some(Over::Speech { text, rise, opacity }) | Some(Over::Label { text, rise, opacity }) => {
@@ -2684,7 +2706,9 @@ mod win {
                     self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
                 )
             });
-            let key = (view.clone(), format!("{sig}|{}|{menu_sig:?}", self.dark), cx, cy);
+            // a status pill fading in changes every frame for a moment
+            let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
+            let key = (view.clone(), format!("{sig}|{status_fade}|{}|{menu_sig:?}", self.dark), cx, cy);
             if self.last_key.as_ref() == Some(&key) {
                 return;
             }
@@ -2724,7 +2748,11 @@ mod win {
             let shape = over.as_ref().map(|o| {
                 let (rise, opacity) = match o {
                     Over::Speech { rise, opacity, .. } | Over::Label { rise, opacity, .. } => (*rise, *opacity),
-                    _ => (0.0, 1.0),
+                    // the status pill/dots: a quick fade and two-pixel rise when it changes
+                    _ => {
+                        let age = self.status_since.map(|(_, t)| (now - t).as_secs_f64()).unwrap_or(1.0);
+                        if self.reduced_motion { (0.0, 1.0) } else { (((1.0 - settle(age, 0.22)) * 2.0 * dpi).round(), smoothstep(age / 0.14)) }
+                    }
                 };
                 let mut sh = speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity);
                 // it rises toward its place from Luna's side (from below if it's above her)
@@ -2788,8 +2816,8 @@ mod win {
                     let (mut p, mut op) = if self.reduced_motion {
                         (1.0, 1.0)
                     } else {
-                        let t = ((now - m.since).as_secs_f64() - i as f64 * 0.035) * 1.3;
-                        (spring(t), smoothstep(t / 0.1))
+                        let t = (now - m.since).as_secs_f64() - i as f64 * 0.03;
+                        (settle(t, 0.3), smoothstep(t / 0.1))
                     };
                     if let Some(c) = m.closing {
                         let t = ((now - c).as_secs_f64() - (n - 1 - i) as f64 * 0.025) / 0.13;
@@ -2865,7 +2893,7 @@ mod win {
             let bed = self.brain.bed.zip(self.bed_since).map(|(b, since)| {
                 let t = (now - since).as_secs_f64();
                 let a = if self.reduced_motion { 1.0 } else { smoothstep(t / 0.25) };
-                let lift = if self.reduced_motion { 0 } else { ((1.0 - spring(t * 1.2)) * 3.0 * k as f64).round() as i32 };
+                let lift = if self.reduced_motion { 0 } else { ((1.0 - settle(t, 0.3)) * 3.0 * k as f64).round() as i32 };
                 ((b.0.round() as i32 - left) - 2 * k, (b.1.round() as i32 - top) + 10 * k + lift, (a * 255.0) as u8)
             });
             if let Some((bx, by, a)) = bed {
@@ -3328,6 +3356,7 @@ mod win {
                     was_chat_open: false,
                     leaving: None,
                     bed_since: None,
+                    status_since: None,
                     hover_line: None,
                 };
                 state.refresh_metrics();
@@ -3782,6 +3811,38 @@ mod tests {
         assert!(b.hop(t0), "it woke her");
         assert_eq!(b.rest, Rest::Sit);
         assert!(!b.hop(t0 + Duration::from_secs(1)), "already awake");
+    }
+
+    #[test]
+    fn things_that_appear_settle_without_bouncing() {
+        let mut last = 0.0;
+        for i in 0..=200 {
+            let v = settle(i as f64 * 0.005, 0.3);
+            assert!(v >= last - 1e-12 && v <= 1.0, "monotonic and never past 1: {v} at {i}");
+            last = v;
+        }
+        assert!(settle(0.3, 0.3) > 0.98, "settled by its response time");
+        assert!(settle(0.05, 0.3) > 0.1, "but it starts moving at once (no sluggish start)");
+    }
+
+    #[test]
+    fn she_sinks_a_pixel_as_she_lands_then_rises() {
+        let t0 = Instant::now();
+        let i = Inputs { wander: false, ..inputs() };
+        let w = world(None, None);
+        let mut b = Brain::new((800.0, 500.0), t0, 3);
+        b.start_jump(t0, (900.0, 400.0), None, &w);
+        let mut now = t0;
+        let mut landed = None;
+        while landed.is_none() {
+            now += Duration::from_millis(8);
+            b.tick(now, &i, &w);
+            if matches!(b.motion, Motion::Still) {
+                landed = Some(now);
+            }
+        }
+        assert_eq!(b.view(now, &i, &w).dy, 4, "a one-pixel settle (4 screen px at 4x)");
+        assert_eq!(b.view(now + Duration::from_millis(150), &i, &w).dy, 0, "then back up");
     }
 
     #[test]

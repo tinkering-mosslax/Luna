@@ -710,7 +710,8 @@
   function step(t) {
     const dt = Math.min(0.032, Math.max(0.001, (t - lastT) / 1000));
     lastT = t;
-    const w = (2 * Math.PI) / 0.38, zeta = 0.86;
+    // critically damped: it settles quickly and never overshoots (nothing was flung)
+    const w = (2 * Math.PI) / 0.32, zeta = 1;
     V += (w * w * (target - H) - 2 * zeta * w * V) * dt;
     H += V * dt;
     if (Math.abs(target - H) < 0.25 && Math.abs(V) < 4) {
@@ -786,7 +787,7 @@
     if (closing || !shown) return;
     closing = true;
     bubbleEl.classList.add("closing");
-    setTimeout(() => win.close(), reduced.matches ? 0 : 170);
+    setTimeout(() => win.close(), reduced.matches ? 0 : 200);
   }
   listen("bubble-close", closeBubble);
 
@@ -1153,11 +1154,11 @@
     // one continuous motion: the bubble sinks into Luna, and halfway through her three
     // bubbles start popping out, so there's never a gap with nothing on screen
     bubbleEl.classList.add("settle");
-    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 130);
+    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 100);
     setTimeout(() => {
       shown = false;
       invoke("back_to_menu").catch(() => win.close());
-    }, 300);
+    }, 250);
   };
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so

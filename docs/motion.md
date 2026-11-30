@@ -1,0 +1,37 @@
+# Luna's motion
+
+The rules every animation around Luna follows, and where they come from.
+
+## Rules
+
+1. **No bounce unless you flung something.** Things that simply appear (menus, bubbles,
+   panels, the chat growing) settle without overshoot: CSS `--enter` / `--move`, and
+   `settle()` in `cat_native.rs` (a critically damped spring). The flick-glide keeps its
+   bounce off the screen edge, because your gesture gave it momentum.
+2. **Enter decelerates, exit accelerates and is quicker.** `--enter`
+   `cubic-bezier(0.05, 0.7, 0.1, 1)`, `--exit` `cubic-bezier(0.3, 0, 0.8, 0.15)`, with exits at
+   roughly 70-75% of the entrance.
+3. **Short.** Presses ~160 ms, small changes ~200-240 ms, entrances ~300 ms.
+4. **Text never scales while it moves.** Scaling resamples letters and they shimmer. Text
+   fades and moves by whole pixels; the chat is revealed by a circle growing out of Luna.
+5. **Interruptible.** Height, hover and position follow their targets continuously, so a
+   change mid-flight bends the motion instead of restarting it.
+6. **Luna moves like a cat, at pixel scale.** Anticipation before actions (a crouch before
+   a jump, a bottom-wiggle before a pounce), follow-through after them (a one-pixel settle
+   on landing), and no breathing loop (on a sprite her size it reads as jitter).
+7. **Respect "Show animations in Windows".** When it's off, things appear in place.
+
+## Sources
+
+- Emil Kowalski, [Great animations](https://emilkowal.ski/ui/great-animations) and
+  [7 practical animation tips](https://emilkowal.ski/ui/7-practical-animation-tips): ease-out,
+  under ~300 ms, never from `scale(0)`.
+- web.dev, [Choosing the right easing](https://web.dev/articles/choosing-the-right-easing) and
+  [Asymmetric animation timing](https://web.dev/asymmetric-animation-timing/): exits faster.
+- Material Design 3 easing tokens (emphasized decelerate / accelerate), as implemented in
+  [Flutter's Easing](https://api.flutter.dev/flutter/material/Easing-class.html).
+- Apple, [Designing Fluid Interfaces (WWDC18)](https://developer.apple.com/videos/play/wwdc2018/803/):
+  interruptible, redirectable motion; springs without bounce by default.
+- [12 principles for game animation](https://www.gamedeveloper.com/game-platforms/12-principles-for-game-animation)
+  and [Pixelblog 8: Intro to Animation](https://www.slynyrd.com/blog/2018/8/19/pixelblog-8-intro-to-animation):
+  anticipation, follow-through, one-pixel moves.

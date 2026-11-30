@@ -1,0 +1,2120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Luna</title>
+  <style>/* Luna's speech bubble.
+   The window is a transparent stage; the bubble is one shape with a tail that points at
+   Luna's head. It springs out of her, grows with the conversation, and tucks back into her.
+   Clicks outside the bubble go straight through to whatever is underneath (window region). */
+
+:root {
+  /* Solid under all text: Windows only draws its sharpest text (ClearType) on an opaque
+     background, and a see-through one turns it off. Luna's own little bubbles, which she
+     draws herself, stay see-through. */
+  --surface: #f6f6f8;
+  --focus: rgba(28, 28, 33, 0.42);
+  --tint-strong: rgba(250, 250, 252, 0.94);
+  --sheet: #f7f7f9;
+  --edge: rgba(0, 0, 0, 0.2);
+  --rim: rgba(255, 255, 255, 0.95);
+  --rim-soft: rgba(0, 0, 0, 0.06);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.08) 45%, rgba(255, 255, 255, 0) 70%);
+  --text: #1c1c21;
+  --muted: rgba(28, 28, 33, 0.54);
+  --hair: rgba(28, 28, 33, 0.075);
+  --well: rgba(28, 28, 33, 0.045);
+  --well-strong: rgba(255, 255, 255, 0.95);
+  --accent: #0a84ff;
+  --accent-2: #4f6bff;
+  --accent-ink: #fff;
+  --accent-text: #0a6fe0;
+  --danger: #e5484d;
+  --ok: #30a46c;
+  --shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.05);
+  --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.26), 0 8px 22px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  /* Motion: three curves, no bounce (bounce is only for things you fling).
+     enter: decelerates into place  ·  exit: accelerates away, quicker  ·  move: in-place change */
+  --enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --move: cubic-bezier(0.2, 0, 0, 1);
+  --tail-x: 50%;
+  /* one type scale (the size Windows' own widgets use reads clearest) */
+  --fs-read: 14.5px;   /* messages */
+  --fs-ui: 14px;       /* settings rows, inputs, lists */
+  --fs-small: 12.5px;  /* hints, descriptions, secondary */
+  --fs-label: 12px;    /* section labels, status */
+  --fs-mono: 12.5px;   /* code, commands */
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --surface: #232328;
+    --focus: rgba(255, 255, 255, 0.55);
+    --tint-strong: rgba(34, 34, 39, 0.94);
+    --sheet: #232328;
+    --edge: rgba(255, 255, 255, 0.2);
+    --rim: rgba(255, 255, 255, 0.16);
+    --rim-soft: rgba(255, 255, 255, 0.07);
+    --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0) 50%);
+    --text: #f3f3f5;
+    --muted: rgba(243, 243, 245, 0.56);
+    --hair: rgba(255, 255, 255, 0.09);
+    --well: rgba(255, 255, 255, 0.065);
+    --well-strong: rgba(255, 255, 255, 0.12);
+    --shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
+    --glass-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.2), 0 8px 24px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.3);
+    --accent-text: #8cc8ff;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  color: var(--text);
+  /* Windows' own UI font: built for its screens, so the chat is as sharp as the rest of
+     Windows. (Luna's own words, which she draws herself, are in Nunito.) */
+  font: var(--fs-read)/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  overflow: clip; /* never scrolled programmatically (e.g. when an input gets focus) */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.messages, textarea, input, .perm-detail { user-select: text; -webkit-user-select: text; }
+button { font: inherit; color: inherit; }
+svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+[hidden] { display: none !important; }
+
+/* ---------- the stage and the bubble ---------- */
+.stage { position: fixed; inset: 0; pointer-events: none; }
+.bubble {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 12px;
+  height: 96px; /* driven by a spring in chat.js */
+  pointer-events: auto;
+  /* no filter or will-change here: either makes Chromium draw the text into a texture
+     first and then filter/scale it, which softens it. The shadow lives on the glass. */
+  transform-origin: var(--tail-x) calc(100% + 11px); /* grows out of the tail, i.e. out of Luna */
+  opacity: 0; /* until it's fully ready: then it pops (see .live / .pop) */
+}
+.bubble.live { opacity: 1; }
+/* the entrance; the class comes off when it ends, so nothing stays animated (crisp text) */
+.bubble.pop { animation: pop-in 0.3s var(--enter) both, fade-in 0.12s var(--enter) both; }
+/* while switching what it shows (out of sight): no fades, no springs */
+.bubble.instant, .bubble.instant * { transition: none !important; animation: none !important; }
+[data-side="below"] .bubble { bottom: auto; top: 12px; transform-origin: var(--tail-x) -11px; }
+
+.clip {
+  position: absolute;
+  inset: 0;
+  border-radius: 24px;
+  overflow: hidden;
+  overflow: clip;
+  background: var(--sheen), var(--surface);
+  box-shadow: inset 0 1px 0 var(--rim), var(--glass-shadow);
+}
+.tail {
+  position: absolute;
+  width: 24px;
+  height: 11px;
+  left: calc(var(--tail-x) - 12px);
+  top: calc(100% - 0.5px);
+  fill: var(--surface);
+  stroke: none;
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.12));
+  transition: left 0.22s var(--move);
+}
+[data-side="below"] .tail { top: auto; bottom: calc(100% - 0.5px); transform: scaleY(-1); }
+/* the content keeps its natural height and is revealed as the bubble grows toward Luna's far side */
+.content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+[data-side="below"] .content { bottom: auto; top: 0; }
+
+/* Coming and going, the bubble is revealed by a circle growing out of Luna (at its tail)
+   instead of being scaled: the text inside is never resized, so it can't shimmer. */
+@keyframes pop-in {
+  from { clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); transform: translateY(var(--enter-y, 8px)); }
+  to { clip-path: circle(150% at var(--tail-x) var(--origin-y, 100%)); transform: none; }
+}
+@keyframes fade-in { from { opacity: 0; } }
+[data-side="below"] { --enter-y: -8px; --origin-y: 0%; }
+.bubble.closing { animation: pop-out 0.2s var(--exit) both; }
+@keyframes pop-out { to { opacity: 0; transform: translateY(var(--enter-y, 8px)); clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); } }
+/* Back: the bubble sinks into Luna along one smooth curve while her bubbles come out */
+.bubble.settle { animation: settle 0.24s var(--exit) both; }
+@keyframes settle {
+  35% { opacity: 1; }
+  from { clip-path: circle(150% at var(--tail-x) var(--origin-y, 100%)); }
+  to { opacity: 0; transform: translateY(var(--enter-y, 8px)); clip-path: circle(0 at var(--tail-x) var(--origin-y, 100%)); }
+}
+/* Settings opened from Luna's bubbles stands alone: the chat isn't underneath it */
+.bubble.solo-settings .content { visibility: hidden; }
+.bubble.solo-settings .content > * { filter: none !important; }
+.bubble.flip { animation: fade-out-in 0.24s var(--move) both; }
+@keyframes fade-out-in { 45% { opacity: 0; } }
+/* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
+.bubble.nudge { animation: nudge 0.36s var(--move); }
+@keyframes nudge { 30% { transform: translateY(-3px); } }
+
+/* When a sheet slides up, the chat behind it softly recedes (blur + dim). */
+.content > * { transition: filter 0.24s var(--move), opacity 0.24s var(--move); }
+.bubble:has(.sheet.open, #settings:not([hidden])) .content > * { filter: blur(6px); opacity: 0.2; }
+
+/* ---------- messages ---------- */
+.messages {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px 12px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  scroll-behavior: smooth;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 4px), transparent 100%);
+  overscroll-behavior: contain;
+}
+.bubble.compact .messages { display: none; }
+.empty {
+  margin: auto;
+  text-align: center;
+  color: var(--muted);
+  max-width: 240px;
+}
+.empty img { width: 66px; height: 54px; }
+.empty p { margin: 6px 0 0; }
+.msg {
+  max-width: 86%;
+  padding: 7px 11px;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+  animation: msg-in 0.24s var(--enter) both;
+}
+/* text never scales while it moves (scaling makes letters shimmer): fade and rise only */
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } }
+.msg.user {
+  align-self: flex-end;
+  color: var(--accent-ink);
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+  border-bottom-right-radius: 6px;
+  white-space: pre-wrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px rgba(10, 132, 255, 0.22);
+}
+.msg.assistant {
+  align-self: flex-start;
+  background: var(--well);
+  border-bottom-left-radius: 6px;
+  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft), var(--shadow);
+}
+.msg.history { animation: none; opacity: 0.82; }
+.no-anim { animation: none !important; }
+.msg.assistant p { margin: 0 0 6px; }
+.msg.assistant p:last-child { margin-bottom: 0; }
+.msg.assistant ul, .msg.assistant ol { margin: 2px 0 6px; padding-left: 18px; }
+.msg.assistant h4 { margin: 6px 0 4px; font-size: var(--fs-read); }
+.msg code {
+  font-family: "Cascadia Code", Consolas, ui-monospace, monospace;
+  font-size: var(--fs-small);
+  background: var(--hair);
+  padding: 1px 4px;
+  border-radius: 5px;
+}
+.msg pre {
+  background: var(--hair);
+  padding: 7px 9px;
+  border-radius: 10px;
+  overflow-x: auto;
+  margin: 4px 0 6px;
+}
+.msg pre code { background: none; padding: 0; white-space: pre; }
+.tool {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 92%;
+  font: var(--fs-label)/1.4 "Cascadia Code", Consolas, ui-monospace, monospace;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--hair);
+}
+.tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool svg { width: 12px; height: 12px; flex: none; }
+.tool.failed { color: var(--danger); }
+.info { align-self: center; text-align: center; font-size: var(--fs-small); color: var(--muted); max-width: 92%; }
+.info.warn {
+  text-align: left;
+  color: var(--text);
+  background: rgba(255, 196, 0, 0.18);
+  border-radius: 12px;
+  padding: 7px 10px;
+}
+.error {
+  align-self: stretch;
+  color: var(--danger);
+  background: rgba(229, 72, 77, 0.12);
+  border-radius: 12px;
+  padding: 7px 10px;
+  font-size: var(--fs-ui);
+  white-space: pre-wrap;
+}
+.perm {
+  align-self: stretch;
+  padding: 10px 11px;
+  border-radius: 16px;
+  background: var(--well-strong);
+  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft), var(--shadow);
+  animation: msg-in 0.24s var(--enter) both;
+}
+.perm .perm-title { font-weight: 600; font-size: var(--fs-ui); margin-bottom: 5px; }
+.perm .perm-detail {
+  font: var(--fs-mono)/1.45 "Cascadia Code", Consolas, ui-monospace, monospace;
+  background: var(--hair);
+  border-radius: 9px;
+  padding: 6px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 110px;
+  overflow: auto;
+}
+.perm .perm-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.perm.done { opacity: 0.75; }
+.perm .perm-result { margin-top: 6px; font-size: var(--fs-small); font-weight: 600; }
+.perm .perm-result.allowed { color: var(--ok); }
+.perm .perm-result.denied, .perm .perm-result.expired { color: var(--muted); }
+.typing {
+  align-self: flex-start;
+  display: flex;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border-bottom-left-radius: 6px;
+  background: var(--well);
+  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft);
+}
+.typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: dots 1.1s ease-in-out infinite; }
+.typing i:nth-child(2) { animation-delay: 0.15s; }
+.typing i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes dots { 0%, 60%, 100% { transform: translateY(0); opacity: 0.4; } 30% { transform: translateY(-3px); opacity: 1; } }
+
+/* ---------- buttons ---------- */
+.btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 13px;
+  background: var(--well);
+  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft);
+  cursor: pointer;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  transition: transform 0.16s var(--move), filter 0.2s;
+}
+.btn:hover { filter: brightness(1.04); }
+.btn:active { transform: scale(0.96); }
+.btn.primary {
+  color: var(--accent-ink);
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.25);
+}
+.btn.danger { color: var(--danger); }
+.link-btn { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font-size: var(--fs-ui); text-align: left; }
+
+/* ---------- the chat's top bar (the same layout as every panel's) ---------- */
+.chat-head { padding: 7px 8px 3px 6px; }
+.chat-head .chip { grid-column: 2; justify-self: center; max-width: 190px; }
+.head-end { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 2px; }
+
+/* ---------- "/" skills and commands ---------- */
+.cmd-list {
+  margin: 0 8px 2px;
+  max-height: 172px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rim-soft);
+  animation: list-in 0.18s var(--enter) both;
+}
+.cmd-list .opt { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: baseline; padding: 6px 9px; border-radius: 9px; cursor: pointer; }
+.cmd-list .opt b { font-weight: 700; white-space: nowrap; }
+.cmd-list .opt span { color: var(--muted); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-list .opt.active { background: var(--accent); color: var(--accent-ink); }
+.cmd-list .opt.active span { color: color-mix(in srgb, var(--accent-ink) 80%, transparent); }
+.cmd-list .note { padding: 7px 9px; color: var(--muted); font-size: var(--fs-small); }
+
+/* ---------- composer ---------- */
+.composer { padding: 6px 8px 8px; }
+.composer-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 3px 3px 3px 13px;
+  border-radius: 16px; /* concentric with the bubble: 24 - 8 */
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rim-soft);
+  transition: box-shadow 0.2s, background 0.2s;
+}
+.composer-box:focus-within { background: var(--well-strong); box-shadow: inset 0 0 0 1px var(--focus); }
+textarea {
+  flex: 1;
+  resize: none;
+  border: 0;
+  outline: none !important;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  max-height: 120px;
+  padding: 6px 0;
+}
+textarea::placeholder { color: var(--muted); }
+.send {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent-ink);
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 8px rgba(10, 132, 255, 0.28);
+  cursor: pointer;
+  transition: transform 0.16s var(--move), opacity 0.2s, filter 0.2s, background 0.2s;
+}
+/* nothing to send: the arrow waits quietly */
+.send.idle { opacity: 0.35; filter: saturate(0.4); box-shadow: none; }
+.send:active { transform: scale(0.88); transition-duration: 0.08s; }
+.send svg { width: 16px; height: 16px; stroke-width: 2.3; }
+.send.stop { background: var(--text); color: var(--surface); box-shadow: none; opacity: 1; filter: none; }
+.composer-note {
+  font-size: var(--fs-label);
+  color: var(--muted);
+  margin: 0 8px;
+  max-height: 0;
+  opacity: 0;
+  transition: max-height 0.24s var(--move), opacity 0.2s var(--move), margin 0.24s var(--move);
+}
+.composer-note.show { max-height: 3em; opacity: 1; margin: 5px 8px 0; }
+
+.chip {
+  min-width: 0;
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px 3px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  transition: background 0.2s, color 0.2s, transform 0.16s var(--move);
+}
+.chip:hover { background: var(--well); color: var(--text); }
+.chip:active { transform: scale(0.96); transition-duration: 0.08s; }
+#summary-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#summary-text b { font-weight: 600; color: var(--text); }
+.chip .chev { width: 12px; height: 12px; flex: none; opacity: 0.7; transition: transform 0.16s var(--move); }
+.chip[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--accent-text);
+  white-space: nowrap;
+  margin: 0 4px;
+}
+.status:empty { display: none; }
+.status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.status.ask { color: #d97706; }
+@keyframes pulse { 50% { transform: scale(0.6); opacity: 0.45; } }
+.icon-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, transform 0.16s var(--move);
+}
+.icon-btn svg { width: 16px; height: 16px; }
+.icon-btn:hover { background: var(--well); color: var(--text); }
+.icon-btn:active { transform: scale(0.88); transition-duration: 0.08s; }
+/* focus is shown in the text colour (white on dark, ink on light), never in blue */
+button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ---------- sheets (picker, settings) ---------- */
+.sheet {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  /* solid, not glass: text on a fully opaque surface gets Windows' sharpest rendering
+     (ClearType), which a see-through background turns off */
+  background: var(--sheet);
+  box-shadow: inset 0 1px 0 var(--rim);
+  z-index: 10;
+  transform: translateY(12px);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.2s var(--exit), opacity 0.16s var(--exit);
+}
+.sheet.open, #settings:not([hidden]) {
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  transition: transform 0.3s var(--enter), opacity 0.2s var(--enter);
+}
+#settings[hidden] { display: flex !important; }
+/* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */
+.sheet-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 8px 10px 6px 6px;
+}
+.sheet-head h2 { grid-column: 2; font-size: var(--fs-read); margin: 0; font-weight: 600; }
+.back-btn {
+  grid-column: 1;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  border: 0;
+  background: transparent;
+  color: var(--text); /* white on dark glass, ink on light */
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  padding: 4px 9px 4px 3px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.16s var(--move);
+}
+.back-btn svg { width: 16px; height: 16px; stroke-width: 2.2; }
+.back-btn:hover { background: var(--well); }
+.back-btn svg { transition: transform 0.16s var(--move); }
+.back-btn:hover svg { transform: translateX(-1.5px); }
+.back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
+.sheet-body, .context .picker {
+  overflow-y: auto;
+  padding: 2px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sheet-body h3, .picker h3 { font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 12px 0 0; }
+.picker label, .field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-small); color: var(--muted); font-weight: 600; }
+select, input[type="text"], input[type="number"] {
+  font: inherit;
+  font-size: var(--fs-ui);
+  color: var(--text);
+  background: var(--well);
+  border: 0;
+  border-radius: 10px;
+  padding: 6px 9px;
+  box-shadow: inset 0 0 0 1px var(--hair);
+  min-width: 0;
+}
+select option { color: #1d1d22; }
+/* Luna's own dropdowns (Windows draws the native popup badly in a see-through window) */
+.select-wrap { position: relative; }
+.select-wrap select { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.select-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  font: inherit;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--text);
+  background: var(--well);
+  border: 0;
+  border-radius: 10px;
+  padding: 7px 8px 7px 10px;
+  box-shadow: inset 0 0 0 1px var(--hair);
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.select-btn:hover { background: var(--hair); }
+.select-btn[aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--focus); }
+.select-btn span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-btn svg { width: 14px; height: 14px; flex: none; opacity: 0.6; transition: transform 0.16s var(--move); }
+.select-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.select-list {
+  position: absolute;
+  z-index: 50;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--tint-strong);
+  box-shadow: 0 0 0 0.5px var(--edge), 0 10px 28px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.1);
+  transform-origin: 50% 0;
+  animation: list-in 0.18s var(--enter) both;
+}
+.select-list.up { transform-origin: 50% 100%; }
+@keyframes list-in { from { opacity: 0; transform: translateY(-4px); } }
+.select-list.up { animation-name: list-in-up; }
+@keyframes list-in-up { from { opacity: 0; transform: translateY(4px); } }
+.select-list .grp { font-size: var(--fs-label); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 7px 9px 3px; }
+.select-list .opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: var(--fs-ui);
+  cursor: pointer;
+  color: var(--text);
+}
+.select-list .opt span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-list .opt .tick { width: 14px; height: 14px; flex: none; color: var(--accent-text); stroke-width: 2.4; visibility: hidden; }
+.select-list .opt[aria-selected="true"] .tick { visibility: visible; }
+.select-list .opt[aria-selected="true"] { font-weight: 600; }
+.select-list .opt.active { background: var(--accent); color: var(--accent-ink); }
+.select-list .opt.active .tick { color: var(--accent-ink); }
+.select-list .opt[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--hair);
+}
+.segmented.small { flex: 1; grid-template-columns: repeat(3, 1fr); }
+.segmented button {
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 5px 0;
+  cursor: pointer;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--muted);
+  transition: background 0.2s, color 0.2s;
+}
+.segmented button[aria-checked="true"] { background: var(--well-strong); color: var(--text); box-shadow: var(--shadow); }
+.segmented button:disabled { opacity: 0.4; cursor: not-allowed; }
+.agent-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-pills button {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--hair);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, transform 0.16s var(--move);
+}
+.agent-pills button:active { transform: scale(0.95); }
+.agent-pills button[aria-checked="true"] {
+  color: var(--accent-ink);
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.25);
+}
+.agent-pills button:disabled { opacity: 0.4; cursor: not-allowed; }
+.preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.btn.tiny { padding: 3px 9px; font-size: var(--fs-small); }
+.agent-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.agent-form #new-agent-args, .agent-form #new-shortcut-target { grid-column: 1 / -1; }
+#shortcut-form { grid-template-columns: 1fr; }
+#shortcut-form.full { display: none; }
+.agent-form .btn { grid-column: 1 / -1; justify-self: start; }
+.hint code { font-size: var(--fs-label); background: var(--hair); padding: 0 4px; border-radius: 4px; }
+.check { flex-direction: row !important; align-items: center; gap: 8px !important; font-weight: 500 !important; color: var(--text) !important; }
+.hint { margin: 0; font-size: var(--fs-small); color: var(--muted); font-weight: 400; }
+.hint:empty { display: none; }
+.radios { display: flex; flex-direction: column; gap: 6px; }
+.radios label { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-ui); cursor: pointer; }
+.radios input, .switch input { accent-color: var(--accent); }
+.row { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); }
+.row input[type="number"] { width: 60px; }
+.row input[type="range"] { flex: 1; accent-color: var(--accent); }
+.switch { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); cursor: pointer; }
+.switch input { width: 15px; height: 15px; }
+.stack { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-ui); }
+.folder-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.folder-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--well); border-radius: 10px; padding: 3px 3px 3px 10px; font-size: var(--fs-small); }
+.folder-list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-row { display: flex; gap: 6px; }
+.add-row input { flex: 1; }
+.sheet-actions { display: flex; justify-content: space-between; margin-top: 14px; }
+
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-thumb { background: var(--hair); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+<div class="bubble" id="bubble">
+  <svg class="tail" id="tail" viewBox="0 0 24 11" aria-hidden="true"><path d="M0 0h24c-4.2 0-6.6 2.2-8.6 6.1C14.3 8.7 13.3 10.5 12 10.5S9.7 8.7 8.6 6.1C6.6 2.2 4.2 0 0 0Z"/></svg>
+  <div class="clip">
+  <div class="content" id="content">
+    <!-- the same top bar as every panel: Back · who you're talking to · one action -->
+    <header class="sheet-head chat-head">
+      <button class="back-btn" id="btn-back" aria-label="Back" title="Back to Luna (Esc)"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
+      <button class="chip" id="context-summary" aria-expanded="false" title="Change project, agent or conversation">
+        <span id="summary-text">Choose a project</span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div class="head-end">
+        <span class="status" id="status" role="status"></span>
+        <button class="icon-btn" id="btn-new" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 20h8"/><path d="M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
+      </div>
+    </header>
+
+    <main class="messages" id="messages" aria-live="polite"></main>
+
+    <!-- "/" lists your skills and commands, right above where you type -->
+    <div class="cmd-list" id="cmd-list" role="listbox" aria-label="Skills and commands" hidden></div>
+
+    <footer class="composer">
+      <div class="composer-box">
+        <textarea id="input" rows="1" placeholder="Ask Pi…" aria-label="Message"></textarea>
+        <button class="send" id="btn-send" title="Send (Enter)" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </div>
+      <div class="composer-note" id="composer-note" aria-live="polite"></div>
+    </footer>
+  </div>
+
+  <section class="sheet context" id="context" aria-label="Chat with">
+    <div class="sheet-head">
+      <button class="back-btn" id="btn-picker-close" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
+      <h2>Chat with</h2>
+    </div>
+    <div class="picker" id="picker">
+      <label>Project
+        <select id="sel-project"></select>
+      </label>
+      <label>Worktree
+        <select id="sel-worktree"></select>
+      </label>
+      <div class="field">
+        <span class="field-label">Agent</span>
+        <div class="agent-pills" id="sel-agent" role="radiogroup"></div>
+      </div>
+      <label id="conversation-row">Conversation
+        <select id="sel-conversation"></select>
+      </label>
+      <label class="check" id="fork-row" hidden>
+        <input type="checkbox" id="sel-fork" />
+        <span>Open as a copy</span>
+      </label>
+      <p class="hint" id="picker-hint"></p>
+
+      <h3>Projects</h3>
+      <p class="hint" id="orca-status"></p>
+      <ul class="folder-list" id="extra-list"></ul>
+      <div class="add-row">
+        <input type="text" id="extra-input" placeholder="Add a folder" />
+        <button class="btn" id="btn-add-folder">Add</button>
+      </div>
+      <label class="stack">Orca
+        <input type="text" id="set-orca-path" placeholder="Found automatically" />
+      </label>
+    </div>
+  </section>
+
+  <div class="sheet" id="settings" hidden>
+    <div class="sheet-head">
+      <button class="back-btn" id="btn-settings-close" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
+      <h2>Settings</h2>
+    </div>
+    <div class="sheet-body">
+      <h3>Luna</h3>
+      <label class="switch"><input type="checkbox" id="set-wander" /> <span>Roam</span></label>
+      <label class="switch"><input type="checkbox" id="set-perch" /> <span>Sit on windows</span></label>
+      <label class="row">Speed <input type="range" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
+      <div class="row">Size
+        <div class="segmented small" id="set-size" role="radiogroup">
+          <button data-size="0.75" role="radio">Small</button>
+          <button data-size="1" role="radio">Medium</button>
+          <button data-size="1.25" role="radio">Large</button>
+        </div>
+      </div>
+      <button class="link-btn" id="btn-home">Move her back to the corner</button>
+
+      <h3>She talks about</h3>
+      <label class="switch"><input type="checkbox" id="set-talk-greet" /> <span>Hellos and little things</span></label>
+      <label class="switch"><input type="checkbox" id="set-talk-agent" /> <span>Your agent's progress</span></label>
+      <label class="switch"><input type="checkbox" id="set-talk-well" /> <span>Breaks and bedtime</span></label>
+
+      <h3>Bubbles</h3>
+      <ul class="folder-list" id="shortcut-list"></ul>
+      <div class="agent-form" id="shortcut-form">
+        <input type="text" id="new-shortcut-name" placeholder="Name" />
+        <input type="text" id="new-shortcut-target" placeholder="App, folder or link" />
+        <button class="btn" id="btn-add-shortcut">Add bubble</button>
+      </div>
+      <p class="hint" id="shortcut-cap"></p>
+
+      <h3>Claude Code</h3>
+      <div class="radios">
+        <label><input type="radio" name="perm" value="ask" /> <span>Ask before commands and edits</span></label>
+        <label><input type="radio" name="perm" value="acceptEdits" /> <span>Allow edits, ask before commands</span></label>
+        <label><input type="radio" name="perm" value="bypass" /> <span>Allow everything</span></label>
+      </div>
+
+      <h3>Agents</h3>
+      <label class="row">Close after
+        <input type="number" id="set-idle" min="0" max="240" step="1" /> idle min
+      </label>
+      <ul class="folder-list" id="custom-agent-list"></ul>
+      <div class="preset-row" id="agent-presets">
+        <button class="btn tiny" data-name="Codex" data-cmd="codex" data-args="exec {prompt}">Codex</button>
+        <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="-p {prompt}">Gemini CLI</button>
+        <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="run {prompt}">OpenCode</button>
+        <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+      </div>
+      <div class="agent-form">
+        <input type="text" id="new-agent-name" placeholder="Name" />
+        <input type="text" id="new-agent-cmd" placeholder="Command" />
+        <input type="text" id="new-agent-args" placeholder="Arguments, with {prompt} for your message" />
+        <button class="btn" id="btn-add-agent">Add agent</button>
+      </div>
+      <label class="stack">Claude Code
+        <input type="text" id="set-claude-path" placeholder="Found automatically" />
+      </label>
+      <label class="stack">Pi
+        <input type="text" id="set-pi-path" placeholder="Found automatically" />
+      </label>
+
+      <h3>Windows</h3>
+      <label class="switch"><input type="checkbox" id="set-autostart" /> <span>Start with Windows</span></label>
+      <label class="switch" id="classic-row"><input type="checkbox" id="set-classic" /> <span>Classic cat (after a restart)</span></label>
+
+      <div class="sheet-actions">
+        <button class="btn primary" id="btn-save-settings">Save</button>
+        <button class="btn danger" id="btn-quit">Quit Luna</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+</div>
+</div>
+  <script>window.__MOCK={items:[{id:'1',role:'user',text:'hello'},{id:'2',role:'assistant',text:'Hi there, this is the chat.'}]};window.__LUNA_ANCHOR={side:'above',tail:190};window.__LUNA_MODE='settings';// stand-in for Tauri in a plain browser
+(() => {
+  const listeners = {};
+  const S = window.__MOCK || {};
+  const items = S.items || [];
+  window.__emit = (ev, payload) => (listeners[ev] || []).forEach((f) => f({ payload }));
+  window.__TAURI__ = {
+    core: { invoke: async (cmd, args) => {
+      (window.__calls = window.__calls || []).push([cmd, args]);
+      switch (cmd) {
+        case "get_settings": return { claudePermissionMode: "ask", idleMinutes: 10, wander: true, perch: true, speed: 1, catScale: 1, talkGreetings: true, talkAgent: true, talkWellbeing: true, isWindows: true, autostart: true, claudePath: "", piPath: "", extraProjects: [], customAgents: [] };
+        case "get_agents": return [{ id: "pi", name: "Pi", available: true }, { id: "claude", name: "Claude Code", available: true }];
+        case "get_projects": return { projects: [{ path: "F:/Tinkering/Mosslax", name: "Mosslax", source: "orca" }, { path: "F:/Tinkering/Purrca", name: "Purrca", source: "orca" }, { path: "F:/Code/Notes", name: "Notes", source: "added" }], orcaStatus: "3 projects from Orca" };
+        case "get_worktrees": return [{ path: "F:/Tinkering/Mosslax", name: "Mosslax", isMain: true }];
+        case "list_conversations": return [];
+        case "get_snapshot": return { selection: { project: "F:/Tinkering/Mosslax", worktree: "F:/Tinkering/Mosslax", agent: "pi", conversation: "", fork: false }, busy: !!S.busy, running: true, items };
+        case "list_commands": return [
+          { name: "skill:review", description: "Review the current changes for bugs and style", source: "skill" },
+          { name: "skill:brave-search", description: "Web search via Brave API", source: "skill" },
+          { name: "standup", description: "Write my daily standup from today's commits", source: "prompt" },
+          { name: "skill:pdf-tools", description: "Extract text and tables from PDFs", source: "skill" }];
+        case "select": return { selection: args.selection, busy: false, running: true, items: [] };
+        default: return null;
+      }
+    } },
+    event: { listen: async (ev, f) => { (listeners[ev] = listeners[ev] || []).push(f); return () => {}; } },
+    window: { getCurrentWindow: () => ({ close: () => (window.__closed = true) }) },
+  };
+})();
+</script><script>// Luna — chat window.
+(() => {
+  const T = window.__TAURI__;
+  const invoke = T.core.invoke;
+  const listen = T.event.listen;
+  const win = T.window.getCurrentWindow();
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    status: $("status"),
+    context: $("context"),
+    summary: $("context-summary"),
+    summaryText: $("summary-text"),
+    project: $("sel-project"),
+    worktree: $("sel-worktree"),
+    agent: $("sel-agent"),
+    conversation: $("sel-conversation"),
+    forkRow: $("fork-row"),
+    fork: $("sel-fork"),
+    pickerHint: $("picker-hint"),
+    messages: $("messages"),
+    input: $("input"),
+    send: $("btn-send"),
+    note: $("composer-note"),
+    settings: $("settings"),
+  };
+  const bubbleEl = $("bubble");
+  const contentEl = $("content");
+  const stageEl = $("stage");
+
+  let sel = { project: "", worktree: "", agent: "pi", conversation: "", fork: false };
+  let projects = [];
+  let worktrees = [];
+  let conversations = [];
+  let agents = [];
+  let settings = {};
+  let busy = false;
+  let running = false;
+  let waiting = false;
+  let items = new Map(); // id -> item
+  let noteTimer = null;
+
+  // ---------- helpers ----------
+  const esc = (s) =>
+    String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+  function rel(ms) {
+    if (!ms) return "";
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
+    return new Date(ms).toLocaleDateString();
+  }
+
+  function inline(s) {
+    return s
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
+      .replace(/(^|[\s(])_([^_\s][^_]*)_/g, "$1<i>$2</i>")
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "<u>$1</u>");
+  }
+
+  // Small, safe markdown: everything is escaped first.
+  function md(src) {
+    const parts = [];
+    const re = /```[^\n]*\n?([\s\S]*?)(```|$)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(src))) {
+      parts.push({ text: src.slice(last, m.index) });
+      parts.push({ code: m[1] });
+      last = re.lastIndex;
+      if (m[0].length === 0) break;
+    }
+    parts.push({ text: src.slice(last) });
+    let html = "";
+    for (const p of parts) {
+      if (p.code !== undefined) {
+        html += `<pre><code>${esc(p.code.replace(/\n$/, ""))}</code></pre>`;
+        continue;
+      }
+      const lines = esc(p.text).split("\n");
+      let para = [];
+      let list = null;
+      const flushPara = () => {
+        if (para.length) html += `<p>${inline(para.join("<br>"))}</p>`;
+        para = [];
+      };
+      const flushList = () => {
+        if (list) html += `<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`;
+        list = null;
+      };
+      for (const line of lines) {
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        const ul = line.match(/^\s*[-*•]\s+(.*)$/);
+        const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+        if (h) {
+          flushPara(); flushList();
+          html += `<h4>${inline(h[1])}</h4>`;
+        } else if (ul || ol) {
+          flushPara();
+          const tag = ul ? "ul" : "ol";
+          if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+          list.items.push((ul || ol)[1]);
+        } else if (line.trim() === "") {
+          flushPara(); flushList();
+        } else {
+          flushList();
+          para.push(line);
+        }
+      }
+      flushPara(); flushList();
+    }
+    return html;
+  }
+
+  // A short note slides out under the input for a moment, then tucks away again.
+  function showNote(text, ms = 4000) {
+    clearTimeout(noteTimer);
+    els.note.textContent = text;
+    els.note.classList.add("show");
+    noteTimer = setTimeout(() => els.note.classList.remove("show"), ms);
+  }
+
+  const shortName = (id) => (id === "claude" ? "Claude" : agentName(id));
+  function updateNote() {
+    const w = worktrees.find((x) => x.path === sel.worktree);
+    const p = projects.find((x) => x.path === sel.project);
+    // always the project's name: worktree names are often just a branch ("main")
+    const where = p ? p.name : w ? w.name : "";
+    const skills = isCustom(sel.agent) ? "" : " · / for skills";
+    els.input.placeholder = where ? `Ask ${shortName(sel.agent)} about ${where}${skills}` : `Ask ${shortName(sel.agent)}${skills}`;
+    let how;
+    if (isCustom(sel.agent)) how = "one message at a time";
+    else if (sel.agent === "pi") how = "runs commands without asking";
+    else how = { ask: "asks before commands & edits", acceptEdits: "auto-approves edits", bypass: "allowed to do everything" }[settings.claudePermissionMode] || "";
+    els.input.title = `${agentName(sel.agent)} · ${how}`;
+  }
+
+  function nearBottom() {
+    const m = els.messages;
+    return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
+  }
+  function scrollDown(force) {
+    if (force || nearBottom()) els.messages.scrollTop = els.messages.scrollHeight;
+  }
+
+  // ---------- rendering messages ----------
+  function renderItem(item) {
+    const el = document.createElement("div");
+    el.dataset.id = item.id;
+    const meta = item.meta || {};
+    switch (item.role) {
+      case "user":
+        el.className = "msg user";
+        el.textContent = item.text;
+        break;
+      case "assistant":
+        el.className = "msg assistant";
+        el.innerHTML = md(item.text);
+        break;
+      case "tool":
+        el.className = "tool" + (meta.failed ? " failed" : "");
+        el.innerHTML = `<svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg><span></span>`;
+        el.querySelector("span").textContent = item.text;
+        el.title = item.text;
+        break;
+      case "permission": {
+        const status = meta.status || "pending";
+        el.className = "perm" + (status === "pending" ? "" : " done");
+        const [first, ...rest] = item.text.split("\n");
+        el.innerHTML = `<div class="perm-title"></div><div class="perm-detail"></div>`;
+        el.querySelector(".perm-title").textContent = `Claude wants to use ${meta.tool || "a tool"}${rest.length ? " — " + rest.join(" ") : ""}`;
+        el.querySelector(".perm-detail").textContent = first;
+        if (status === "pending") {
+          const actions = document.createElement("div");
+          actions.className = "perm-actions";
+          const mk = (label, decision, cls) => {
+            const b = document.createElement("button");
+            b.className = "btn " + (cls || "");
+            b.textContent = label;
+            b.onclick = async () => {
+              actions.querySelectorAll("button").forEach((x) => (x.disabled = true));
+              try {
+                await invoke("answer_permission", { requestId: meta.requestId, decision });
+              } catch (e) {
+                showNote(String(e));
+                actions.querySelectorAll("button").forEach((x) => (x.disabled = false));
+              }
+            };
+            return b;
+          };
+          actions.append(mk("Allow", "allow", "primary"));
+          if (meta.canAlways) actions.append(mk("Always allow this", "always"));
+          actions.append(mk("Deny", "deny"));
+          el.append(actions);
+        } else {
+          const r = document.createElement("div");
+          r.className = `perm-result ${status}`;
+          r.textContent = { allowed: "Allowed", denied: "Denied", expired: "No longer needed" }[status] || status;
+          el.append(r);
+        }
+        break;
+      }
+      case "error":
+        el.className = "error";
+        el.textContent = item.text;
+        break;
+      default:
+        el.className = "info" + (meta.warn ? " warn" : "");
+        el.textContent = item.text;
+    }
+    if (meta.history) el.classList.add("history");
+    return el;
+  }
+
+  // Nothing said yet: the bubble is just the input, a small thought balloon above Luna.
+  function setCompact() {
+    const has = els.messages.firstElementChild;
+    bubbleEl.classList.toggle("compact", !has);
+  }
+
+  function renderAll(list) {
+    items = new Map(list.map((i) => [i.id, i]));
+    els.messages.innerHTML = "";
+    for (const item of list) els.messages.append(renderItem(item));
+    renderTyping();
+    setCompact();
+    scrollDown(true);
+  }
+
+  function upsertItem(item) {
+    const stick = nearBottom();
+    items.set(item.id, item);
+    const existing = els.messages.querySelector(`[data-id="${item.id}"]`);
+    if (existing && item.role === "assistant" && existing.classList.contains("assistant")) {
+      // a reply streaming in: just the words change, nothing re-animates or flickers
+      existing.innerHTML = md(item.text);
+    } else if (existing) {
+      const el = renderItem(item);
+      el.classList.add("no-anim"); // it's already on screen: no second entrance
+      existing.replaceWith(el);
+    } else {
+      const el = renderItem(item);
+      const typing = els.messages.querySelector(".typing");
+      if (typing) typing.before(el);
+      else els.messages.append(el);
+    }
+    renderTyping();
+    setCompact();
+    if (stick) scrollDown(true);
+  }
+
+  function renderTyping() {
+    const existing = els.messages.querySelector(".typing");
+    const lastEl = [...els.messages.children].filter((c) => !c.classList.contains("typing")).pop();
+    const lastIsStreaming = lastEl && lastEl.classList.contains("assistant");
+    const show = busy && !waiting && !lastIsStreaming;
+    if (show && !existing) {
+      const t = document.createElement("div");
+      t.className = "typing";
+      t.innerHTML = "<i></i><i></i><i></i>";
+      els.messages.append(t);
+      scrollDown(true);
+    } else if (!show && existing) {
+      existing.remove();
+    }
+    setCompact();
+  }
+
+  function renderStatus() {
+    // Only say something when there's something to know.
+    let text = "";
+    let cls = "";
+    if (waiting) { text = "Needs your OK"; cls = "ask"; }
+    else if (busy) text = "Working";
+    els.status.textContent = text;
+    els.status.className = "status " + cls;
+    els.send.classList.toggle("stop", busy);
+    els.send.title = busy ? "Stop" : "Send (Enter)";
+    els.send.setAttribute("aria-label", busy ? "Stop" : "Send");
+    els.send.innerHTML = busy
+      ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    els.send.classList.toggle("idle", !busy && !els.input.value.trim());
+    renderTyping();
+  }
+
+  // ---------- pickers ----------
+  function option(value, label) {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
+    return o;
+  }
+
+  function renderSummary() {
+    const p = projects.find((x) => x.path === sel.project);
+    const w = worktrees.find((x) => x.path === sel.worktree);
+    const c = conversations.find((x) => x.id === sel.conversation);
+    if (!p) {
+      els.summaryText.innerHTML = "Choose a project";
+      return;
+    }
+    const name = shortName(sel.agent);
+    const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
+    const wt = w && !w.isMain && w.name !== p.name ? ` · ${esc(w.name)}` : "";
+    els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
+    els.summary.title = `${p.name} › ${w ? w.name : ""} › ${name} › ${conv}${sel.fork ? " (copy)" : ""}`;
+  }
+
+  function renderProjects() {
+    els.project.innerHTML = "";
+    if (projects.length === 0) els.project.append(option("", "No projects found — add one in Settings"));
+    const groups = { orca: "From Orca", added: "Added by you", found: "Folders with conversations" };
+    for (const [src, label] of Object.entries(groups)) {
+      const list = projects.filter((p) => p.source === src);
+      if (!list.length) continue;
+      const g = document.createElement("optgroup");
+      g.label = label;
+      for (const p of list) g.append(option(p.path, p.name));
+      els.project.append(g);
+    }
+    els.project.value = sel.project;
+  }
+
+  function renderWorktrees() {
+    els.worktree.innerHTML = "";
+    for (const w of worktrees) {
+      els.worktree.append(option(w.path, w.isMain ? `${w.name} (main folder)` : w.name));
+    }
+    els.worktree.value = sel.worktree;
+  }
+
+  const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || (id === "pi" ? "Pi" : id === "claude" ? "Claude Code" : "Agent");
+  const isCustom = (id) => String(id || "").startsWith("custom:");
+
+  function renderAgents() {
+    els.agent.innerHTML = "";
+    const list = agents.length ? agents : [{ id: "pi", name: "Pi", available: true }, { id: "claude", name: "Claude Code", available: true }];
+    for (const a of list) {
+      const b = document.createElement("button");
+      b.dataset.agent = a.id;
+      b.setAttribute("role", "radio");
+      b.textContent = a.name;
+      b.disabled = !a.available;
+      b.title = a.available ? a.path || "" : `${a.name} isn't installed (or set its path in Settings)`;
+      b.setAttribute("aria-checked", String(a.id === sel.agent));
+      els.agent.append(b);
+    }
+    $("conversation-row").hidden = isCustom(sel.agent);
+  }
+
+  function renderConversations() {
+    els.conversation.innerHTML = "";
+    els.conversation.append(option("", "New conversation"));
+    for (const c of conversations) {
+      els.conversation.append(option(c.id, `${c.title}  ·  ${rel(c.updatedMs)}${c.recent ? "  ● active" : ""}`));
+    }
+    if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) {
+      els.conversation.append(option(sel.conversation, "Current conversation"));
+    }
+    els.conversation.value = sel.conversation;
+    els.forkRow.hidden = !sel.conversation;
+    els.fork.checked = !!sel.fork;
+    const recent = conversations.find((c) => c.id === sel.conversation && c.recent);
+    els.pickerHint.textContent = recent && !sel.fork ? "Used just now, maybe still open in Orca" : "";
+    renderSummary();
+  }
+
+  async function loadProjects() {
+    try {
+      const res = await invoke("get_projects");
+      projects = res.projects;
+      $("orca-status").textContent = res.orcaStatus;
+    } catch (e) {
+      projects = [];
+    }
+    renderProjects();
+  }
+
+  async function loadWorktrees() {
+    worktrees = sel.project ? await invoke("get_worktrees", { path: sel.project }) : [];
+    renderWorktrees();
+  }
+
+  async function loadConversations() {
+    conversations = sel.worktree ? await invoke("list_conversations", { agent: sel.agent, cwd: sel.worktree }) : [];
+    renderConversations();
+  }
+
+  async function applySelection() {
+    renderAgents();
+    renderSummary();
+    const snap = await invoke("select", { selection: sel });
+    sel = snap.selection;
+    busy = snap.busy;
+    running = snap.running;
+    renderAll(snap.items);
+    renderStatus();
+    updateNote();
+  }
+
+  els.project.addEventListener("change", async () => {
+    sel.project = els.project.value;
+    await loadWorktrees();
+    sel.worktree = worktrees[0] ? worktrees[0].path : "";
+    renderWorktrees();
+    sel.conversation = "";
+    sel.fork = false;
+    await loadConversations();
+    await applySelection();
+  });
+  els.worktree.addEventListener("change", async () => {
+    sel.worktree = els.worktree.value;
+    sel.conversation = "";
+    sel.fork = false;
+    await loadConversations();
+    await applySelection();
+  });
+  els.agent.addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled || b.dataset.agent === sel.agent) return;
+    sel.agent = b.dataset.agent;
+    sel.conversation = "";
+    sel.fork = false;
+    await loadConversations();
+    await applySelection();
+  });
+  els.conversation.addEventListener("change", async () => {
+    sel.conversation = els.conversation.value;
+    sel.fork = false;
+    renderConversations();
+    await applySelection();
+  });
+  els.fork.addEventListener("change", async () => {
+    sel.fork = els.fork.checked;
+    renderConversations();
+    await applySelection();
+  });
+  els.summary.addEventListener("click", () => {
+    const open = !els.context.classList.contains("open");
+    els.context.classList.toggle("open", open);
+    els.summary.setAttribute("aria-expanded", String(open));
+    if (open) {
+      loadConversations();
+      showProjectSettings();
+    }
+    retarget();
+  });
+
+  // ---------- "/" skills and commands ----------
+  // Type "/" to see what your agent can run: Pi's skills, prompt templates and extension
+  // commands (from Pi itself), or Claude Code's skills and commands. Picking one fills in
+  // the command; Pi and Claude expand it exactly as they do in Orca.
+  const cmdList = $("cmd-list");
+  let commands = null; // for the current selection
+  let commandsKey = "";
+  let cmdActive = 0;
+  let cmdShown = [];
+  const commandText = (c) => `/${c.name}`;
+  async function loadCommands() {
+    const key = `${sel.agent}|${sel.worktree}`;
+    if (commands && commandsKey === key) return commands;
+    commandsKey = key;
+    commands = null;
+    try {
+      commands = await invoke("list_commands");
+    } catch (e) {
+      commands = [];
+      cmdList.dataset.error = String(e);
+    }
+    return commands;
+  }
+  function cmdQuery() {
+    const v = els.input.value;
+    const m = v.match(/^\/(\S*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }
+  async function updateCommands() {
+    const q = cmdQuery();
+    if (q === null || isCustom(sel.agent)) return hideCommands();
+    if (!commands || commandsKey !== `${sel.agent}|${sel.worktree}`) {
+      showCommandNote(`Looking up ${shortName(sel.agent)}'s skills…`);
+      await loadCommands();
+      if (cmdQuery() === null) return hideCommands();
+    }
+    const qq = cmdQuery() || "";
+    const list = commands
+      .filter((c) => c.name.toLowerCase().includes(qq))
+      .sort((a, b) => (b.name.toLowerCase().startsWith(qq) - a.name.toLowerCase().startsWith(qq)) || a.name.localeCompare(b.name));
+    cmdShown = list;
+    cmdActive = 0;
+    cmdList.innerHTML = "";
+    if (!list.length) {
+      const where = sel.agent === "pi" ? "~/.pi/agent/skills or .pi/skills" : "~/.claude/skills or .claude/commands";
+      return showCommandNote(commands.length ? "No match" : cmdList.dataset.error || `No skills yet · ${where}`);
+    }
+    list.forEach((c, i) => {
+      const d = document.createElement("div");
+      d.className = "opt" + (i === 0 ? " active" : "");
+      d.setAttribute("role", "option");
+      d.innerHTML = "<b></b><span></span>";
+      d.querySelector("b").textContent = commandText(c);
+      d.querySelector("span").textContent = c.description || "";
+      d.addEventListener("pointermove", () => setCmdActive(i));
+      d.addEventListener("mousedown", (e) => {
+        e.preventDefault(); // keep the text box focused
+        chooseCommand(i);
+      });
+      cmdList.append(d);
+    });
+    cmdList.hidden = false;
+  }
+  function showCommandNote(text) {
+    cmdList.innerHTML = "";
+    const n = document.createElement("div");
+    n.className = "note";
+    n.textContent = text;
+    cmdList.append(n);
+    cmdShown = [];
+    cmdList.hidden = false;
+  }
+  function hideCommands() {
+    if (!cmdList.hidden) cmdList.hidden = true;
+    cmdShown = [];
+  }
+  function setCmdActive(i) {
+    const opts = cmdList.querySelectorAll(".opt");
+    if (!opts.length) return;
+    cmdActive = (i + opts.length) % opts.length;
+    opts.forEach((o, j) => o.classList.toggle("active", j === cmdActive));
+    opts[cmdActive].scrollIntoView({ block: "nearest" });
+  }
+  function chooseCommand(i) {
+    const c = cmdShown[i];
+    if (!c) return;
+    els.input.value = commandText(c) + " ";
+    hideCommands();
+    autosize();
+    els.input.focus({ preventScroll: true });
+  }
+  els.input.addEventListener("input", updateCommands);
+  els.input.addEventListener(
+    "keydown",
+    (e) => {
+      if (cmdList.hidden || !cmdShown.length) {
+        if (e.key === "Escape" && !cmdList.hidden) {
+          hideCommands();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") setCmdActive(cmdActive + (e.key === "ArrowDown" ? 1 : -1));
+      else if (e.key === "Enter" || e.key === "Tab") chooseCommand(cmdActive);
+      else if (e.key === "Escape") hideCommands();
+      else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },
+    true
+  );
+
+  // ---------- sending ----------
+  function autosize() {
+    els.input.style.height = "auto";
+    els.input.style.height = Math.min(120, els.input.scrollHeight) + "px";
+    els.send.classList.toggle("idle", !busy && !els.input.value.trim());
+  }
+  els.input.addEventListener("input", autosize);
+  els.input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  });
+  els.send.addEventListener("click", () => (busy ? invoke("stop_agent") : send()));
+
+  async function send() {
+    const text = els.input.value;
+    if (!text.trim()) return;
+    if (busy) {
+      showNote("Still working · press Stop to interrupt");
+      return;
+    }
+    if (!sel.worktree) {
+      els.context.classList.add("open");
+      retarget();
+      showNote("Pick a project first");
+      return;
+    }
+    els.input.value = "";
+    autosize();
+    if (els.context.classList.contains("open") && projects.length) {
+      els.context.classList.remove("open");
+      els.summary.setAttribute("aria-expanded", "false");
+      retarget();
+    }
+    try {
+      await invoke("send_message", { text });
+    } catch (e) {
+      if (String(e).startsWith("Still working")) els.input.value = text;
+      showNote(String(e), 6000);
+    }
+  }
+
+  // ---------- events from the backend ----------
+  let convRefresh = null;
+  // Streamed text arrives as small deltas; redraw each bubble at most once per frame.
+  const pendingRender = new Set();
+  let frameRequested = false;
+  function scheduleRender(id) {
+    pendingRender.add(id);
+    if (frameRequested) return;
+    frameRequested = true;
+    requestAnimationFrame(() => {
+      frameRequested = false;
+      for (const pid of pendingRender) {
+        const it = items.get(pid);
+        if (it) upsertItem(it);
+      }
+      pendingRender.clear();
+    });
+  }
+  listen("chat", (e) => {
+    const p = e.payload || {};
+    if (p.kind === "item") {
+      pendingRender.delete(p.item.id);
+      upsertItem(p.item);
+    }
+    if (p.kind === "delta") {
+      const it = items.get(p.id);
+      if (it) {
+        it.text += p.text;
+        scheduleRender(p.id);
+      }
+    }
+    if (p.kind === "reset") {
+      sel = p.snapshot.selection;
+      busy = p.snapshot.busy;
+      running = p.snapshot.running;
+      renderAll(p.snapshot.items);
+      renderStatus();
+    }
+    if (p.kind === "status") {
+      // a reply landed while you were looking elsewhere: a small nudge, not a pop-up
+      if (busy && !p.busy && !document.hasFocus()) nudge();
+      busy = p.busy;
+      running = p.running;
+      waiting = p.waitingForYou;
+      if (p.selection && p.selection.conversation !== sel.conversation) {
+        sel.conversation = p.selection.conversation;
+        sel.fork = p.selection.fork;
+        clearTimeout(convRefresh);
+        convRefresh = setTimeout(loadConversations, 1200);
+        renderConversations();
+      }
+      renderStatus();
+      if (p.unread && document.hasFocus()) invoke("mark_read");
+    }
+  });
+  listen("settings-changed", (e) => {
+    settings = e.payload || settings;
+    updateNote();
+  });
+  window.addEventListener("focus", () => invoke("mark_read").catch(() => {}));
+
+  // ---------- the bubble: size, shape, where Luna is ----------
+  let closing = false;
+  // false while the bubble is warmed up but not on screen yet (or tucked away by Back)
+  let shown = !window.__LUNA_HIDDEN;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const sheetOpen = () => els.context.classList.contains("open") || !els.settings.hidden;
+  const TAIL = 11, GAP = 12, TOP = 20;
+  const maxH = () => window.innerHeight - GAP - TOP;
+
+  // The bubble's height follows its content with a spring (interruptible: a new target
+  // mid-flight just bends the motion). The content keeps its natural height and is
+  // revealed from Luna's side, so it reads as the bubble growing out of her.
+  let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
+  function want() {
+    return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
+  }
+  // jump straight to the right height (while out of sight)
+  function snapHeight() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    target = want();
+    H = target;
+    V = 0;
+    applyH();
+  }
+  function retarget() {
+    target = want();
+    if (!H || reduced.matches) {
+      H = target;
+      V = 0;
+      applyH();
+      return;
+    }
+    if (!raf) {
+      lastT = performance.now();
+      raf = requestAnimationFrame(step);
+    }
+  }
+  function step(t) {
+    const dt = Math.min(0.032, Math.max(0.001, (t - lastT) / 1000));
+    lastT = t;
+    // critically damped: it settles quickly and never overshoots (nothing was flung)
+    const w = (2 * Math.PI) / 0.32, zeta = 1;
+    V += (w * w * (target - H) - 2 * zeta * w * V) * dt;
+    H += V * dt;
+    if (Math.abs(target - H) < 0.25 && Math.abs(V) < 4) {
+      H = target;
+      V = 0;
+      raf = 0;
+      applyH();
+      return;
+    }
+    applyH();
+    raf = requestAnimationFrame(step);
+  }
+  function applyH() {
+    bubbleEl.style.height = `${H.toFixed(2)}px`;
+    scheduleRegion();
+  }
+  new ResizeObserver(retarget).observe(contentEl);
+
+  // Only the bubble itself takes the mouse; elsewhere the window lets clicks through to
+  // whatever is underneath (Luna's app does the hit-testing with this rectangle).
+  let regionQueued = false, lastRegion = "";
+  function scheduleRegion() {
+    if (regionQueued) return;
+    regionQueued = true;
+    requestAnimationFrame(() => {
+      regionQueued = false;
+      const below = stageEl.dataset.side === "below";
+      const h = Math.max(H, target); // lead the growth so the new part is clickable at once
+      const x = bubbleEl.offsetLeft - 2;
+      const w = bubbleEl.offsetWidth + 4;
+      const y = below ? GAP - TAIL : window.innerHeight - GAP - h - 2;
+      const rh = h + TAIL + 2;
+      const key = [x, y, w, rh].map(Math.round).join(",");
+      if (key === lastRegion) return;
+      lastRegion = key;
+      invoke("bubble_region", { x, y, w, h: rh }).catch(() => {});
+    });
+  }
+
+  // Which side of Luna the bubble sits on, and where her head is (the tail points there).
+  function setAnchor(a) {
+    if (!a) return;
+    const place = () => {
+      stageEl.dataset.side = a.side;
+      const bw = bubbleEl.offsetWidth || window.innerWidth - 40;
+      const tx = Math.max(28, Math.min(bw - 28, a.tail - bubbleEl.offsetLeft));
+      bubbleEl.style.setProperty("--tail-x", `${tx}px`);
+      lastRegion = "";
+      scheduleRegion();
+    };
+    if (stageEl.dataset.side && stageEl.dataset.side !== a.side && !reduced.matches) {
+      // she was carried near a screen edge: the bubble fades across to her other side
+      bubbleEl.classList.remove("flip");
+      void bubbleEl.offsetWidth;
+      bubbleEl.classList.add("flip");
+      setTimeout(place, 110);
+    } else place();
+  }
+  setAnchor(window.__LUNA_ANCHOR || { side: "above", tail: window.innerWidth / 2 });
+  listen("bubble-anchor", (e) => setAnchor(e.payload));
+
+  function nudge() {
+    if (reduced.matches) return;
+    bubbleEl.classList.remove("nudge");
+    void bubbleEl.offsetWidth;
+    bubbleEl.classList.add("nudge");
+  }
+  bubbleEl.addEventListener("animationend", (e) => {
+    if (e.target === bubbleEl && (e.animationName === "nudge" || e.animationName === "fade-out-in")) bubbleEl.classList.remove("nudge", "flip");
+  });
+
+  function closeBubble() {
+    if (closing || !shown) return;
+    closing = true;
+    bubbleEl.classList.add("closing");
+    setTimeout(() => win.close(), reduced.matches ? 0 : 200);
+  }
+  listen("bubble-close", closeBubble);
+
+  // Clicking away from an empty bubble tucks it back into Luna. Once you've started a
+  // conversation (or typed something) it stays until you close it, so you can read along.
+  window.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (!document.hasFocus() && bubbleEl.classList.contains("compact") && !els.input.value.trim() && !sheetOpen()) closeBubble();
+    }, 160);
+  });
+
+  $("btn-new").addEventListener("click", async () => {
+    if (!sel.conversation && !items.size) return els.input.focus();
+    sel.conversation = "";
+    sel.fork = false;
+    renderConversations();
+    await applySelection();
+    els.input.focus({ preventScroll: true });
+  });
+
+  $("btn-picker-close").addEventListener("click", () => {
+    els.context.classList.remove("open");
+    els.summary.setAttribute("aria-expanded", "false");
+    retarget();
+  });
+
+  // ---------- settings ----------
+  let extraFolders = [];
+  // your own bubbles in Luna's menu
+  const MAX_SHORTCUTS = 3;
+  let shortcuts = [];
+  function renderShortcuts() {
+    const ul = $("shortcut-list");
+    ul.innerHTML = "";
+    for (const sc of shortcuts) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector("span").textContent = sc.name ? `${sc.name} · ${sc.target}` : sc.target;
+      li.title = sc.target;
+      li.querySelector("button").onclick = () => {
+        shortcuts = shortcuts.filter((x) => x !== sc);
+        renderShortcuts();
+      };
+      ul.append(li);
+    }
+    const full = shortcuts.length >= MAX_SHORTCUTS;
+    $("shortcut-form").classList.toggle("full", full);
+    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${MAX_SHORTCUTS} of your own`;
+  }
+  $("btn-add-shortcut").addEventListener("click", () => {
+    const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
+    const name = $("new-shortcut-name").value.trim();
+    if (!target) return showNote("Add an app, folder or link", 4000);
+    if (shortcuts.length >= MAX_SHORTCUTS) return;
+    shortcuts.push({ name, target });
+    $("new-shortcut-target").value = "";
+    $("new-shortcut-name").value = "";
+    renderShortcuts();
+  });
+  let customAgents = [];
+  function renderCustomAgents() {
+    const ul = $("custom-agent-list");
+    ul.innerHTML = "";
+    for (const a of customAgents) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector("span").textContent = `${a.name} — ${a.command} ${a.args}`;
+      li.title = `${a.command} ${a.args}`;
+      li.querySelector("button").onclick = () => {
+        customAgents = customAgents.filter((x) => x !== a);
+        renderCustomAgents();
+      };
+      ul.append(li);
+    }
+  }
+  $("agent-presets").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    $("new-agent-name").value = b.dataset.name;
+    $("new-agent-cmd").value = b.dataset.cmd;
+    $("new-agent-args").value = b.dataset.args;
+  });
+  $("btn-add-agent").addEventListener("click", () => {
+    const name = $("new-agent-name").value.trim();
+    const command = $("new-agent-cmd").value.trim();
+    const args = $("new-agent-args").value.trim();
+    if (!name || !command) return showNote("Add a name and a command", 4000);
+    let id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent";
+    while (customAgents.some((a) => a.id === id)) id += "-2";
+    customAgents.push({ id, name, command, args });
+    for (const f of ["new-agent-name", "new-agent-cmd", "new-agent-args"]) $(f).value = "";
+    renderCustomAgents();
+  });
+  function renderExtra() {
+    const ul = $("extra-list");
+    ul.innerHTML = "";
+    for (const f of extraFolders) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.querySelector("span").textContent = f;
+      li.title = f;
+      li.querySelector("button").onclick = () => {
+        extraFolders = extraFolders.filter((x) => x !== f);
+        renderExtra();
+        saveProjects({ extraProjects: extraFolders });
+      };
+      ul.append(li);
+    }
+  }
+  async function openSettings() {
+    settings = await invoke("get_settings");
+    for (const r of document.querySelectorAll('input[name="perm"]')) r.checked = r.value === (settings.claudePermissionMode || "ask");
+    $("set-idle").value = settings.idleMinutes;
+    $("set-wander").checked = settings.wander;
+    $("set-perch").checked = settings.perch;
+    $("set-speed").value = settings.speed;
+    setSize(settings.catScale);
+    $("set-talk-greet").checked = settings.talkGreetings;
+    $("set-talk-agent").checked = settings.talkAgent;
+    $("set-talk-well").checked = settings.talkWellbeing;
+    $("set-classic").checked = settings.classicCat;
+    $("classic-row").hidden = !settings.isWindows;
+    $("set-autostart").checked = settings.autostart;
+    $("set-autostart").disabled = !settings.isWindows;
+    $("set-claude-path").value = settings.claudePath;
+    $("set-pi-path").value = settings.piPath;
+    const a = agents.find((x) => x.id === "claude");
+    const p = agents.find((x) => x.id === "pi");
+    $("set-claude-path").placeholder = a && a.path ? `Found: ${a.path}` : "Not found — paste the full path to claude.exe";
+    $("set-pi-path").placeholder = p && p.path ? `Found: ${p.path}` : "Not found — paste the full path to pi";
+    customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
+    shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
+    renderShortcuts();
+    renderCustomAgents();
+    els.settings.hidden = false;
+    retarget();
+  }
+  function closeSettings() {
+    // opened from Luna's bubbles: Settings has nothing to do with the chat, so the whole
+    // Settings bubble tucks straight back into her (the chat never shows)
+    if (settingsFromMenu) return goBackToLuna();
+    els.settings.hidden = true;
+    retarget();
+  }
+  $("btn-settings-close").addEventListener("click", closeSettings);
+  // Esc is Back, everywhere: one step at a time toward Luna.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!els.settings.hidden) return closeSettings();
+    else if (els.context.classList.contains("open")) {
+      els.context.classList.remove("open");
+      els.summary.setAttribute("aria-expanded", "false");
+    } else return goBackToLuna();
+    retarget();
+  });
+  // Projects and Orca live with the chat: changes apply straight away
+  async function saveProjects(patch) {
+    try {
+      await invoke("save_settings", { settings: patch });
+      settings = await invoke("get_settings");
+      await loadProjects();
+    } catch (e) {
+      showNote(String(e), 5000);
+    }
+  }
+  function addFolder() {
+    const v = $("extra-input").value.trim().replace(/^"|"$/g, "");
+    $("extra-input").value = "";
+    if (!v || extraFolders.includes(v)) return;
+    extraFolders.push(v);
+    renderExtra();
+    saveProjects({ extraProjects: extraFolders });
+  }
+  $("btn-add-folder").addEventListener("click", addFolder);
+  $("extra-input").addEventListener("keydown", (e) => e.key === "Enter" && addFolder());
+  $("set-orca-path").addEventListener("change", (e) => saveProjects({ orcaPath: e.target.value.trim() }));
+  function showProjectSettings() {
+    extraFolders = [...(settings.extraProjects || [])];
+    renderExtra();
+    $("set-orca-path").value = settings.orcaPath || "";
+  }
+  $("btn-home").addEventListener("click", () => invoke("bring_cat_back"));
+  let chosenSize = 1;
+  function setSize(v) {
+    chosenSize = [0.75, 1, 1.25].reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+    for (const b of $("set-size").querySelectorAll("button")) b.setAttribute("aria-checked", String(parseFloat(b.dataset.size) === chosenSize));
+  }
+  $("set-size").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) setSize(parseFloat(b.dataset.size));
+  });
+  $("btn-quit").addEventListener("click", () => invoke("quit_app"));
+  $("btn-save-settings").addEventListener("click", async () => {
+    const perm = document.querySelector('input[name="perm"]:checked');
+    const next = {
+      claudePermissionMode: perm ? perm.value : "ask",
+      idleMinutes: Math.max(0, parseInt($("set-idle").value || "0", 10)),
+      wander: $("set-wander").checked,
+      perch: $("set-perch").checked,
+      speed: parseFloat($("set-speed").value),
+      catScale: chosenSize,
+      talkGreetings: $("set-talk-greet").checked,
+      talkAgent: $("set-talk-agent").checked,
+      talkWellbeing: $("set-talk-well").checked,
+      classicCat: $("set-classic").checked,
+      autostart: $("set-autostart").checked,
+      claudePath: $("set-claude-path").value.trim(),
+      piPath: $("set-pi-path").value.trim(),
+      customAgents,
+      shortcuts,
+    };
+    try {
+      await invoke("save_settings", { settings: next });
+      settings = await invoke("get_settings");
+      if (settingsFromMenu) return closeSettings();
+      els.settings.hidden = true;
+      retarget();
+      agents = await invoke("get_agents");
+      renderAgents();
+      await loadProjects();
+      updateNote();
+      showNote("Saved", 2000);
+    } catch (e) {
+      showNote(`Couldn't save: ${e}`, 6000);
+    }
+  });
+
+  // ---------- Luna's own dropdowns ----------
+  // The real <select> stays (hidden) as the source of truth, so the rest of the code is
+  // unchanged; this draws the button and the list.
+  const CHEV = '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
+  const TICK = '<svg class="tick" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+  let openList = null;
+  function closeList(focusBtn) {
+    if (!openList) return;
+    const { list, btn } = openList;
+    openList = null;
+    btn.setAttribute("aria-expanded", "false");
+    list.remove();
+    if (focusBtn) btn.focus({ preventScroll: true });
+  }
+  function enhanceSelect(sel) {
+    const wrap = document.createElement("div");
+    wrap.className = "select-wrap";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "select-btn";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = `<span></span>${CHEV}`;
+    sel.before(wrap);
+    wrap.append(btn, sel);
+    sel.tabIndex = -1;
+    const label = () => {
+      const o = sel.options[sel.selectedIndex];
+      btn.querySelector("span").textContent = o ? o.textContent : "";
+    };
+    // keep the button's text right however the value changes
+    const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    Object.defineProperty(sel, "value", { get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); label(); } });
+    new MutationObserver(label).observe(sel, { childList: true, subtree: true });
+    sel.addEventListener("change", label);
+    label();
+
+    function open() {
+      closeList();
+      const clip = bubbleEl.querySelector(".clip");
+      const list = document.createElement("div");
+      list.className = "select-list";
+      list.setAttribute("role", "listbox");
+      const opts = [];
+      for (const node of sel.children) {
+        const group = node.tagName === "OPTGROUP";
+        if (group) {
+          const g = document.createElement("div");
+          g.className = "grp";
+          g.textContent = node.label;
+          list.append(g);
+        }
+        for (const o of group ? node.children : [node]) {
+          const d = document.createElement("div");
+          d.className = "opt";
+          d.setAttribute("role", "option");
+          d.innerHTML = `${TICK}<span></span>`;
+          d.querySelector("span").textContent = o.textContent;
+          d.setAttribute("aria-selected", String(o.value === sel.value));
+          if (o.disabled) d.setAttribute("aria-disabled", "true");
+          d.dataset.value = o.value;
+          d.addEventListener("pointermove", () => setActive(opts.indexOf(d)));
+          d.addEventListener("click", () => choose(d));
+          opts.push(d);
+          list.append(d);
+        }
+      }
+      // place it under the button, or above when there's more room there
+      const cb = clip.getBoundingClientRect();
+      const bb = btn.getBoundingClientRect();
+      const below = cb.bottom - bb.bottom - 10;
+      const above = bb.top - cb.top - 10;
+      const up = below < 160 && above > below;
+      list.style.left = `${bb.left - cb.left}px`;
+      list.style.width = `${bb.width}px`;
+      list.style.maxHeight = `${Math.max(90, Math.min(260, up ? above : below))}px`;
+      if (up) {
+        list.classList.add("up");
+        list.style.bottom = `${cb.bottom - bb.top + 4}px`;
+      } else list.style.top = `${bb.bottom - cb.top + 4}px`;
+      clip.append(list);
+      btn.setAttribute("aria-expanded", "true");
+      let active = Math.max(0, opts.findIndex((d) => d.getAttribute("aria-selected") === "true"));
+      function setActive(i) {
+        if (i < 0 || i >= opts.length) return;
+        opts[active] && opts[active].classList.remove("active");
+        active = i;
+        opts[active].classList.add("active");
+      }
+      setActive(active);
+      opts[active] && opts[active].scrollIntoView({ block: "nearest" });
+      function choose(d) {
+        if (d.getAttribute("aria-disabled") === "true") return;
+        const changed = sel.value !== d.dataset.value;
+        sel.value = d.dataset.value;
+        closeList(true);
+        if (changed) sel.dispatchEvent(new Event("change"));
+      }
+      openList = { list, btn, keys(e) {
+        if (e.key === "ArrowDown") setActive(Math.min(opts.length - 1, active + 1));
+        else if (e.key === "ArrowUp") setActive(Math.max(0, active - 1));
+        else if (e.key === "Enter" || e.key === " ") opts[active] && choose(opts[active]);
+        else if (e.key === "Escape" || e.key === "Tab") closeList(e.key === "Escape");
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+        opts[active] && opts[active].scrollIntoView({ block: "nearest" });
+      } };
+    }
+    btn.addEventListener("click", () => (openList && openList.btn === btn ? closeList() : open()));
+    btn.addEventListener("keydown", (e) => {
+      if (!openList && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        open();
+      }
+    });
+  }
+  document.addEventListener("keydown", (e) => openList && openList.keys(e), true);
+  document.addEventListener("pointerdown", (e) => {
+    if (openList && !openList.list.contains(e.target) && !openList.btn.contains(e.target)) closeList();
+  }, true);
+  for (const id of ["sel-project", "sel-worktree", "sel-conversation"]) enhanceSelect($(id));
+
+  // ---------- back: one step at a time, ending at Luna's three bubbles ----------
+  let settingsFromMenu = window.__LUNA_MODE === "settings";
+  // Back: the bubble tucks into Luna, then her three bubbles come out again. The page stays
+  // loaded (hidden), so coming back to the chat is instant and nothing is lost.
+  const goBackToLuna = () => {
+    if (closing || !shown) return;
+    closing = true;
+    closeList();
+    if (reduced.matches) {
+      shown = false;
+      invoke("back_to_menu").catch(() => win.close());
+      return;
+    }
+    // one continuous motion: the bubble sinks into Luna, and halfway through her three
+    // bubbles start popping out, so there's never a gap with nothing on screen
+    bubbleEl.classList.add("settle");
+    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 100);
+    setTimeout(() => {
+      shown = false;
+      invoke("back_to_menu").catch(() => win.close());
+    }, 250);
+  };
+  // Show the bubble as the chat or as Settings. Everything is switched while it's still
+  // invisible (no fades, height set directly), and only then does it pop out of Luna, so
+  // the chat and Settings never show through each other.
+  async function present(mode) {
+    bubbleEl.classList.remove("live", "pop", "closing", "settle");
+    bubbleEl.classList.add("instant");
+    hideCommands();
+    els.context.classList.remove("open");
+    els.summary.setAttribute("aria-expanded", "false");
+    if (mode === "settings") {
+      settingsFromMenu = true;
+      bubbleEl.classList.add("solo-settings");
+      await openSettings();
+    } else {
+      settingsFromMenu = false;
+      bubbleEl.classList.remove("solo-settings");
+      els.settings.hidden = true;
+    }
+    snapHeight();
+    void bubbleEl.offsetWidth;
+    bubbleEl.classList.remove("instant");
+    bubbleEl.classList.add("live");
+    if (!reduced.matches) bubbleEl.classList.add("pop");
+    lastRegion = "";
+    scheduleRegion();
+    if (mode !== "settings") els.input.focus({ preventScroll: true });
+  }
+  bubbleEl.addEventListener("animationend", (e) => {
+    if (e.target === bubbleEl && e.animationName === "pop-in") bubbleEl.classList.remove("pop");
+  });
+  // Shown again from Luna's menu.
+  listen("bubble-show", async (e) => {
+    const p = e.payload || {};
+    closing = false;
+    shown = true;
+    if (p.anchor) setAnchor(p.anchor);
+    await present(p.mode === "settings" ? "settings" : "chat");
+    invoke("mark_read").catch(() => {});
+  });
+  $("btn-back").addEventListener("click", goBackToLuna);
+  listen("open-settings", () => {
+    settingsFromMenu = true;
+    bubbleEl.classList.add("solo-settings");
+    openSettings();
+  });
+
+  // ---------- start ----------
+  (async () => {
+    try { settings = await invoke("get_settings"); } catch (_) {}
+    try { agents = await invoke("get_agents"); } catch (_) {}
+    await loadProjects();
+    const snap = await invoke("get_snapshot");
+    sel = snap.selection;
+    busy = snap.busy;
+    running = snap.running;
+    waiting = (snap.items || []).some((i) => i.role === "permission" && i.meta && i.meta.status === "pending");
+
+    let changed = false;
+    if (!projects.some((p) => p.path === sel.project)) {
+      sel.project = projects[0] ? projects[0].path : "";
+      changed = true;
+    }
+    els.project.value = sel.project;
+    await loadWorktrees();
+    if (!worktrees.some((w) => w.path === sel.worktree)) {
+      sel.worktree = worktrees[0] ? worktrees[0].path : "";
+      sel.conversation = "";
+      changed = true;
+    }
+    const agentInfo = agents.find((a) => a.id === sel.agent);
+    if (!sel.agent || (agentInfo && !agentInfo.available)) {
+      const firstOk = agents.find((a) => a.available);
+      if (firstOk && firstOk.id !== sel.agent) {
+        sel.agent = firstOk.id;
+        sel.conversation = "";
+        changed = true;
+      }
+    }
+    renderWorktrees();
+    renderAgents();
+    await loadConversations();
+    if (changed) {
+      await applySelection();
+    } else {
+      renderAll(snap.items);
+      renderStatus();
+      updateNote();
+    }
+    if (shown) await present(window.__LUNA_MODE === "settings" ? "settings" : "chat");
+    if (!sel.project && !settingsFromMenu) {
+      els.context.classList.add("open");
+      retarget();
+    }
+    invoke("mark_read").catch(() => {});
+  })();
+})();
+</script>
+</body>
+</html>
