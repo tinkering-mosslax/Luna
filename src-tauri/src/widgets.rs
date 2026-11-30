@@ -414,6 +414,8 @@ pub const BRIDGE: &str = r#"
       title: document.title,
       site: location.hostname,
       found,
+      // the site offers "Sign in": you're using it as a guest (ads, nothing of yours)
+      signIn: !!signInLink(),
       media: has ? {
         title: (md && md.title) || "",
         artist: (md && md.artist) || "",
@@ -540,6 +542,18 @@ pub const BRIDGE: &str = r#"
     found = { q, kind: "results", items: playables.map(({ title, sub, art }) => ({ title, sub, art })) };
     report(true);
   }
+  // the site's own "Sign in" (a link or button that says just that)
+  function signInLink() {
+    const all = [...document.querySelectorAll('a, button, [role="button"]')].filter((el) => {
+      const words = clean(el.innerText || el.getAttribute("aria-label") || "");
+      return /^(sign in|log in|sign in with google)$/i.test(words) && shown(el);
+    });
+    return all.find((el) => el.tagName === "A" && el.href) || all[0] || null;
+  }
+  function signIn() {
+    const el = signInLink();
+    if (el) el.click();
+  }
   function pick(i) {
     const p = playables[i];
     if (!p) return;
@@ -565,7 +579,7 @@ pub const BRIDGE: &str = r#"
     document.addEventListener(ev, () => report(), true);
   }
   addEventListener("load", () => { report(true); setTimeout(sendIcon, 1500); });
-  window.__luna = { act, report, search, suggest, pick };
+  window.__luna = { act, report, search, suggest, pick, signIn };
 })();
 "#;
 

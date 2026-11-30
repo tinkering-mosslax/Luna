@@ -1251,6 +1251,7 @@ fn widget_act(app: AppHandle, index: usize, action: String, value: Option<f64>, 
             let q = json!(text.unwrap_or_default().chars().take(200).collect::<String>());
             format!("window.__luna && window.__luna.{action}({q})")
         }
+        "signin" => "window.__luna && window.__luna.signIn()".to_string(),
         "pick" => format!("window.__luna && window.__luna.pick({})", value.filter(|v| v.is_finite()).unwrap_or(0.0) as usize),
         "play" | "pause" | "next" | "prev" | "seek" | "volume" => {
             format!("window.__luna && window.__luna.act({}, {})", json!(action), value.filter(|v| v.is_finite()).unwrap_or(0.0))

@@ -1432,6 +1432,7 @@
           </div>
         </div>
       </div>
+      <div class="w-signin" id="w-signin" hidden><span>Sign in to use your own account</span><button class="btn tiny" id="w-signin-btn">Sign in</button></div>
       <div class="w-vol-row" id="w-vol-row" hidden><label class="volume" aria-label="Volume">${ICON.volume}<input type="range" class="track" id="w-vol" min="0" max="1" step="0.01" /></label></div>
       <form class="w-search" id="w-search" data-luna>
         ${svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>')}
@@ -1502,6 +1503,11 @@
       }
     });
     widget.act = act;
+    // sign in: the site's own sign-in, shown inside Luna; she remembers it like a browser
+    $("w-signin-btn").addEventListener("click", () => {
+      act("signin");
+      setTimeout(openPage, 200);
+    });
     widget.player = true;
     updatePlayer();
   }
@@ -1576,6 +1582,7 @@
     const m = playing;
     const st = widget.info.state;
     renderFound(st && st.found);
+    $("w-signin").hidden = !(st && st.signIn);
     const deck = widgetBody.querySelector(".deck");
     deck.classList.toggle("spinning", !!(m && m.playing));
     deck.classList.toggle("idle", !m);
