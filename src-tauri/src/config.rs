@@ -79,8 +79,6 @@ pub struct Config {
     /// Set once Luna has turned on "Start with Windows" for the first time. After that
     /// the user's own choice is respected.
     pub autostart_initialized: bool,
-    /// Use the browser-drawn cat instead of the lightweight native one (Windows).
-    pub classic_cat: bool,
     /// Luna may hop onto the top of the window you're using.
     pub perch: bool,
     /// Greetings ("Good morning!"), and little reactions.
@@ -115,7 +113,6 @@ impl Default for Config {
             cat_x: None,
             cat_y: None,
             autostart_initialized: false,
-            classic_cat: false,
             perch: true,
             talk_greetings: true,
             talk_agent: true,

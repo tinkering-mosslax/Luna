@@ -918,8 +918,6 @@
     $("set-perch").checked = settings.perch;
     $("set-speed").value = settings.speed;
     setSize(settings.catScale);
-    $("set-classic").checked = settings.classicCat;
-    $("classic-row").hidden = !settings.isWindows;
     $("set-autostart").checked = settings.autostart;
     $("set-autostart").disabled = !settings.isWindows;
     $("set-claude-path").value = settings.claudePath;
@@ -1003,7 +1001,6 @@
       perch: $("set-perch").checked,
       speed: parseFloat($("set-speed").value),
       catScale: chosenSize,
-      classicCat: $("set-classic").checked,
       autostart: $("set-autostart").checked,
       claudePath: $("set-claude-path").value.trim(),
       piPath: $("set-pi-path").value.trim(),

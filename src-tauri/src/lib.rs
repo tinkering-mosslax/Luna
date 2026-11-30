@@ -1551,7 +1551,7 @@ pub fn run() {
             #[allow(unused_mut)]
             let mut native_started = false;
             #[cfg(windows)]
-            if !cfg.classic_cat {
+            {
                 let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
                 let start = cfg.cat_x.zip(cfg.cat_y);
                 let voice = companion.clone();
