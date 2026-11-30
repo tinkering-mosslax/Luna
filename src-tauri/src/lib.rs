@@ -1203,6 +1203,18 @@ fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri::Window, S
         tauri::LogicalSize::new(PAGE_W, PAGE_H - PAGE_BAR),
     )
     .map_err(|e| e.to_string())?;
+    // softly rounded, with only a shadow like her other panels: no coloured outline
+    // (Windows draws one in your accent colour around the window you're using)
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE};
+        let round: u32 = 2; // DWMWCP_ROUND
+        let no_border: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+        unsafe {
+            DwmSetWindowAttribute(hwnd.0 as _, DWMWA_WINDOW_CORNER_PREFERENCE as _, &round as *const u32 as *const _, 4);
+            DwmSetWindowAttribute(hwnd.0 as _, DWMWA_BORDER_COLOR as _, &no_border as *const u32 as *const _, 4);
+        }
+    }
     // click anywhere else and the page tucks away (it keeps playing)
     let w2 = win.clone();
     win.on_window_event(move |e| {
@@ -1270,8 +1282,10 @@ fn widget_page(app: AppHandle, index: usize) -> R<()> {
     let win = web_window(&app, &url, &sc.name)?;
     if let Some((cx, cy, cw, ch, work, _)) = cat_geometry(&app) {
         let sys = util::system_scale();
-        let (x, y, _, _) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys);
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y + (util::system_scale() * 12.0) as i32)));
+        let (x, y, above, _) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys);
+        // a little clear of her (the spot is for a bubble, whose tail reaches down to her)
+        let gap = (8.0 * sys) as i32;
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, if above { y - gap } else { y + gap })));
     }
     // (the widget has already tucked itself away: see `openPage` in chat.js)
     let _ = win.show();
