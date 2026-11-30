@@ -32,6 +32,13 @@ pub fn web_label(url: &str) -> String {
     format!("web-{h:016x}")
 }
 
+/// Is `url` on the same site as the widget's (music.youtube.com and www.youtube.com are;
+/// accounts.google.com isn't)?
+pub fn same_site(url: &str, home: &str) -> bool {
+    let tail = |h: String| h.rsplit('.').take(2).collect::<Vec<_>>().join(".");
+    tail(site_of(url)) == tail(site_of(home))
+}
+
 /// "https://music.youtube.com/?x=1" -> "music.youtube.com".
 pub fn site_of(url: &str) -> String {
     let rest = url.split("://").nth(1).unwrap_or(url);
@@ -680,6 +687,13 @@ mod tests {
                 std::fs::write(format!("{dir}/icon-{}.png", site_of(u)), b).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn knows_when_the_page_has_left_its_site() {
+        assert!(same_site("https://music.youtube.com/watch?v=1", "https://music.youtube.com/"));
+        assert!(same_site("https://www.youtube.com/", "https://music.youtube.com/"));
+        assert!(!same_site("https://accounts.google.com/ServiceLogin", "https://music.youtube.com/"));
     }
 
     #[test]

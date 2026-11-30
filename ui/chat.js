@@ -1508,8 +1508,12 @@
     snapHeight();
   }
 
+  // what a page says only counts while it's on its own site (not on a sign-in page, say)
+  const siteTail = (h) => String(h || "").toLowerCase().split(".").slice(-2).join(".");
+  const onItsSite = (state) => !state || !state.site || !widget.info.widget.url || siteTail(state.site) === siteTail(new URL(widget.info.widget.url).hostname);
   function setPlaying(state) {
     if (!widget) return;
+    if (!onItsSite(state)) state = null;
     widget.info.state = state || null;
     playing = state && state.media ? { ...state.media } : null;
     playingAt = performance.now();

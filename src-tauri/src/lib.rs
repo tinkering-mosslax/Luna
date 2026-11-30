@@ -1231,6 +1231,25 @@ fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri::Window, S
     Ok(win)
 }
 
+/// The page went somewhere else (a sign-in you didn't finish, a link): back to the site,
+/// so the widget's search, player and sign-in work again.
+fn bring_page_home(app: &AppHandle, url: &str) {
+    let label = widgets::web_label(url);
+    let Some(page) = app.get_window(&label).and_then(|w| w.get_webview(&label)) else { return };
+    if let Ok(now) = page.url() {
+        if !widgets::same_site(now.as_str(), url) {
+            if let Ok(home) = url.parse() {
+                let _ = page.navigate(home);
+            }
+            if let Ok(mut m) = WIDGET_STATE.lock() {
+                if let Some(m) = m.as_mut() {
+                    m.remove(&label); // what the other site said doesn't apply
+                }
+            }
+        }
+    }
+}
+
 /// What a widget shows: its name, what it is, and (for sites) what the page last reported.
 #[tauri::command]
 fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
@@ -1239,6 +1258,10 @@ fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
     let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget });
     if let widgets::Widget::Web { url } = &widget {
         let label = widgets::web_label(url);
+        // its page isn't on show: make sure it's on its own site
+        if !app.get_window(&label).and_then(|w| w.is_visible().ok()).unwrap_or(false) {
+            bring_page_home(&app, url);
+        }
         let state = WIDGET_STATE.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(&label).cloned()));
         v["label"] = json!(label);
         v["state"] = state.unwrap_or(serde_json::Value::Null);
@@ -1304,6 +1327,9 @@ fn widget_back(app: AppHandle, label: String) -> R<()> {
     }
     let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
     let k = shortcuts.iter().position(|s| matches!(widget_of(s), widgets::Widget::Web { url } if widgets::web_label(&url) == label));
+    if let Some(widgets::Widget::Web { url }) = k.and_then(|k| shortcuts.get(k)).map(widget_of) {
+        bring_page_home(&app, &url);
+    }
     match k {
         Some(k) => open_bubble(&app, &format!("widget:{k}")),
         None => Ok(()),
