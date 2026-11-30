@@ -807,7 +807,7 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
     radial-gradient(circle, transparent 46%, rgba(255, 255, 255, 0.05) 47%, transparent 48%),
     repeating-radial-gradient(circle, #0b0b0e 0 1.1px, #18181d 1.1px 2.4px);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-  animation: spin 2.4s linear infinite paused;
+  animation: spin 6s linear infinite paused; /* slow and calm: one turn every 6 s */
 }
 .deck.spinning .record { animation-play-state: running; }
 @keyframes spin { to { transform: rotate(1turn); } }
