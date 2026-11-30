@@ -2765,7 +2765,7 @@ mod win {
                 // hover lines look exactly like everything else she says.
                 Words { text: String, rise: f64, opacity: f64 },
                 Dots,
-                Pill { status: Status, text: &'static str, color: [u8; 3] },
+                Pill { status: Status, text: &'static str },
             }
             let over = if let Some(b) = &self.bubble {
                 let t = (now - b.since).as_secs_f64();
@@ -2807,8 +2807,8 @@ mod win {
                 self.hover_line = None;
                 match status {
                     Some(Status::Dots) => Some(Over::Dots),
-                    Some(Status::Alert) => Some(Over::Pill { status: Status::Alert, text: "Reply", color: [10, 132, 255] }),
-                    Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK", color: [232, 150, 22] }),
+                    Some(Status::Alert) => Some(Over::Pill { status: Status::Alert, text: "Reply" }),
+                    Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK" }),
                     None => None,
                 }
             };
@@ -3095,9 +3095,10 @@ mod win {
                             paint_text(&mut cv, &sh, cov, *tw, *th, tx, ty, theme.ink, !self.dark);
                         }
                     }
-                    Over::Pill { color, .. } => {
+                    // monochrome, like everything of hers: the dot is the same ink as the words
+                    Over::Pill { .. } => {
                         let (dxc, dyc) = sh.map(tx + 3.5 * dpi, sh.y + sh.h / 2.0);
-                        paint_dot(&mut cv, dxc, dyc, 3.5 * dpi, color, 1.0);
+                        paint_dot(&mut cv, dxc, dyc, 3.5 * dpi, theme.ink, 1.0);
                         if let Some((cov, tw, th)) = &text_mask {
                             paint_text(&mut cv, &sh, cov, *tw, *th, tx + 12.0 * dpi, ty, theme.ink, !self.dark);
                         }
@@ -3170,7 +3171,7 @@ mod win {
                         (None, None) => paint_icon(&mut cv, icon, b.cx - dx, b.cy - dy, 0.74 * dpi * b.scale, color, b.opacity),
                     }
                     if i == 0 && (self.inputs.unread || self.inputs.waiting) {
-                        let col = if self.inputs.waiting { [232, 150, 22] } else { [10, 132, 255] };
+                        let col = theme.ink;
                         let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
                         paint_dot(&mut cv, bx, by, 3.7 * dpi * b.scale, theme.surface, b.opacity);
                         paint_dot(&mut cv, bx, by, 2.8 * dpi * b.scale, col, b.opacity);

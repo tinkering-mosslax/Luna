@@ -18,12 +18,13 @@
   --hair: rgba(28, 28, 33, 0.075);
   --well: rgba(28, 28, 33, 0.045);
   --well-strong: rgba(255, 255, 255, 0.95);
-  --accent: #0a84ff;
-  --accent-2: #4f6bff;
-  --accent-ink: #fff;
-  --accent-text: #0a6fe0;
-  --danger: #e5484d;
-  --ok: #30a46c;
+  /* monochrome: what's chosen, lit or primary is ink on light, white on dark */
+  --accent: #1c1c21;
+  --accent-2: #3a3a42;
+  --accent-ink: #f3f3f5;
+  --accent-text: #1c1c21;
+  --danger: #1c1c21;
+  --ok: #1c1c21;
   --shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.05);
   /* the bubble has 12 px of window below it (20 at the sides): the shadow fades out
      completely inside that, or the window's edge cuts it off in a hard line */
@@ -63,7 +64,12 @@
     --well-strong: rgba(255, 255, 255, 0.12);
     --shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
     --glass-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.2), 0 3px 9px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.3);
-    --accent-text: #8cc8ff;
+    --accent: #f3f3f5;
+    --accent-2: #cfcfd5;
+    --accent-ink: #141418;
+    --accent-text: #f3f3f5;
+    --danger: #f3f3f5;
+    --ok: #f3f3f5;
     color-scheme: dark;
   }
 }
@@ -212,7 +218,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   background: linear-gradient(160deg, var(--accent), var(--accent-2));
   border-bottom-right-radius: 6px;
   white-space: pre-wrap;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px rgba(10, 132, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px rgba(0, 0, 0, 0.22);
 }
 .msg.assistant {
   align-self: flex-start;
@@ -260,14 +266,14 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .info.warn {
   text-align: left;
   color: var(--text);
-  background: rgba(255, 196, 0, 0.18);
+  background: var(--well-strong);
   border-radius: 12px;
   padding: 7px 10px;
 }
 .error {
   align-self: stretch;
-  color: var(--danger);
-  background: rgba(229, 72, 77, 0.12);
+  color: var(--text);
+  background: var(--well-strong);
   border-radius: 12px;
   padding: 7px 10px;
   font-size: var(--fs-ui);
@@ -329,7 +335,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .btn.primary {
   color: var(--accent-ink);
   background: linear-gradient(160deg, var(--accent), var(--accent-2));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(0, 0, 0, 0.22);
 }
 .btn.danger { color: var(--danger); }
 
@@ -353,8 +359,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .cmd-list .opt { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: baseline; padding: 6px 9px; border-radius: 9px; cursor: pointer; }
 .cmd-list .opt b { font-weight: 700; white-space: nowrap; }
 .cmd-list .opt span { color: var(--muted); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cmd-list .opt.active { background: var(--accent); color: var(--accent-ink); }
-.cmd-list .opt.active span { color: color-mix(in srgb, var(--accent-ink) 80%, transparent); }
+.cmd-list .opt.active { background: var(--well-strong); }
 .cmd-list .note { padding: 7px 9px; color: var(--muted); font-size: var(--fs-small); }
 
 /* ---------- composer ---------- */
@@ -393,7 +398,7 @@ textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflo
   place-items: center;
   color: var(--accent-ink);
   background: linear-gradient(160deg, var(--accent), var(--accent-2));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 8px rgba(10, 132, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 8px rgba(0, 0, 0, 0.22);
   cursor: pointer;
   transition: transform 0.16s var(--move), opacity 0.2s, filter 0.2s, background 0.2s;
 }
@@ -453,7 +458,7 @@ textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflo
   background: currentColor;
   animation: pulse 1.2s ease-in-out infinite;
 }
-.status.ask { color: #d97706; }
+.status.ask { color: var(--text); font-weight: 600; }
 @keyframes pulse { 50% { transform: scale(0.6); opacity: 0.45; } }
 .icon-btn {
   flex: none;
@@ -652,7 +657,7 @@ select option { color: #1d1d22; }
 .agent-pills button[aria-checked="true"] {
   color: var(--accent-ink);
   background: linear-gradient(160deg, var(--accent), var(--accent-2));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(10, 132, 255, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(0, 0, 0, 0.22);
 }
 .agent-pills button:disabled { opacity: 0.4; cursor: not-allowed; }
 .preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
@@ -671,7 +676,7 @@ select option { color: #1d1d22; }
 /* ---------- sections (Settings, the picker): Luna's own layout ----------
    No boxed cards: each section is a quiet heading with a fine rule across, and its rows
    light up softly under the pointer. On/off and pick-one use the same small light Luna
-   uses for her status: lit in her accent colour when it's on or chosen. */
+   uses for her status: lit (white on dark, ink on light) when it's on or chosen. */
 .group-title, .group, .group-note, .sheet-actions { flex: none; } /* the panel scrolls; nothing squashes */
 .group-title {
   display: flex;
@@ -826,8 +831,8 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
   inset: 25%;
   border-radius: 50%;
   overflow: hidden;
-  /* no artwork: Luna's own blue, the colour of her bed */
-  background: radial-gradient(circle at 35% 30%, #3e588c, #263862 70%);
+  /* no artwork: a plain grey label */
+  background: radial-gradient(circle at 35% 30%, #5a5a63, #2c2c33 70%);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
 }
 .label img { width: 100%; height: 100%; object-fit: cover; display: block; }
