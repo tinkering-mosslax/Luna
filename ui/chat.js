@@ -1408,7 +1408,9 @@
       { key: "orca", name: "Orca" },
       { key: "settings", name: "Settings", fixed: true },
     ];
-    const all = builtIn.concat(shortcuts.map((sc) => ({ key: sc.target, name: sc.name || sc.target, sub: sc.name ? sc.target : "", sc })));
+    // (a kind: what it is, and where its file is, in short; a link: where it goes)
+    const sub = (sc) => (sc.kind ? [kindOf(sc.kind) && kindOf(sc.kind).name, shortPath(sc.target)].filter(Boolean).join(" · ") : sc.name ? sc.target : "");
+    const all = builtIn.concat(shortcuts.map((sc) => ({ key: sc.target, name: sc.name || sc.target, sub: sub(sc), sc })));
     const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
     const ordered = order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
     for (const b of ordered) {
@@ -1458,6 +1460,7 @@
       kindsHere = (await invoke("list_kinds")) || kindsHere;
     } catch (_) {}
     chooseKind(kindOf(adding) ? adding : "");
+    renderShortcuts();
   }
   function renderKindPills() {
     const pill = (label, id) => {
@@ -1475,26 +1478,47 @@
     make.addEventListener("click", makeKind);
     $("kind-pills").replaceChildren(pill("Link", ""), ...kindsHere.kinds.map((k) => pill(k.name, k.id)), make);
   }
-  // The fields follow what it is: a link's name and where it goes, or a kind's name and the
-  // file it keeps (filled in with what it suggests, until you change them).
+  // The fields follow what it is. A link: its name, and where it goes. A kind: just its
+  // name; its file is named after it, kept in Documents › Luna (or wherever you choose).
+  let keepIn = ""; // the folder a new kind of bubble's file goes in ("": Luna's usual one)
+  const sepOf = (p) => (p.includes("\\") ? "\\" : "/");
+  // "C:\Users\me\Documents\Luna" -> "Documents › Luna"
+  const shortPath = (p) => String(p || "").split(/[\\/]/).filter(Boolean).slice(-2).join(" › ");
   function chooseKind(id) {
     const name = $("new-shortcut-name"), target = $("new-shortcut-target");
     const was = kindOf(adding), k = kindOf(id);
     if (was && name.value === was.name) name.value = "";
-    if (was && target.value === was.file) target.value = "";
     adding = k ? id : "";
-    if (k) {
-      name.value = name.value || k.name;
-      target.value = target.value || k.file;
-    }
-    target.placeholder = target.title = k ? "Where it keeps its file" : "App, folder, link or app name";
+    if (k && !name.value) name.value = k.name;
+    target.hidden = !!k;
+    const dir = keepIn || kindsHere.keepIn || "";
+    $("keep-line").hidden = !k || !dir;
+    $("keep-line").querySelector("span").textContent = `Kept in ${shortPath(dir)}`;
+    $("keep-line").title = dir;
     renderKindPills();
   }
+  // its file: named after it (made safe for a file name), and not one another bubble keeps
+  function fileFor(k, name) {
+    const dir = keepIn || kindsHere.keepIn, sep = sepOf(dir);
+    const base = (name || k.name).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() || k.name;
+    for (let n = 1; ; n++) {
+      const path = `${dir}${sep}${n > 1 ? `${base} ${n}` : base}${k.ext}`;
+      if (!shortcuts.some((s) => s.target.toLowerCase() === path.toLowerCase())) return path;
+    }
+  }
+  $("keep-change").addEventListener("click", async () => {
+    let dir = null;
+    try {
+      dir = await invoke("pick_folder", { title: "Where it keeps its file" });
+    } catch (_) {}
+    if (dir) keepIn = dir;
+    chooseKind(adding);
+  });
   $("btn-add-shortcut").addEventListener("click", () => {
-    const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
     const name = $("new-shortcut-name").value.trim();
     const k = kindOf(adding);
-    if (!target) return ($("shortcut-cap").textContent = k ? "Say where it keeps its file" : "Add an app, folder or link");
+    const target = k ? fileFor(k, name) : $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
+    if (!target) return ($("shortcut-cap").textContent = "Add an app, folder or link");
     if (shortcuts.length >= maxShortcuts()) return;
     shortcuts.push(k ? { name: name || k.name, target, kind: k.id } : { name, target });
     $("new-shortcut-target").value = "";

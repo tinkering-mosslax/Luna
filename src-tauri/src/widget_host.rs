@@ -503,15 +503,16 @@ pub(crate) fn widget_open_item(app: AppHandle, index: usize, path: String) -> R<
 
 // ---------- kinds of bubble ----------
 
-/// The kinds there are, for "Add a bubble" in Settings, with where a new one's file would
-/// go; and the folder they're in (where you, or an agent, make a new one).
+/// The kinds there are, for "Add a bubble" in Settings, with the ending of the file each
+/// keeps; where bubbles keep their files unless you choose (`keepIn`); and the folder kinds
+/// are in (where you, or an agent, make a new one).
 #[tauri::command]
 pub(crate) fn list_kinds() -> serde_json::Value {
     let kinds: Vec<serde_json::Value> = kinds::list()
         .into_iter()
-        .map(|k| json!({ "id": k.id, "name": k.name, "about": k.about, "file": kinds::default_file(&k) }))
+        .map(|k| json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k) }))
         .collect();
-    json!({ "kinds": kinds, "folder": kinds::dir() })
+    json!({ "kinds": kinds, "keepIn": kinds::keep_dir(), "folder": kinds::dir() })
 }
 
 /// The file bubble `index` keeps (it must be a kind: a link's target is never read here).

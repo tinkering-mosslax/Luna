@@ -28,8 +28,8 @@ pub struct Kind {
     pub name: String,
     /// A line about it, for the gallery in Settings.
     pub about: String,
-    /// The file a new bubble of it keeps (a name: it goes in Documents\Luna unless you
-    /// choose somewhere else).
+    /// The kind of file a bubble of it keeps ("To-do.md": a Markdown file). Each bubble's
+    /// own is named after the bubble, in Documents\Luna unless you choose somewhere else.
     pub file: String,
     /// Bumped when it changes, so a newer one that comes with Luna replaces the old copy.
     pub version: u32,
@@ -138,10 +138,14 @@ pub fn icon(id: &str) -> Option<PathBuf> {
     valid_id(id).then(|| dir().join(id).join("icon.png")).filter(|p| p.is_file())
 }
 
-/// Where a new bubble of this kind keeps its file, unless you choose: Documents\Luna.
-pub fn default_file(kind: &Kind) -> PathBuf {
-    let name = if kind.file.trim().is_empty() { format!("{}.txt", kind.name) } else { kind.file.clone() };
-    dirs::document_dir().unwrap_or_else(crate::util::home_dir).join("Luna").join(name)
+/// Where bubbles keep their files, unless you choose somewhere else: Documents\Luna.
+pub fn keep_dir() -> PathBuf {
+    dirs::document_dir().unwrap_or_else(crate::util::home_dir).join("Luna")
+}
+
+/// The ending of the files a bubble of this kind keeps (".md"; ".txt" if it doesn't say).
+pub fn extension(kind: &Kind) -> String {
+    Path::new(&kind.file).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_else(|| ".txt".into())
 }
 
 /// The address of a kind's page (as the chat's page reaches it on this system).
@@ -280,7 +284,8 @@ mod tests {
         std::fs::create_dir_all(d.join("Not A Kind")).unwrap();
         let names: Vec<String> = list().into_iter().map(|k| k.name).collect();
         assert_eq!(names, vec!["Habits", "To-do list"]);
-        assert!(default_file(&find("habits").unwrap()).ends_with("Luna/Habits.md") || default_file(&find("habits").unwrap()).ends_with(r"Luna\Habits.md"));
+        assert_eq!(extension(&find("habits").unwrap()), ".md");
+        assert_eq!(extension(&Kind::default()), ".txt");
         std::env::remove_var("LUNA_KINDS");
     }
 

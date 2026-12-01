@@ -795,6 +795,9 @@ select option { color: #1d1d22; }
 .item-form .kind-pills { flex: 1 1 100%; }
 .kind-pills .make { color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--hair); } /* an action, not a choice */
 .kind-pills .make svg { width: 12px; height: 12px; margin: 0 4px -1px -2px; }
+.keep-line { flex: 1 1 100%; margin: -2px 2px 0; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair); text-underline-offset: 2px; }
+.link-btn:hover { text-decoration-color: currentColor; }
 .group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */
 
 /* scrollbars: thin, either way, and only there while you point at what scrolls */

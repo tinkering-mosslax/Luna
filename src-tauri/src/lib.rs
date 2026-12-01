@@ -689,16 +689,26 @@ fn take_dropped() -> Vec<String> {
 /// Outside it the window lets the mouse through to whatever is underneath. Also how wide
 /// the bubble is and which side of Luna it's laid out for: she carries the window by them.
 #[tauri::command]
-fn bubble_region(x: f64, y: f64, w: f64, h: f64, width: Option<f64>, side: Option<String>) {
+fn bubble_region(app: AppHandle, x: f64, y: f64, w: f64, h: f64, width: Option<f64>, side: Option<String>) {
     *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y, w, h));
-    // the bubble's width and side as laid out now: Luna carries its window by them
-    let mut p = util::CHAT_PLACE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(bw) = width {
-        p.bubble_w = bw * util::system_scale();
+    // the bubble's width and side as laid out now: Luna carries its window by them, at once
+    let moved = {
+        let mut p = util::CHAT_PLACE.lock().unwrap_or_else(|e| e.into_inner());
+        let was = *p;
+        if let Some(bw) = width {
+            p.bubble_w = bw * util::system_scale();
+        }
+        if let Some(side) = side {
+            p.up = Some(side != "below");
+        }
+        (p.up, p.bubble_w) != (was.up, was.bubble_w)
+    };
+    #[cfg(windows)]
+    if let (true, Some(n)) = (moved, native_cat(&app)) {
+        n.chat_moved();
     }
-    if let Some(side) = side {
-        p.up = Some(side != "below");
-    }
+    #[cfg(not(windows))]
+    let _ = (app, moved);
 }
 
 #[tauri::command]
@@ -712,15 +722,18 @@ fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
     list
 }
 
-/// Windows' own folder picker, for adding a project that isn't in Orca. None if cancelled.
+/// Windows' own folder picker (adding a project that isn't in Orca; where a bubble keeps
+/// its file). None if cancelled.
 #[tauri::command]
-async fn pick_folder() -> Option<String> {
+async fn pick_folder(title: Option<String>) -> Option<String> {
     #[cfg(windows)]
     {
-        rfd::AsyncFileDialog::new().set_title("Add a project").pick_folder().await.map(|f| f.path().to_string_lossy().into_owned())
+        let title = title.unwrap_or_else(|| "Add a project".into());
+        rfd::AsyncFileDialog::new().set_title(title).pick_folder().await.map(|f| f.path().to_string_lossy().into_owned())
     }
     #[cfg(not(windows))]
     {
+        let _ = title;
         None
     }
 }

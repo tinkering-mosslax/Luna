@@ -182,6 +182,9 @@ const EAR_LEN: Duration = Duration::from_millis(260);
 const HOP_LEN: f64 = 0.5;
 /// How long the one-pixel settle after a landing lasts.
 const LAND_SETTLE: Duration = Duration::from_millis(110);
+/// Let go of: how far she drops (at 100%), and how long it takes. A very small drop.
+const LET_GO_DROP: f64 = 9.0;
+const LET_GO_FALL: f64 = 0.13;
 /// Held up: where her scruff is (sprite pixels, facing right), and how long she takes to
 /// settle there from wherever you took hold of her.
 const SCRUFF: (f64, f64) = (13.5, 0.5);
@@ -551,7 +554,8 @@ impl Brain {
         self.next_decision = now + self.secs(6.0, 14.0);
     }
 
-    /// Let go while moving: a quick flick sends her gliding; a gentle release just drops her.
+    /// Let go while moving: a quick flick sends her gliding; a gentle release drops her, a
+    /// little, the way a cat let go of does (onto a window's top edge if she's over one).
     pub fn release(&mut self, now: Instant, w: &World, velocity: (f64, f64)) {
         self.hold = None;
         self.swing = 0.0;
@@ -568,7 +572,25 @@ impl Brain {
             self.next_decision = now + self.secs(6.0, 14.0);
         } else {
             self.drop_at(now, w);
+            if self.on.is_none() {
+                self.fall_a_little(now, w);
+            }
         }
+    }
+
+    /// A short fall (gravity: slow, then quicker) to where she lands, with the landing she
+    /// always has (a puff of dust, a pixel's settle). Already on the ground: just the landing.
+    fn fall_a_little(&mut self, now: Instant, w: &World) {
+        let a = Self::screen_of(self.pos, w);
+        let floor = a.y + a.h - w.size.1;
+        let to = (self.pos.0, (self.pos.1 + LET_GO_DROP * w.dpi).min(floor));
+        let d = to.1 - self.pos.1;
+        if d < 1.0 {
+            self.land(now);
+            return;
+        }
+        // y = from + d·t² (a quarter of the drop as the "height" turns the arc into a fall)
+        self.motion = Motion::Jump(Jump { from: self.pos, to, t0: now, dur: LET_GO_FALL, height: d / 4.0, onto: None });
     }
 
     pub fn set_hover(&mut self, on: bool, now: Instant) {
@@ -1982,6 +2004,10 @@ mod win {
         }
         /// The chat bubble window to carry along with her (0 to stop).
         /// Carry her chat's window (placed by `chat_spot`: see-through, for any size).
+        /// Her chat's page changed side or size: she carries its window anew at once.
+        pub fn chat_moved(&self) {
+            self.wake();
+        }
         pub fn attach_bubble(&self, hwnd: isize, size: (i32, i32)) {
             self.attach_window(hwnd, size, 0);
             self.chat_attached.store(hwnd != 0, Ordering::SeqCst);
@@ -2585,6 +2611,38 @@ mod win {
             from + (to - from) * smoothstep(t)
         }
 
+        /// Carry the window she's carrying (her chat, a site's page) on her: every frame, not
+        /// only when she's redrawn (its page may change side or size while she sits still).
+        fn carry(&mut self, base_x: i32, base_y: i32, cw: i32, ch: i32) {
+            let bh = self.shared.bubble_hwnd.load(Ordering::SeqCst);
+            if bh == 0 {
+                self.carried_above = None;
+            } else {
+                let (bw_, bh_, gap) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0, 0));
+                if bw_ > 0 {
+                    let a = self.area;
+                    let (cat, work) = ((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32));
+                    let (x, y, above) = if self.shared.chat_attached.load(Ordering::SeqCst) {
+                        // her chat: on the side its page is laid out for, the bubble kept on screen
+                        let (place, s) = (crate::util::chat_place(), crate::util::system_scale());
+                        let up = place.up.unwrap_or_else(|| crate::util::chat_side(cat, work, s, None));
+                        let (x, y, _, _) = crate::util::chat_spot(cat, work, s, (bw_ as f64, bh_ as f64), place.bubble_w, up);
+                        (x, y, up)
+                    } else {
+                        crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64)
+                    };
+                    self.carried_above = Some(above);
+                    let y = if above { y - gap } else { y + gap };
+                    if (x, y, bh) != self.bubble_last {
+                        self.bubble_last = (x, y, bh);
+                        unsafe {
+                            SetWindowPos(bh as HWND, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                        }
+                    }
+                }
+            }
+        }
+
         fn fading(&self, now: Instant) -> bool {
             now - self.fade_from.1 < Duration::from_millis(if self.leaving.is_some() { 720 } else { 320 })
         }
@@ -2600,7 +2658,7 @@ mod win {
             let room_above = cy as f64 - 8.0 * ui - d - 20.0 * ui >= a.y;
             // the other side of her from her open chat (or a site's page), never over it;
             // either side of her when there's no room there
-            let (above, beside_her) = match self.carried_above {
+            let (above, beside_her) = match self.carried_above.filter(|_| self.inputs.chat_open) {
                 Some(true) => (false, !room_below),
                 Some(false) => (true, !room_above),
                 None => (!room_below, false),
@@ -3171,6 +3229,7 @@ mod win {
             // a status pill fading in changes every frame for a moment
             let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
             let key = (view.clone(), format!("{sig}|{status_fade}|{}|{}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
+            self.carry(base_x, base_y, cw, ch);
             if self.last_key.as_ref() == Some(&key) {
                 return;
             }
@@ -3537,33 +3596,6 @@ mod win {
                 let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: fade, AlphaFormat: AC_SRC_ALPHA as u8 };
                 UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA);
                 ReleaseDC(std::ptr::null_mut(), screen);
-            }
-            let bh = self.shared.bubble_hwnd.load(Ordering::SeqCst);
-            if bh == 0 {
-                self.carried_above = None;
-            } else {
-                let (bw_, bh_, gap) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0, 0));
-                if bw_ > 0 {
-                    let a = self.area;
-                    let (cat, work) = ((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32));
-                    let (x, y, above) = if self.shared.chat_attached.load(Ordering::SeqCst) {
-                        // her chat: on the side its page is laid out for, the bubble kept on screen
-                        let (place, s) = (crate::util::chat_place(), crate::util::system_scale());
-                        let up = place.up.unwrap_or_else(|| crate::util::chat_side(cat, work, s, None));
-                        let (x, y, _, _) = crate::util::chat_spot(cat, work, s, (bw_ as f64, bh_ as f64), place.bubble_w, up);
-                        (x, y, up)
-                    } else {
-                        crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64)
-                    };
-                    self.carried_above = Some(above);
-                    let y = if above { y - gap } else { y + gap };
-                    if (x, y, bh) != self.bubble_last {
-                        self.bubble_last = (x, y, bh);
-                        unsafe {
-                            SetWindowPos(bh as HWND, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-                        }
-                    }
-                }
             }
             if let Ok(mut r) = self.shared.rect.lock() {
                 let a = self.area;
@@ -4327,6 +4359,38 @@ mod tests {
             b.tick(now, &i, &w);
         }
         assert_eq!(b.pos, (700.0, 120.0));
+    }
+
+    #[test]
+    fn let_go_of_she_drops_a_little_and_lands_with_a_puff() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((500.0, 300.0), t0, 5);
+        let i = inputs();
+        let w = world(None, None);
+        b.start_drag(t0);
+        b.hold(t0, (720.0, 130.0));
+        b.tick(t0 + Duration::from_millis(400), &i, &w);
+        let held = b.pos;
+        b.release(t0 + Duration::from_millis(400), &w, (0.0, 0.0));
+        let mut now = t0 + Duration::from_millis(400);
+        let mut ys = vec![];
+        let mut said = vec![];
+        for _ in 0..30 {
+            now += Duration::from_millis(16);
+            said.extend(b.tick(now, &i, &w));
+            ys.push(b.pos.1);
+        }
+        let dropped = b.pos.1 - held.1;
+        assert!((dropped - 9.0).abs() < 0.01 && b.pos.0 == held.0, "a very small drop, straight down: {dropped}");
+        assert!(ys.windows(2).all(|p| p[1] >= p[0]), "only down");
+        assert!(said.contains(&Moment::Landed) && b.dust.len() >= 2, "and lands, with a puff of dust");
+        assert!(matches!(b.motion, Motion::Still));
+        // let go on the ground: no further to fall, just the landing
+        let mut b = Brain::new((500.0, 1040.0 - w.size.1), t0, 5);
+        b.start_drag(t0);
+        b.release(t0, &w, (0.0, 0.0));
+        assert_eq!(b.pos.1, 1040.0 - w.size.1);
+        assert!(b.dust.len() >= 2);
     }
 
     #[test]
