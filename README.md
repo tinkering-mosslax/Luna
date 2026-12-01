@@ -6,6 +6,9 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Rest the pointer on Luna (or click her) and three round bubbles pop out of her: **Chat** (with Pi or your
   chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
   or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
+- Every bubble you look around in (the chat, Settings, a to-do list or any kind's page) is
+  the size you make it: drag its far edge or its sides; double-click an edge for its own
+  size again. A site's player and a question to approve are just as big as what they show.
 - Settings → Bubbles shows her menu as it is: drag a bubble to move it, tap one to see
   it (and remove it, or add it back), + to add one from a gallery (each kind asks just one
   thing).
@@ -25,7 +28,8 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   (Daily, Weekdays, Weekly, Monthly: type "every day", or pick it from its row): ticked,
   it's done for now, says when it's back, and Luna brings it back unticked the next time
   round. Her menu bubble shows how many are left, and now and then she mentions it ("3
-  left for today."). Type "Call Sam by 5pm" and it has a time: Luna mentions it an hour before, swats at your
+  left for today."). To-dos for today without a time she mentions in the morning ("Today:
+  Stretch and Read.") and, if any are left, in the evening. Type "Call Sam by 5pm" and it has a time: Luna mentions it an hour before, swats at your
   pointer (ears back) ten minutes before and when it's due, and shows "Due" until it's
   done, whether the list is open or not. Tick one
   off and she knocks it off the list with a paw; the last one, she hops. **Make your own**

@@ -45,16 +45,9 @@
     hop: () => post({ op: "hop" }),
   });
 
-  // how tall it is, so her bubble fits it (it scrolls inside when it's taller than that)
-  let lastH = 0;
-  const size = () => {
-    const h = Math.ceil(document.documentElement.getBoundingClientRect().height);
-    if (h !== lastH) post({ op: "size", data: (lastH = h) });
-  };
-  new ResizeObserver(size).observe(document.documentElement);
-  // Tabs: one raised pill that flows from the tab you were on to the one you're on (its
-  // leading edge first, the other following), on any `.tabs` row: buttons with
-  // aria-selected (or aria-checked) "true" on the one you're on. Drawn by kit.css.
+  // Tabs: one raised pill that moves from the tab you were on to the one you're on (it draws
+  // in, glides over and grows back), on any `.tabs` row: buttons with aria-selected (or
+  // aria-checked) "true" on the one you're on. Drawn by kit.css.
   const markTabs = () => {
     for (const row of document.querySelectorAll(".tabs")) {
       const on = row.querySelector(':scope > [aria-selected="true"], :scope > [aria-checked="true"]');
@@ -62,8 +55,7 @@
       if (!on) continue;
       const [l, r] = [on.offsetLeft, on.offsetLeft + on.offsetWidth];
       const was = parseFloat(row.style.getPropertyValue("--mark-l"));
-      // moving right, its right edge leads; moving left, its left edge
-      row.dataset.lead = l > was ? "r" : "l";
+      if (row.dataset.moves !== undefined && Math.abs(l - was) > 0.5) row.dataset.hop = row.dataset.hop === "a" ? "b" : "a";
       row.style.setProperty("--mark-l", `${l}px`);
       row.style.setProperty("--mark-r", `${r}px`);
       if (!row.dataset.moves) requestAnimationFrame(() => requestAnimationFrame(() => (row.dataset.moves = "")));

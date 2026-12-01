@@ -18,6 +18,13 @@
 //!
 //! Her "Due" bubble, or Luna herself while she's frantic, opens the list it's on.
 //!
+//! A to-do without a time has no moment to be minded at, so Luna minds the day instead:
+//! the ones for today (those that repeat daily, or on a weekday, on one) she mentions once
+//! in the morning ("Today: Stretch and Read."), and whatever is still left of them once in
+//! the evening ("Still to do today: Read."). The rest she mentions now and then, with
+//! what's left on your lists (see `lists` and companion.rs). Give one a day ("by friday")
+//! and it's minded like any other: that morning, and "Due" once the day is over.
+//!
 //! A to-do can repeat, written before its time: (every day), (every weekday), (every
 //! week) or (every month).
 //!
@@ -317,6 +324,8 @@ const MORNING: u32 = 9;
 #[derive(Default)]
 pub struct Minder {
     told: HashMap<String, Stage>,
+    /// The days she's already mentioned today's to-dos without a time: morning, evening.
+    mentioned: [Option<NaiveDate>; 2],
 }
 
 impl Minder {
@@ -385,6 +394,53 @@ fn stage_of(d: &Due, now: NaiveDateTime) -> Option<Stage> {
     }
 }
 
+// ---------- the day's to-dos without a time ----------
+
+/// When she mentions today's to-dos without a time: from this hour in the morning (until
+/// noon: she doesn't bring up the morning's list in the afternoon), and from this hour in
+/// the evening (until midnight).
+const DAY_STARTS: u32 = 9;
+const EVENING: u32 = 19;
+
+/// Today's to-dos that have no time: the ones that repeat daily, or on a weekday, on one.
+pub fn untimed_today(list: &str, today: NaiveDate) -> Vec<String> {
+    list.lines()
+        .filter_map(todo)
+        .filter(|t| !t.done && t.by.is_none() && (t.repeat == Some(Repeat::Day) || (t.repeat == Some(Repeat::Weekday) && is_weekday(today))))
+        .map(|t| t.words.to_string())
+        .collect()
+}
+
+/// "Stretch", "Stretch and Read", "Stretch, Read and 2 more".
+fn and_more(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    }
+}
+
+impl Minder {
+    /// What she says about today's to-dos without a time (`left`), if it's time to: once in
+    /// the morning, and once in the evening if any are still left.
+    pub fn day(&mut self, left: &[String], now: NaiveDateTime) -> Option<String> {
+        let (hour, today) = (now.hour(), now.date());
+        let (part, words) = if (DAY_STARTS..12).contains(&hour) {
+            (0, format!("Today: {}.", and_more(left)))
+        } else if hour >= EVENING {
+            (1, format!("Still to do today: {}.", and_more(left)))
+        } else {
+            return None;
+        };
+        if left.is_empty() || self.mentioned[part] == Some(today) {
+            return None;
+        }
+        self.mentioned[part] = Some(today);
+        Some(words)
+    }
+}
+
 // ---------- minding them while Luna runs ----------
 
 static MINDER: Mutex<Option<Minder>> = Mutex::new(None);
@@ -411,17 +467,25 @@ pub fn check(app: &AppHandle) {
     let mut list: Vec<(usize, Due)> = vec![];
     let mut counts = vec![0; shortcuts.len()];
     let mut lists = vec![];
+    let mut for_today = vec![];
     for (k, sc) in shortcuts.iter().enumerate() {
         let Some(kind) = crate::kinds::find(&sc.kind).filter(|k| k.reminders == "checklist") else { continue };
         let text = today(std::path::Path::new(sc.target.trim().trim_matches('"'))).map(|f| f.text).unwrap_or_default();
         let l = left(if sc.name.is_empty() { &kind.name } else { &sc.name }, &text, now.date());
         counts[k] = l.all;
         lists.push(l);
+        for_today.extend(untimed_today(&text, now.date()));
         list.extend(deadlines(&text, now.date()).into_iter().map(|d| (k, d)));
     }
     n.set_left(counts);
     *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = lists.into_iter().filter(|l| l.all > 0).collect();
-    let (nudges, due) = MINDER.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Minder::default).check(&list, now);
+    let (nudges, due) = {
+        let mut m = MINDER.lock().unwrap_or_else(|e| e.into_inner());
+        let m = m.get_or_insert_with(Minder::default);
+        let (mut nudges, due) = m.check(&list, now);
+        nudges.extend(m.day(&for_today, now).map(Nudge::Say));
+        (nudges, due)
+    };
     *DUE.lock().unwrap_or_else(|e| e.into_inner()) = due.as_ref().map(|d| d.0);
     n.set_due(due.map(|d| d.1));
     // (never in your face while you're presenting or in a full-screen app; her chat being
@@ -502,6 +566,23 @@ mod tests {
         // its words and time, read the same everywhere
         let t = todo("  - [x] Water the plants (every week, done 2026-12-01) (by 18:00)").unwrap();
         assert_eq!((t.words, t.repeat, t.done_on, t.by), ("Water the plants", Some(Repeat::Week), Some(day(1)), Some("18:00")));
+    }
+
+    #[test]
+    fn todays_to_dos_without_a_time_are_mentioned_morning_and_evening() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(); // a Saturday
+        let list = "- [ ] Stretch (every day)\n- [ ] Standup (every weekday)\n- [ ] Water (every day) (by 15:00)\n- [x] Read (every day, done 2026-12-05)\n- [ ] Call Sam\n";
+        assert_eq!(untimed_today(list, day), vec!["Stretch".to_string()], "not the weekday one on a Saturday, nor timed, done or one-off ones");
+        assert_eq!(untimed_today(list, day + Span::days(2)), vec!["Stretch".to_string(), "Standup".into()]);
+        let mut m = Minder::default();
+        let three: Vec<String> = ["Stretch", "Standup", "Read", "Plants"].map(String::from).to_vec();
+        assert_eq!(m.day(&three, at("2026-12-07 08:00")), None, "not before the day starts");
+        assert_eq!(m.day(&three, at("2026-12-07 09:05")).as_deref(), Some("Today: Stretch, Standup and 2 more."));
+        assert_eq!(m.day(&three, at("2026-12-07 10:00")), None, "once");
+        assert_eq!(m.day(&three[..1], at("2026-12-07 15:00")), None, "not in the afternoon");
+        assert_eq!(m.day(&three[..2], at("2026-12-07 19:30")).as_deref(), Some("Still to do today: Stretch and Standup."));
+        assert_eq!(m.day(&[], at("2026-12-08 19:30")), None, "nothing left: nothing to say");
+        assert_eq!(m.day(&three[..1], at("2026-12-08 13:00")), None, "a morning missed isn't said in the afternoon");
     }
 
     #[test]

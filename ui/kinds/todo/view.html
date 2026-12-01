@@ -21,7 +21,9 @@
   last one in a tab: she hops, and says so.
 -->
 <style>
+  /* the tabs at the top, the box at the bottom (like her chat), the list between them */
   body { display: flex; flex-direction: column; gap: 8px; }
+  #tab-bar, #tab-options, .add, .when-line { flex: none; }
   .tabs svg { width: 12px; height: 12px; align-self: center; margin-right: -2px; }
   .tabs .new { color: var(--muted); padding: 4px 9px; }
   .tabs .field { width: 120px; padding: 3px 9px; flex: none; }
@@ -45,7 +47,7 @@
   /* changing tabs: the list comes in from the side the tab is on */
   @keyframes page-from-right { from { opacity: 0; transform: translateX(14px); } }
   @keyframes page-from-left { from { opacity: 0; transform: translateX(-14px); } }
-  #page { display: flex; flex-direction: column; gap: 8px; }
+  #page { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
   #page.from-right { animation: page-from-right 0.3s var(--move); }
   #page.from-left { animation: page-from-left 0.3s var(--move); }
 

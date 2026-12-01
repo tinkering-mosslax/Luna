@@ -9,6 +9,8 @@
 /* out of sight until her colours arrive (a moment), so it never shows in the wrong ones */
 html:not([data-luna]) { visibility: hidden; }
 html { background: transparent; color: var(--text); font: 500 var(--fs-ui, 14px) / 1.45 "Manrope", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+/* the page fills her bubble (its size is yours to change): lay it out in the window's height */
+html, body { height: 100%; }
 body { margin: 0; padding: 0 14px 14px; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; } /* hidden stays hidden, whatever it's laid out as */
@@ -33,17 +35,20 @@ small, .small { font-size: var(--fs-small, 12.5px); }
 .btn.small { padding: 3px 9px; font-size: var(--fs-small, 12.5px); }
 
 /* tabs: a row of pills, the one you're on raised (like her size chips); it scrolls
-   sideways when there are many. The raised pill is one shape that flows from tab to tab
-   (kit.js keeps its edges, --mark-l and --mark-r, on the one you're on): the edge in the
-   direction it's going leads, the other follows a beat behind, so it stretches a little
-   and settles. */
+   sideways when there are many. The raised pill is one shape that moves from tab to tab
+   (kit.js keeps its edges, --mark-l and --mark-r, on the one you're on): it draws in as it
+   leaves, glides over, and grows back to full size as it arrives. */
 @property --mark-l { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @property --mark-r { syntax: "<length>"; inherits: true; initial-value: 0px; }
 .tabs { position: relative; isolation: isolate; display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--hair); overflow-x: auto; scrollbar-width: none; }
 .tabs::before { content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: var(--mark-l); width: calc(var(--mark-r) - var(--mark-l)); border-radius: 8px; background: var(--well-strong); box-shadow: var(--shadow); opacity: 0; transition: opacity 0.2s var(--move); pointer-events: none; }
 .tabs.marked::before { opacity: 1; }
-.tabs[data-moves]::before { transition: --mark-l 0.42s var(--move) 0.05s, --mark-r 0.32s var(--move), opacity 0.2s var(--move); }
-.tabs[data-moves][data-lead="l"]::before { transition: --mark-l 0.32s var(--move), --mark-r 0.42s var(--move) 0.05s, opacity 0.2s var(--move); }
+.tabs[data-moves]::before { transition: --mark-l 0.4s var(--move), --mark-r 0.4s var(--move), opacity 0.2s var(--move); }
+/* (two names for the same motion, so each move starts it afresh) */
+.tabs[data-moves][data-hop="a"]::before { animation: tab-hop-a 0.4s var(--move); }
+.tabs[data-moves][data-hop="b"]::before { animation: tab-hop-b 0.4s var(--move); }
+@keyframes tab-hop-a { 0% { transform: none; } 40% { transform: scale(0.8, 0.7); } 100% { transform: none; } }
+@keyframes tab-hop-b { 0% { transform: none; } 40% { transform: scale(0.8, 0.7); } 100% { transform: none; } }
 .tabs > button { flex: none; display: inline-flex; align-items: baseline; gap: 6px; border: 0; border-radius: 8px; padding: 4px 11px; background: none; color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; transition: color 0.24s var(--move), transform 0.16s var(--move); }
 .tabs > button:hover, .tabs > [aria-selected="true"], .tabs > [aria-checked="true"] { color: var(--text); }
 .tabs > button:active { transform: scale(0.96); }

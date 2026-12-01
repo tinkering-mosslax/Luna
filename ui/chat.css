@@ -136,10 +136,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .grip[data-edge="nw"] { left: -7px; cursor: nwse-resize; }
 .grip[data-edge="ne"] { right: -7px; cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="n"] { top: auto; bottom: -7px; }
-/* nothing to size while it's just the box (nothing said yet), or showing a widget or an
-   approval (those are as tall as what they show) */
-.bubble.compact:not(:has(.sheet.open, #settings:not([hidden]))) .grip,
-.bubble:has(.fit:not([hidden])) .grip { display: none; }
+/* nothing to size on a site's player or a question to approve (they're as tall as what
+   they show) */
+.bubble:has(.fit:not([hidden]):not(.fills)) .grip { display: none; }
 [data-side="below"] .grip:is([data-edge="nw"], [data-edge="ne"]) { top: auto; bottom: -7px; }
 [data-side="below"] .grip[data-edge="nw"] { cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="ne"] { cursor: nwse-resize; }
@@ -618,6 +617,8 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 /* a widget is as tall as what it shows, against Luna's side like the chat */
 .fit { top: auto; bottom: 0; max-height: 100%; }
 [data-side="below"] .fit { top: 0; bottom: auto; }
+/* ...and a bubble's page takes the bubble's size */
+.fit.fills { top: 0; bottom: 0; }
 /* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */
 .sheet-head {
   display: grid;
@@ -640,11 +641,11 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   padding: 4px 9px 4px 3px;
   border-radius: 8px;
   cursor: pointer;
-  transition: background 0.2s, transform 0.16s var(--move);
+  transition: opacity 0.2s var(--move), transform 0.16s var(--move);
 }
-.back-btn svg { width: 16px; height: 16px; stroke-width: 2.2; }
-.back-btn:hover { background: var(--well); }
-.back-btn svg { transition: transform 0.16s var(--move); }
+/* no box of its own: pointed at, it dims a touch and its arrow leans back */
+.back-btn:hover { opacity: 0.72; }
+.back-btn svg { width: 16px; height: 16px; stroke-width: 2.2; transition: transform 0.16s var(--move); }
 .back-btn:hover svg { transform: translateX(-1.5px); }
 .back-btn:active { transform: scale(0.95); transition-duration: 0.08s; }
 .sheet-body, .context .picker {
@@ -820,7 +821,7 @@ select option { color: #1d1d22; }
 .card-form { display: flex; gap: 6px; align-items: center; }
 .card-form .field { flex: 1; min-width: 0; background: var(--surface); }
 .back-link { display: grid; place-items: center; width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
-.back-link:hover { color: var(--text); background: var(--hair); }
+.back-link:hover { color: var(--text); }
 .back-link svg { width: 14px; height: 14px; }
 /* adding one: what a bubble can be, as tiles */
 .tiles { display: grid; grid-template-columns: 1fr; gap: 4px; }
@@ -956,9 +957,9 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .approve-body .perm { animation: none; }
 .widget-body { flex: 0 1 auto; min-height: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .widget-empty { color: var(--muted); font-size: var(--fs-ui); padding: 6px 2px 2px; }
-/* a kind of bubble: its page, as tall as it is (the page has the padding) */
-.widget-body:has(> .kind-frame) { padding: 0; }
-.kind-frame { display: block; flex: none; width: 100%; height: 0; border: 0; background: transparent; }
+/* a kind of bubble: its page, filling the bubble (the page has the padding) */
+.widget-body:has(> .kind-frame) { flex: 1; padding: 0; }
+.kind-frame { display: block; flex: 1; width: 100%; border: 0; background: transparent; }
 .widget-empty strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 2px; }
 .widget-actions { display: flex; justify-content: flex-end; gap: 8px; }
 

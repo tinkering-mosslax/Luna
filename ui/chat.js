@@ -394,10 +394,11 @@
     return box;
   }
 
-  // Nothing said yet: the bubble is just the input, a small thought balloon above Luna.
+  // Nothing said yet: the bubble is just the input, a small thought balloon above Luna
+  // (until you size it: then it's the size you made it).
   function setCompact() {
     const has = els.messages.firstElementChild;
-    bubbleEl.classList.toggle("compact", !has);
+    bubbleEl.classList.toggle("compact", !has && !grown);
   }
 
   function renderAll(list) {
@@ -1052,6 +1053,7 @@
     if (p.kind === "reset") {
       sel = p.snapshot.selection;
       busy = p.snapshot.busy;
+      grown = false; // another conversation: just the box again, until something's said
       renderAll(p.snapshot.items);
       renderStatus();
     }
@@ -1085,11 +1087,14 @@
   const sheetOpen = () => pickerOpen() || !els.settings.hidden;
   const widgetBody = $("widget-body");
   const TAIL = 11, GAP = 12, TOP = 20, EDGE = 20;
-  // The chat's size is yours: drag its far edge or its sides (double-click one for its own
-  // size again). Once something's been said it's that size (as much of it as the screen has
-  // room for on her side: `room`); the window around it is a see-through stage for any size.
+  // The bubble's size is yours: drag its far edge or its sides (double-click one for its own
+  // size again). The chat once something's been said (or once you've sized it), Settings
+  // and a bubble's page are that size (as much of it as the screen has room for on her side:
+  // `room`); a site's player and a question to approve are as big as what they show. The
+  // window around it is a see-through stage for any size.
   const SIZE = { w: 340, h: 488 }, MIN = { w: 300, h: 260 };
   let size = { ...SIZE }, anchor = { side: "above", tail: 0, room: Infinity }, sizing = false, stretch = { w: 0, h: 0 };
+  let grown = false; // sized while it's just the box: it takes your size until it's put away
   const limitW = () => window.innerWidth - 2 * EDGE;
   const limitH = () => Math.min(window.innerHeight - GAP - TOP, (anchor.room || Infinity) - GAP - 8);
   const maxH = () => Math.max(120, Math.min(size.h, limitH()) + stretch.h);
@@ -1107,10 +1112,11 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   let W = 0, VW = 0;
   function want() {
-    // a widget is as tall as what it shows; Settings and the picker take the full height
-    const fit = [els.widget, els.approve].find((x) => !x.hidden);
+    // a site's player and a question are as tall as what they show; Settings, the picker
+    // and a bubble's page take your size
+    const fit = [els.widget, els.approve].find((x) => !x.hidden && !x.classList.contains("fills"));
     if (fit) return Math.min(maxH(), fit.offsetHeight);
-    return Math.min(maxH(), sheetOpen() ? maxH() : contentEl.offsetHeight);
+    return Math.min(maxH(), sheetOpen() || !els.widget.hidden ? maxH() : contentEl.offsetHeight);
   }
   // jump straight to the right height (while out of sight)
   function snapHeight() {
@@ -1279,6 +1285,10 @@
           moved = true;
           sizing = true;
           bubbleEl.classList.add("sizing");
+          if (!grown) {
+            grown = true;
+            setCompact();
+          }
         }
         let w = from.w, h = from.h;
         if (edges.includes("e")) w += 2 * (ev.clientX - x0);
@@ -2285,6 +2295,7 @@
     widgetPoll = widgetTick = 0;
     widget = null;
     els.widget.hidden = true;
+    els.widget.classList.remove("fills");
   }
   async function openWidget(index, justSignedIn = false) {
     closeWidget();
@@ -2776,6 +2787,7 @@
     frame.src = widget.info.widget.url;
     Object.assign(widget, { frame, stamp: 0 });
     widgetBody.replaceChildren(frame);
+    els.widget.classList.add("fills"); // a page takes the bubble's size (yours to change)
     const w = widget;
     widgetPoll = setInterval(() => shown && widget === w && keptChanged(w), 1000);
   }
@@ -2796,7 +2808,6 @@
     else if (m.op === "write") answer(invoke("widget_write", { index: w.index, text: String(m.data) }).then((s) => void (w.stamp = s)));
     else if (m.op === "say") showNote(String(m.data).slice(0, 160), 3500);
     else if (m.op === "hop") invoke("widget_hop").catch(() => {});
-    else if (m.op === "size") w.frame.style.height = `${Math.max(0, Math.ceil(+m.data) || 0)}px`;
     else if (m.op === "key" && m.data === "Escape") goBackToLuna();
   });
   async function keptChanged(w) {
@@ -2930,6 +2941,8 @@
     }
     closing = false;
     shown = true;
+    grown = false;
+    setCompact();
     if (p.anchor) setAnchor(p.anchor);
     await present(p.mode || "chat");
     invoke("mark_read").catch(() => {});

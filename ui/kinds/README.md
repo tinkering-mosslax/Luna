@@ -46,7 +46,9 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
 
 ## view.html
 
-A normal web page, shown in Luna's bubble. Before your page runs, Luna puts in her kit:
+A normal web page, filling Luna's bubble (whatever size you've made it: lay it out in the
+window's height, with anything long scrolling inside). Before your page runs, Luna puts in
+her kit:
 
 - her look: her font and colours (light and dark), and ready-made pieces: `.rows` (a list),
   `.tabs` (a row of pill tabs: buttons with `aria-selected="true"` on the one you're on),
