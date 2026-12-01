@@ -517,16 +517,32 @@ fn chat_rooms(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64) -> 
     ((cy as f64 + 2.0 * s - wy as f64) / s, ((wy + wh) as f64 - ((cy + ch) as f64 - 2.0 * s)) / s)
 }
 
-/// Which side of her the chat belongs on. It stays on the side it's on while that has room
-/// for a good chat (so carrying her about doesn't flip it); otherwise above her when there's
-/// room for one there, or wherever there's more.
+/// Which side of her the chat belongs on: towards the middle of the screen. In its bottom
+/// half, above her; in its top half, below her. Carried across the middle, it goes across
+/// once she's a little past it (so it doesn't flicker as she passes). A side with too little
+/// room for a chat (a very short screen) gives way to the other.
 pub fn chat_side(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64, now: Option<bool>) -> bool {
     let (above, below) = chat_rooms(cat, work, s);
-    match now {
-        Some(up) if (if up { above } else { below }) >= 300.0 => up,
-        _ => above >= 320.0 || above >= below,
+    let (_, cy, _, ch) = cat;
+    let (_, wy, _, wh) = work;
+    // how far below the middle of the screen her middle is (the page's pixels)
+    let past = ((cy as f64 + ch as f64 / 2.0) - (wy as f64 + wh as f64 / 2.0)) / s;
+    let up = match now {
+        Some(up) if past.abs() < CHAT_SIDE_MARGIN => up,
+        _ => past >= 0.0,
+    };
+    let room = |up: bool| if up { above } else { below };
+    if room(up) < CHAT_MIN_ROOM && room(!up) > room(up) {
+        !up
+    } else {
+        up
     }
 }
+
+/// How far past the middle of the screen she goes before her chat crosses to her other
+/// side, and the least room a chat needs on a side (the page's pixels).
+const CHAT_SIDE_MARGIN: f64 = 60.0;
+const CHAT_MIN_ROOM: f64 = 280.0;
 
 /// Where the chat's window goes (physical px): a see-through stage `win` big, with the
 /// bubble (`bubble_w` wide) in the middle of it. It's centred on her head, and only held
@@ -619,13 +635,19 @@ mod exe_in_tests {
         assert!(!chat_side(top, work, 1.0, None));
         let (_, y, _, room) = chat_spot(top, work, 1.0, (680.0, 900.0), 340.0, false);
         assert_eq!((y, room.round()), (118, 922.0));
-        // carried about, it keeps its side while that has room for a good chat
-        let mid = (800, 520, 100, 60);
-        assert!(chat_side(mid, work, 1.0, None));
-        assert!(!chat_side(mid, work, 1.0, Some(false)));
-        let high = (800, 330, 100, 60);
-        assert!(chat_side(high, work, 1.0, Some(true)), "room for a good chat above still");
-        assert!(!chat_side((800, 250, 100, 60), work, 1.0, Some(true)), "not any more");
+        // the middle of the screen decides: bottom half above her, top half below her
+        let lower = (800, 560, 100, 60); // her middle 70 px below the screen's (520)
+        let upper = (800, 400, 100, 60); // 90 px above it
+        assert!(chat_side(lower, work, 1.0, None) && !chat_side(upper, work, 1.0, None));
+        // carried across the middle: it goes across once she's a little past it, not before
+        let just_over = (800, 470, 100, 60); // 20 px above the middle
+        assert!(chat_side(just_over, work, 1.0, Some(true)), "still above her, just past the middle");
+        assert!(!chat_side(just_over, work, 1.0, Some(false)));
+        assert!(!chat_side(upper, work, 1.0, Some(true)), "well past it: below her now");
+        // kept above her just past the middle of a short screen, where there's too little
+        // room for it above and more below: below her
+        let short = (0, 0, 1920, 400);
+        assert!(!chat_side((800, 150, 100, 60), short, 1.0, Some(true)), "too little room above");
     }
 
     #[test]
