@@ -7,6 +7,9 @@
 //!   any player works the same way; "Open" shows the whole site inside Luna.
 //! - a folder: what's in it, newest first.
 //! - a program or file: open it.
+//!
+//! A bubble can also be a kind (a to-do list, or one you made): its own page, keeping a
+//! file (see kinds.rs).
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -19,6 +22,8 @@ pub enum Widget {
     Folder { path: String },
     App { path: String },
     File { path: String },
+    /// A kind of bubble: its page (`url`) and the file it keeps.
+    Kind { id: String, path: String, url: String },
 }
 
 // ---------- what a bubble points at ----------
@@ -92,8 +97,10 @@ pub(crate) fn resolve_shortcut(sc: &crate::config::Shortcut) -> TargetKind {
 
 /// The widget a bubble opens.
 pub(crate) fn widget_of(sc: &crate::config::Shortcut) -> Widget {
-    use Widget;
     let t = sc.target.trim().trim_matches('"').to_string();
+    if !sc.kind.is_empty() {
+        return Widget::Kind { id: sc.kind.clone(), path: t, url: crate::kinds::page_url(&sc.kind) };
+    }
     match resolve_shortcut(sc) {
         TargetKind::Web(url) => Widget::Web { url },
         TargetKind::App(p) | TargetKind::Installed(p) => Widget::App { path: p.to_string_lossy().into_owned() },
@@ -834,7 +841,7 @@ mod tests {
 
 #[cfg(test)]
 mod shortcut_tests {
-    use super::{resolve_shortcut, target_kind, TargetKind};
+    use super::{resolve_shortcut, target_kind, widget_of, TargetKind, Widget};
     use crate::config::Shortcut;
 
     #[test]
@@ -863,23 +870,32 @@ mod shortcut_tests {
     }
 
     #[test]
+    fn a_kind_of_bubble_shows_its_own_page_and_older_settings_still_load() {
+        let todo = Shortcut { name: "To-do list".into(), target: r#""C:\Docs\To-do.md""#.into(), kind: "todo".into() };
+        assert_eq!(widget_of(&todo), Widget::Kind { id: "todo".into(), path: r"C:\Docs\To-do.md".into(), url: crate::kinds::page_url("todo") });
+        // bubbles saved before there were kinds are links, as they were
+        let old: Shortcut = serde_json::from_str(r#"{"name":"Music","target":"music.youtube.com"}"#).unwrap();
+        assert_eq!((old.kind.as_str(), widget_of(&old)), ("", Widget::Web { url: "https://music.youtube.com".into() }));
+    }
+
+    #[test]
     fn web_apps_and_websites_stay_in_luna_other_apps_open_as_apps() {
         let _env = crate::tests::env_lock();
         let menu = std::env::temp_dir().join(format!("luna-startmenu-{}", std::process::id()));
         std::fs::create_dir_all(menu.join("Chrome Apps")).unwrap();
         std::env::set_var("LUNA_START_MENU", &menu);
         // a website is a website, installed or not
-        let yt = Shortcut { name: "YouTube Music".into(), target: "music.youtube.com".into() };
+        let yt = Shortcut { name: "YouTube Music".into(), target: "music.youtube.com".into(), ..Default::default() };
         assert_eq!(resolve_shortcut(&yt), TargetKind::Web("https://music.youtube.com".into()));
         // an app installed from the browser, added by its name: its website
         let lnk = menu.join("Chrome Apps").join("YouTube Music.lnk");
         std::fs::write(&lnk, web_app_lnk("--profile-directory=Default --app-id=x --app-url=https://music.youtube.com/")).unwrap();
-        let by_name = Shortcut { name: "".into(), target: "youtube music".into() };
+        let by_name = Shortcut { target: "youtube music".into(), ..Default::default() };
         assert_eq!(resolve_shortcut(&by_name), TargetKind::Web("https://music.youtube.com/".into()));
         // an ordinary app from the Start menu stays an app
         let tool = menu.join("Tool.lnk");
         std::fs::write(&tool, web_app_lnk("--safe-mode")).unwrap();
-        let t = Shortcut { name: "".into(), target: "tool".into() };
+        let t = Shortcut { target: "tool".into(), ..Default::default() };
         assert_eq!(resolve_shortcut(&t), TargetKind::Installed(tool));
         std::env::remove_var("LUNA_START_MENU");
         let _ = std::fs::remove_dir_all(&menu);

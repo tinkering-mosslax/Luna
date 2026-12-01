@@ -1,6 +1,7 @@
 //! The windows and commands behind your bubbles' widgets: a site's page (kept running,
 //! hidden, and shown by Luna with its Back bar), what it reports, signing in and out,
-//! folders and programs. What a bubble *is* (and the page's bridge) is in `widgets`.
+//! folders and programs, and the file a kind of bubble keeps. What a bubble *is* (and the
+//! page's bridge) is in `widgets`; kinds themselves are in `kinds`.
 
 use super::*;
 use widgets::{resolve_shortcut, widget_of, TargetKind};
@@ -12,24 +13,27 @@ pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
         use cat_native::{Icon, ShortcutBubble};
-        n.set_shortcuts(
-            list.iter()
-                .map(|s| match resolve_shortcut(s) {
-                    // programs and installed apps show their own icon (in her line style)
-                    TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
-                    TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
-                    // a site: its own icon (fetched the first time), a globe until it arrives
-                    TargetKind::Web(url) => {
-                        let picture = widgets::icon_path(&url).filter(|p| p.is_file());
-                        if picture.is_none() {
-                            fetch_icon_later(app, &url);
-                        }
-                        ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
+        let look = |s: &config::Shortcut| {
+            // a kind: its own picture (its icon.png: see kinds.rs)
+            if !s.kind.is_empty() {
+                return ShortcutBubble { icon: Icon::Open, picture: kinds::icon(&s.kind), ..Default::default() };
+            }
+            match resolve_shortcut(s) {
+                // programs and installed apps show their own icon (in her line style)
+                TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
+                TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
+                // a site: its own icon (fetched the first time), a globe until it arrives
+                TargetKind::Web(url) => {
+                    let picture = widgets::icon_path(&url).filter(|p| p.is_file());
+                    if picture.is_none() {
+                        fetch_icon_later(app, &url);
                     }
-                    TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
-                })
-                .collect(),
-        );
+                    ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
+                }
+                TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
+            }
+        };
+        n.set_shortcuts(list.iter().map(look).collect());
         n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
         n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
     }
@@ -65,17 +69,26 @@ fn fetch_icon_later(app: &AppHandle, url: &str) {
 pub(crate) fn open_shortcut(app: &AppHandle, k: usize) {
     let Some(sc) = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned()) else { return };
     let t = sc.target.trim().trim_matches('"').to_string();
-    let result = match resolve_shortcut(&sc) {
-        TargetKind::App(exe) => {
-            let mut c = std::process::Command::new(&exe);
-            if let Some(dir) = exe.parent() {
-                c.current_dir(dir);
-            }
-            c.spawn().map(|_| ()).map_err(|e| e.to_string())
+    let result = if !sc.kind.is_empty() {
+        // a kind: its file, in whatever you open it with (there from the start, if need be)
+        let path = std::path::Path::new(&t);
+        if !path.exists() {
+            let _ = kinds::keep(path, "");
         }
-        TargetKind::Installed(lnk) => util::open_with_windows(lnk),
-        TargetKind::Web(url) => util::open_with_windows(url),
-        _ => util::open_with_windows(&t),
+        util::open_with_windows(path)
+    } else {
+        match resolve_shortcut(&sc) {
+            TargetKind::App(exe) => {
+                let mut c = std::process::Command::new(&exe);
+                if let Some(dir) = exe.parent() {
+                    c.current_dir(dir);
+                }
+                c.spawn().map(|_| ()).map_err(|e| e.to_string())
+            }
+            TargetKind::Installed(lnk) => util::open_with_windows(lnk),
+            TargetKind::Web(url) => util::open_with_windows(url),
+            _ => util::open_with_windows(&t),
+        }
     };
     if result.is_err() {
         let slot = app.state::<NativeSlot>().0.clone();
@@ -209,6 +222,9 @@ fn bring_page_home(app: &AppHandle, url: &str) {
 pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
     let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
     let widget = widget_of(&sc);
+    if let widgets::Widget::Kind { id, .. } = &widget {
+        kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
+    }
     let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget });
     if let widgets::Widget::Web { url } = &widget {
         let label = widgets::web_label(url);
@@ -483,6 +499,57 @@ pub(crate) fn widget_open_item(app: AppHandle, index: usize, path: String) -> R<
         return Err("Not in that folder".into());
     }
     util::open_with_windows(p)
+}
+
+// ---------- kinds of bubble ----------
+
+/// The kinds there are, for "Add a bubble" in Settings, with where a new one's file would
+/// go; and the folder they're in (where you, or an agent, make a new one).
+#[tauri::command]
+pub(crate) fn list_kinds() -> serde_json::Value {
+    let kinds: Vec<serde_json::Value> = kinds::list()
+        .into_iter()
+        .map(|k| json!({ "id": k.id, "name": k.name, "about": k.about, "file": kinds::default_file(&k) }))
+        .collect();
+    json!({ "kinds": kinds, "folder": kinds::dir() })
+}
+
+/// The file bubble `index` keeps (it must be a kind: a link's target is never read here).
+fn kept_file(app: &AppHandle, index: usize) -> R<std::path::PathBuf> {
+    let sc = shortcut_at(app, index).ok_or("That bubble was removed.")?;
+    match widget_of(&sc) {
+        widgets::Widget::Kind { path, .. } => Ok(path.into()),
+        _ => Err("Not a kind of bubble".into()),
+    }
+}
+
+/// A kind's page reading its bubble's file.
+#[tauri::command]
+pub(crate) fn widget_read(app: AppHandle, index: usize) -> R<kinds::Kept> {
+    kinds::kept(&kept_file(&app, index)?)
+}
+
+/// ...saving it (its new stamp).
+#[tauri::command]
+pub(crate) fn widget_write(app: AppHandle, index: usize, text: String) -> R<u64> {
+    kinds::keep(&kept_file(&app, index)?, &text)
+}
+
+/// ...and whether it has changed elsewhere since (its stamp now).
+#[tauri::command]
+pub(crate) fn widget_stamp(app: AppHandle, index: usize) -> R<u64> {
+    Ok(kinds::stamp(&kept_file(&app, index)?))
+}
+
+/// A kind's page asking Luna to hop (something worth a little celebration).
+#[tauri::command]
+pub(crate) fn widget_hop(app: AppHandle) {
+    #[cfg(windows)]
+    if let Some(n) = native_cat(&app) {
+        n.hop();
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 /// Open what a widget points at the usual way (a program, a file, the folder itself).

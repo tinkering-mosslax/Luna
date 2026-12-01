@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-read"
+description = "Enables the widget_read command without any pre-configured scope."
+commands.allow = ["widget_read"]
+
+[[permission]]
+identifier = "deny-widget-read"
+description = "Denies the widget_read command without any pre-configured scope."
+commands.deny = ["widget_read"]

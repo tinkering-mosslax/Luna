@@ -1,0 +1,65 @@
+# Kinds of bubble
+
+Every bubble in Luna's menu is either a link (an app, a folder, a website) or one of these
+kinds. Each kind is a folder here. Make a new folder, and the kind is in **Settings, Bubbles,
+Add a bubble** the next time you open it.
+
+```
+kinds/
+  todo/            the to-do list Luna comes with: a good example to start from
+  your-kind/
+    kind.json      what it's called
+    view.html      what it shows in Luna's bubble
+    icon.png       its picture in her menu (optional)
+```
+
+The folder's name is the kind's id: lowercase letters, digits and dashes only.
+
+## kind.json
+
+```json
+{
+  "name": "Habit tracker",
+  "about": "Days in a row, one tap a day",
+  "file": "Habits.md",
+  "version": 1
+}
+```
+
+- `name`: what it's called in Settings, and a new bubble's name.
+- `about`: one short line for the gallery.
+- `file`: the file a bubble of this kind keeps. A new bubble's file goes in Documents\Luna
+  under this name, unless you choose another place. Plain text (Markdown, a list, JSON) is
+  best: you, an editor and the agents can all read and change it.
+- `version`: raise it when you change the kind.
+
+## view.html
+
+A normal web page, shown in Luna's bubble. Before your page runs, Luna puts in her kit:
+
+- her look: her font and colours (light and dark), and ready-made pieces: `.rows` (a list),
+  `.check` (her on/off light), `.field` (a text box), `.btn` and `.btn.primary`,
+  `.icon-btn`, `.muted`, `.empty`. Or style your own on her colours: `var(--text)`,
+  `var(--muted)`, `var(--hair)`, `var(--well)`, `var(--accent)`.
+- `luna`, the one way the page talks to her:
+
+| | |
+| --- | --- |
+| `await luna.read()` | the file's text ("" if there isn't one yet) |
+| `await luna.write(text)` | save the file |
+| `luna.changed(fn)` | `fn(text)` when the file changes elsewhere (an agent, an editor) |
+| `luna.say(text)` | a few words from Luna, under the page |
+| `luna.hop()` | Luna hops, for something worth a little celebration |
+
+Your page is sealed off. It can't reach the internet, other files or the agents, and it can
+only read and write its own bubble's file. Put everything it needs (scripts, styles,
+pictures) in the page or in its folder; refer to files beside it by name (`pic.png`).
+
+Keep it like the rest of Luna: few words, no emojis, her colours only, and calm motion that
+means something.
+
+## icon.png
+
+About 64 by 64 pixels, on a transparent background. Luna redraws it in her line style: she
+keeps its outline, and anything inside it in a clearly lighter or darker colour. A solid
+shape with light marks in it works well (see the to-do list's).

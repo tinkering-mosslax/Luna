@@ -16,13 +16,16 @@ pub struct Selection {
     pub conversation: String,
 }
 
-/// One of your own bubbles in Luna's menu: opens an app, a folder or a website.
+/// One of your own bubbles in Luna's menu: a link (an app, a folder or a website), or a
+/// kind of bubble (a to-do list…: see kinds.rs).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Shortcut {
     pub name: String,
-    /// A program (.exe), a folder, a file or a web address.
+    /// A link: a program (.exe), a folder, a file or a web address. A kind: the file it keeps.
     pub target: String,
+    /// Empty for a link; otherwise the kind it is (its folder's name).
+    pub kind: String,
 }
 
 /// You can add up to this many bubbles of your own (nine in all with Chat, Orca, Settings).
@@ -538,7 +541,7 @@ mod menu_order_tests {
 
     #[test]
     fn the_menu_order_is_saved_by_name_so_it_survives_changes() {
-        let sc = |t: &str| Shortcut { name: String::new(), target: t.into() };
+        let sc = |t: &str| Shortcut { target: t.into(), ..Default::default() };
         let list = vec![sc("music.youtube.com"), sc("C:\\Notes")];
         let keys = menu_order_keys(&[4, 0, 3, 1, 2], &list);
         assert_eq!(keys, vec!["C:\\Notes", "chat", "music.youtube.com", "orca", "settings"]);

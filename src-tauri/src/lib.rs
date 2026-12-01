@@ -3,6 +3,7 @@ mod companion;
 #[cfg(any(windows, test))]
 mod cat_native;
 mod config;
+mod kinds;
 mod projects;
 mod sessions;
 mod talk;
@@ -1119,9 +1120,23 @@ pub fn run() {
                 let _ = open_chat_window(app);
             }
         }))
+        // the pages of kinds of bubble, sealed off (see kinds.rs)
+        .register_uri_scheme_protocol(kinds::SCHEME, |_ctx, request| {
+            let (status, mime, body) = kinds::serve(request.uri().path());
+            tauri::http::Response::builder()
+                .status(status)
+                .header("Content-Type", mime)
+                .header("Content-Security-Policy", kinds::PAGE_POLICY)
+                // a sealed page has no origin of its own: its fonts (Luna's kit) are fetched
+                // from "elsewhere" (only kinds' own files are served here, never your data)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(body)
+                .unwrap_or_default()
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             let cfg = config::load();
+            kinds::install();
             // checking/updating "start with Windows" can take a moment: never make her wait
             std::thread::spawn(|| config::ensure_autostart(&mut config::load()));
             let slot: Arc<OnceLock<NativeCat>> = Arc::new(OnceLock::new());
@@ -1292,6 +1307,11 @@ pub fn run() {
             widget_host::widget_folder,
             widget_host::widget_open_item,
             widget_host::widget_launch,
+            widget_host::list_kinds,
+            widget_host::widget_read,
+            widget_host::widget_write,
+            widget_host::widget_stamp,
+            widget_host::widget_hop,
             pick_folder,
             delete_conversation,
             setup::agent_status,

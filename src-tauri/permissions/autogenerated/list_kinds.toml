@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-kinds"
+description = "Enables the list_kinds command without any pre-configured scope."
+commands.allow = ["list_kinds"]
+
+[[permission]]
+identifier = "deny-list-kinds"
+description = "Denies the list_kinds command without any pre-configured scope."
+commands.deny = ["list_kinds"]

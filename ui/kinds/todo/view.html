@@ -1,0 +1,153 @@
+<!doctype html>
+<html>
+<head>
+<title>To-do list</title>
+<!--
+  A to-do list, kept as a Markdown checklist ("- [ ] something", "- [x] done"), so you, an
+  editor and the agents can all read and change it. Only those lines are touched: anything
+  else in the file (headings, notes) stays as it is.
+  Ticking one off: it's struck through, then Luna knocks it off the list with a paw. The
+  last one: she hops, and says so.
+-->
+<style>
+  body { display: flex; flex-direction: column; gap: 8px; }
+  .rows > li { position: relative; overflow: hidden; }
+  .rows > li > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; cursor: pointer; }
+  .rows .text { flex: 1; min-width: 0; overflow-wrap: anywhere; transition: color 0.2s var(--move); }
+  .rows .rm { opacity: 0; width: 24px; height: 24px; }
+  .rows .rm svg { width: 13px; height: 13px; }
+  .rows > li:hover .rm, .rows .rm:focus-visible { opacity: 1; }
+  .ticked .text, .done-list .text { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
+
+  /* the paw: it comes in from the left and knocks the line off to the right */
+  .paw { position: absolute; left: -26px; top: 50%; width: 20px; height: 18px; margin-top: -9px; pointer-events: none;
+    background:
+      radial-gradient(circle at 50% 78%, var(--text) 0 5.5px, transparent 6px),
+      radial-gradient(circle at 18% 40%, var(--text) 0 2.6px, transparent 3px),
+      radial-gradient(circle at 40% 18%, var(--text) 0 2.6px, transparent 3px),
+      radial-gradient(circle at 64% 18%, var(--text) 0 2.6px, transparent 3px),
+      radial-gradient(circle at 86% 40%, var(--text) 0 2.6px, transparent 3px);
+    transform: rotate(90deg); }
+  .knocked .paw { animation: paw 0.52s var(--move) forwards; }
+  .knocked > label { animation: knocked 0.52s var(--exit) forwards; }
+  @keyframes paw { 0% { left: -26px; } 40% { left: 4px; } 55% { left: 10px; } 100% { left: -26px; } }
+  @keyframes knocked { 0%, 40% { transform: none; opacity: 1; } 100% { transform: translateX(110%) rotate(4deg); opacity: 0; } }
+  .folding { transition: height 0.24s var(--move), min-height 0.24s var(--move), padding 0.24s var(--move), margin 0.24s var(--move); }
+
+  .done-toggle { align-self: flex-start; border: 0; background: none; padding: 2px 8px; color: var(--muted); font-size: var(--fs-small); cursor: pointer; border-radius: 7px; }
+  .done-toggle:hover { color: var(--text); background: var(--well); }
+  .add { margin-top: 2px; }
+  #empty { padding: 4px 8px 0; }
+</style>
+</head>
+<body>
+  <ul class="rows" id="open"></ul>
+  <p class="empty" id="empty" hidden>Nothing to do.</p>
+  <button class="done-toggle" id="done-toggle" hidden></button>
+  <ul class="rows done-list" id="done" hidden></ul>
+  <input class="field add" id="add" placeholder="Add a to-do" aria-label="Add a to-do" />
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const TASK = /^(\s*[-*+] \[)([ xX])(\] ?)(.*)$/;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let lines = [];
+  let showDone = false;
+
+  // the file's lines, and which of them are to-dos
+  const tasks = () => lines.flatMap((line, at) => {
+    const m = TASK.exec(line);
+    return m ? [{ at, done: m[2] !== " ", text: m[4] }] : [];
+  });
+  const setDone = (at, done) => (lines[at] = lines[at].replace(TASK, (_, a, _x, b, t) => `${a}${done ? "x" : " "}${b}${t}`));
+  const save = () => luna.write(lines.length ? lines.join("\n") + "\n" : "").catch((e) => luna.say(e.message));
+  const load = (text) => {
+    lines = text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
+    render();
+  };
+
+  function row(t) {
+    const li = document.createElement("li");
+    li.innerHTML = `<i class="paw"></i><label><input type="checkbox" class="check"><span class="text"></span></label>
+      <button class="icon-btn rm" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+    li.querySelector(".text").textContent = t.text;
+    const box = li.querySelector("input");
+    box.checked = t.done;
+    box.addEventListener("change", () => (t.done ? reopen(t) : tickOff(t, li)));
+    li.querySelector(".rm").addEventListener("click", () => {
+      lines.splice(t.at, 1);
+      save();
+      fold(li, render);
+    });
+    return li;
+  }
+
+  function render() {
+    const all = tasks();
+    const open = all.filter((t) => !t.done), done = all.filter((t) => t.done);
+    $("open").replaceChildren(...open.map(row));
+    $("empty").hidden = open.length > 0;
+    $("done-toggle").hidden = !done.length;
+    $("done-toggle").textContent = showDone ? "Hide done" : `${done.length} done`;
+    $("done").hidden = !showDone || !done.length;
+    $("done").replaceChildren(...(showDone ? done.map(row) : []));
+  }
+
+  // ticked off: struck through, a beat, then the paw knocks it off and the list closes up
+  function tickOff(t, li) {
+    setDone(t.at, true);
+    save();
+    const left = tasks().filter((x) => !x.done).length;
+    li.classList.add("ticked");
+    if (reduced.matches) return finish();
+    setTimeout(() => {
+      li.classList.add("knocked");
+      setTimeout(() => fold(li, finish), 480);
+    }, 320);
+    function finish() {
+      render();
+      if (!left) {
+        luna.hop();
+        luna.say("All done.");
+      }
+    }
+  }
+  function reopen(t) {
+    setDone(t.at, false);
+    save();
+    render();
+  }
+
+  // a row folds shut (the rows under it close up), then `done`
+  function fold(li, done) {
+    if (reduced.matches) return done();
+    li.style.height = `${li.offsetHeight}px`;
+    void li.offsetHeight;
+    li.classList.add("folding");
+    Object.assign(li.style, { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "-1px" });
+    setTimeout(done, 240);
+  }
+
+  $("done-toggle").addEventListener("click", () => {
+    showDone = !showDone;
+    render();
+  });
+  $("add").addEventListener("keydown", (e) => {
+    const text = e.target.value.trim();
+    if (e.key !== "Enter" || !text) return;
+    // under the last one still to do (or the last one at all, or at the end)
+    const all = tasks();
+    const last = all.filter((t) => !t.done).pop() || all.pop();
+    lines.splice(last ? last.at + 1 : lines.length, 0, `- [ ] ${text}`);
+    e.target.value = "";
+    save();
+    render();
+  });
+
+  luna.changed(load);
+  luna.read().then(load, (e) => luna.say(e.message));
+  $("add").focus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+/* Luna's look for a kind's page, put in before its own styles: her font, her colours
+   (sent by her as they are now: see `look` in kit.js), and the few things most pages need,
+   drawn the way they are everywhere else in her bubble. A page can use these as they are,
+   or style its own on her colours: var(--text), var(--muted), var(--hair), var(--well)… */
+@font-face { font-family: "Manrope"; font-weight: 500; font-display: block; src: url(/_luna/fonts/manrope-500.woff2) format("woff2"); }
+@font-face { font-family: "Manrope"; font-weight: 600; font-display: block; src: url(/_luna/fonts/manrope-600.woff2) format("woff2"); }
+@font-face { font-family: "Manrope"; font-weight: 700; font-display: block; src: url(/_luna/fonts/manrope-700.woff2) format("woff2"); }
+
+/* out of sight until her colours arrive (a moment), so it never shows in the wrong ones */
+html:not([data-luna]) { visibility: hidden; }
+html { background: transparent; color: var(--text); font: 500 var(--fs-ui, 14px) / 1.45 "Manrope", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+body { margin: 0; padding: 0 14px 14px; }
+*, *::before, *::after { box-sizing: border-box; }
+button, input, textarea, select { font: inherit; color: inherit; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+
+/* words */
+.muted { color: var(--muted); }
+small, .small { font-size: var(--fs-small, 12.5px); }
+.empty { color: var(--muted); padding: 6px 2px 2px; margin: 0; }
+.empty strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 2px; }
+
+/* buttons: the plain one, the main one, and a round one for a single icon */
+.btn { border: 0; border-radius: 8px; padding: 5px 13px; background: var(--well); box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--rim-soft); font-weight: 600; cursor: pointer; transition: transform 0.16s var(--move), filter 0.2s; }
+.btn:hover { filter: brightness(1.04); }
+.btn:active { transform: scale(0.96); }
+.btn.primary { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 10px rgba(0, 0, 0, 0.22); }
+.icon-btn { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; transition: background 0.16s var(--move), color 0.16s var(--move), transform 0.16s var(--move); }
+.icon-btn:hover { background: var(--well); color: var(--text); }
+.icon-btn:active { transform: scale(0.88); transition-duration: 0.08s; }
+
+/* where you type */
+.field { width: 100%; border: 0; outline: 0; border-radius: 8px; padding: 7px 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-soft); color: var(--text); }
+.field::placeholder { color: var(--muted); }
+.field:focus { box-shadow: inset 0 0 0 1px var(--focus); }
+
+/* a list of rows, like her other lists */
+.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.rows > li { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 4px 8px; border-radius: 9px; transition: background 0.16s var(--move); }
+.rows > li:hover { background: var(--well); }
+
+/* on/off: her pixel light (the same as her settings') */
+.check { appearance: none; flex: none; width: 9px; height: 9px; margin: 0 3px; border-radius: 2px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); cursor: pointer; transition: background 0.2s var(--move), box-shadow 0.2s var(--move); }
+.check:checked { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent); }
+
+/* her scrollbars: thin, and only while you point at it */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; }
+:hover::-webkit-scrollbar-thumb { background: var(--hair); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

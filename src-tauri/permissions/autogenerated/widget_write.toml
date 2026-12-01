@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-write"
+description = "Enables the widget_write command without any pre-configured scope."
+commands.allow = ["widget_write"]
+
+[[permission]]
+identifier = "deny-widget-write"
+description = "Denies the widget_write command without any pre-configured scope."
+commands.deny = ["widget_write"]

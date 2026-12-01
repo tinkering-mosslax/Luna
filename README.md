@@ -6,7 +6,7 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Rest the pointer on Luna (or click her) and three round bubbles pop out of her: **Chat** (with Pi or your
   chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
   or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
-- Add up to three bubbles of your own (Settings → Bubbles): a website or web app, a folder,
+- Add up to six bubbles of your own (Settings → Bubbles): a website or web app, a folder,
   a program or a file. Each one is a widget, worked out from what it points at, with
   nothing written for particular apps. A site runs inside Luna, signed in as you: its widget
   is a turntable showing what's playing (any site that plays media, from the information
@@ -15,6 +15,12 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   playing when it's tucked away. A folder lists what's inside, newest first. Bubbles take
   their app's or site's own icon, redrawn in Luna's white line style. Hold a bubble and
   drag it to rearrange them; the order is kept.
+- A bubble can also be a **kind** (Settings → Kinds of bubble): a to-do list comes with
+  Luna, and each kind keeps a plain file of its own (the to-do list is a Markdown checklist,
+  so you, an editor and the agents can all change it; Luna's list follows along). Tick one
+  off and she knocks it off the list with a paw; the last one, she hops. **Make your own**
+  asks an agent to make a new kind: each one is a small folder in `%APPDATA%\luna\kinds`,
+  sealed off from everything but its own file (see `ui/kinds/README.md`).
 - The chat is a speech bubble on her head: just a text box at first, growing as the
   conversation does, and carried along with her. Every panel has the same top bar:
   **‹ Back** on the left (Esc does the same, one step at a time toward Luna), what it is in
@@ -115,11 +121,14 @@ Both run hidden (no console window) in the worktree folder, so conversations sta
 ui/                 Luna's bubble (plain HTML/CSS/JS, no build step)
   chat.html/css/js  the bubble: chat, pickers, approvals, Settings, widgets
   widgetbar.*       the Back bar over a site's page
+  kinds/            kinds of bubble: how they're made (README.md), Luna's kit for their
+                    pages (kit.js, kit.css), and the ones she comes with (todo/)
   fonts.css, fonts/ Manrope and Silkscreen (SIL Open Font License)
 src-tauri/src/
   lib.rs            start-up, the chat window, tray menu, commands for the UI
-  widgets.rs        what a bubble is (site, folder, app), the page bridge, site icons
-  widget_host.rs    site widgets' windows and commands: playing, sign-in, sign-out
+  widgets.rs        what a bubble is (site, folder, app, a kind), the page bridge, site icons
+  widget_host.rs    widgets' windows and commands: playing, sign-in, sign-out, a kind's file
+  kinds.rs          kinds of bubble: installing, listing, serving their sealed pages
   setup.rs          getting an agent you added installed and signed in
   text.rs           Luna's own text drawing (Manrope)
   util.rs           finding and opening programs, Orca, screens, the log

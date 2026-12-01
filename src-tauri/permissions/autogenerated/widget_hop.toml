@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-hop"
+description = "Enables the widget_hop command without any pre-configured scope."
+commands.allow = ["widget_hop"]
+
+[[permission]]
+identifier = "deny-widget-hop"
+description = "Denies the widget_hop command without any pre-configured scope."
+commands.deny = ["widget_hop"]

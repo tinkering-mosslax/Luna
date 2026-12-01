@@ -1445,6 +1445,7 @@
     }
     const full = shortcuts.length >= maxShortcuts();
     $("shortcut-form").classList.toggle("full", full);
+    $("kind-group").classList.toggle("full", full);
     $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${maxShortcuts()} of your own. Hold one by Luna to move it.`;
   }
   $("btn-add-shortcut").addEventListener("click", () => {
@@ -1458,6 +1459,63 @@
     renderShortcuts();
     saveShortcuts();
   });
+  // Kinds of bubble (see ui/kinds/): each one can be added, keeping a file of its own
+  // (where it suggests, or wherever you say); or ask an agent to make a new kind.
+  let kindsHere = { kinds: [], folder: "" };
+  async function loadKinds() {
+    try {
+      kindsHere = (await invoke("list_kinds")) || kindsHere;
+    } catch (_) {}
+    $("kind-list").replaceChildren(...kindsHere.kinds.map(kindRow));
+  }
+  function kindRow(k) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="bubble-name"><span></span><small></small></span><button class="btn tiny">Add</button>`;
+    li.querySelector(".bubble-name > span").textContent = k.name;
+    li.querySelector("small").textContent = k.about;
+    const btn = li.querySelector("button");
+    btn.setAttribute("aria-label", `Add a ${k.name}`);
+    btn.addEventListener("click", () => {
+      const open = li.nextElementSibling && li.nextElementSibling.classList.contains("kind-form");
+      for (const f of $("kind-list").querySelectorAll(".kind-form")) f.remove();
+      for (const b of $("kind-list").querySelectorAll("li > .btn")) b.textContent = "Add";
+      if (open) return;
+      btn.textContent = "Cancel";
+      li.after(kindForm(k));
+      li.nextElementSibling.querySelector("input").focus();
+    });
+    return li;
+  }
+  function kindForm(k) {
+    const form = document.createElement("li");
+    form.className = "item item-form kind-form";
+    form.innerHTML = `<input type="text" placeholder="Name" aria-label="Name" /><input type="text" placeholder="Where it keeps its file" aria-label="File" /><button class="btn">Add</button>`;
+    const [name, file] = form.querySelectorAll("input");
+    name.value = k.name;
+    file.value = k.file;
+    file.title = "Where it keeps its file";
+    const add = () => {
+      const target = file.value.trim().replace(/^"|"$/g, "");
+      if (!target || shortcuts.length >= maxShortcuts()) return;
+      shortcuts.push({ name: name.value.trim() || k.name, target, kind: k.id });
+      renderShortcuts();
+      saveShortcuts();
+      loadKinds();
+    };
+    form.querySelector("button").addEventListener("click", add);
+    form.addEventListener("keydown", (e) => e.key === "Enter" && add());
+    return form;
+  }
+  // a new kind: the chat, with a start on asking for one (how they're made is beside them)
+  $("btn-make-kind").addEventListener("click", async () => {
+    const sep = kindsHere.folder.includes("\\") ? "\\" : "/";
+    await present("chat");
+    els.input.value = `Read ${kindsHere.folder}${sep}README.md, then make me a new kind of bubble for Luna: `;
+    autosize();
+    els.input.focus();
+    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+  });
+
   async function setHidden(key, hide) {
     hiddenBubbles = hide ? [...new Set(hiddenBubbles.concat(key))] : hiddenBubbles.filter((k) => k !== key);
     renderShortcuts();
@@ -1645,6 +1703,7 @@
     shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts()).map((x) => ({ ...x }));
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
     renderShortcuts();
+    loadKinds();
     renderCustomAgents();
     agentNote("Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.");
     els.settings.hidden = false;
@@ -2075,6 +2134,8 @@
       runDeck();
     } else if (info.widget.kind === "folder") {
       await renderFolder();
+    } else if (info.widget.kind === "kind") {
+      renderKind();
     } else if (info.widget.kind === "missing") {
       widgetBody.innerHTML = `<p class="widget-empty"></p>`;
       widgetBody.firstChild.textContent = info.error || "That bubble was removed.";
@@ -2552,6 +2613,51 @@
       ul.append(li);
     }
     widgetBody.replaceChildren(ul);
+  }
+
+  // ---------- a kind of bubble: its own page (a to-do list…: see ui/kinds/) ----------
+  // The page runs sealed off in a frame, with Luna's kit; she answers what it asks here,
+  // for its own bubble's file only. While you look, she checks once a second whether the
+  // file changed elsewhere (an agent, an editor), and tells the page.
+  function renderKind() {
+    const frame = document.createElement("iframe");
+    frame.className = "kind-frame";
+    frame.sandbox = "allow-scripts";
+    frame.title = widget.info.name || "";
+    frame.src = widget.info.widget.url;
+    Object.assign(widget, { frame, stamp: 0 });
+    widgetBody.replaceChildren(frame);
+    const w = widget;
+    widgetPoll = setInterval(() => shown && widget === w && keptChanged(w), 1000);
+  }
+  const tellKind = (w, m) => w.frame.contentWindow && w.frame.contentWindow.postMessage({ luna: 1, ...m }, "*");
+  // her colours and sizes as they are now, for the page to take on
+  function kindLook() {
+    const cs = getComputedStyle(document.documentElement), vars = {};
+    for (const name of cs) if (name.startsWith("--")) vars[name] = cs.getPropertyValue(name).trim();
+    return { op: "look", vars, dark: matchMedia("(prefers-color-scheme: dark)").matches };
+  }
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => widget && widget.frame && tellKind(widget, kindLook()));
+  window.addEventListener("message", (e) => {
+    const w = widget, m = e.data;
+    if (!w || !w.frame || e.source !== w.frame.contentWindow || !m || m.luna !== 1) return;
+    const answer = (p) => p.then((value) => tellKind(w, { re: m.id, value }), (err) => tellKind(w, { re: m.id, error: String(err) }));
+    if (m.op === "hello") tellKind(w, kindLook());
+    else if (m.op === "read") answer(invoke("widget_read", { index: w.index }).then((k) => ((w.stamp = k.stamp), k.text)));
+    else if (m.op === "write") answer(invoke("widget_write", { index: w.index, text: String(m.data) }).then((s) => void (w.stamp = s)));
+    else if (m.op === "say") showNote(String(m.data).slice(0, 160), 3500);
+    else if (m.op === "hop") invoke("widget_hop").catch(() => {});
+    else if (m.op === "size") w.frame.style.height = `${Math.max(0, Math.ceil(+m.data) || 0)}px`;
+    else if (m.op === "key" && m.data === "Escape") goBackToLuna();
+  });
+  async function keptChanged(w) {
+    const stamp = await invoke("widget_stamp", { index: w.index }).catch(() => w.stamp);
+    if (stamp === w.stamp) return;
+    const k = await invoke("widget_read", { index: w.index }).catch(() => null);
+    // (it may be the page's own save, landing meanwhile)
+    if (!k || widget !== w || k.stamp === w.stamp) return;
+    w.stamp = k.stamp;
+    tellKind(w, { op: "changed", text: k.text });
   }
 
   // a program or file: what it is, and Open

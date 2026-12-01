@@ -790,7 +790,7 @@ select option { color: #1d1d22; }
 .agent-pills button:disabled { opacity: 0.4; cursor: not-allowed; }
 .preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .btn.tiny { padding: 3px 9px; font-size: var(--fs-small); }
-#shortcut-form.full { display: none; }
+#shortcut-form.full, #kind-group.full .btn { display: none; }
 .group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */
 
 /* scrollbars: thin, either way, and only there while you point at what scrolls */
@@ -909,6 +909,9 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .approve-body .perm { animation: none; }
 .widget-body { flex: 0 1 auto; min-height: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .widget-empty { color: var(--muted); font-size: var(--fs-ui); padding: 6px 2px 2px; }
+/* a kind of bubble: its page, as tall as it is (the page has the padding) */
+.widget-body:has(> .kind-frame) { padding: 0; }
+.kind-frame { display: block; flex: none; width: 100%; height: 0; border: 0; background: transparent; }
 .widget-empty strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 2px; }
 .widget-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
