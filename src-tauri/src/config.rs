@@ -25,8 +25,9 @@ pub struct Shortcut {
     pub target: String,
 }
 
-/// You can add up to this many bubbles of your own (six in all with Chat, Orca, Settings).
-pub const MAX_SHORTCUTS: usize = 3;
+/// You can add up to this many bubbles of your own (nine in all with Chat, Orca, Settings).
+/// The one place this is decided: Luna's menu and Settings both go by it.
+pub const MAX_SHORTCUTS: usize = 6;
 
 /// An agent you add yourself (Codex, Gemini CLI, OpenCode, Aider…). Most speak ACP, the
 /// Agent Client Protocol: `command args` starts it, and it brings its own commands,

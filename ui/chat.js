@@ -1385,8 +1385,8 @@
 
   // ---------- settings ----------
   let extraFolders = [];
-  // your own bubbles in Luna's menu
-  const MAX_SHORTCUTS = 3;
+  // your own bubbles in Luna's menu (as many as she holds: `maxShortcuts`, from Luna)
+  const maxShortcuts = () => settings.maxShortcuts;
   let shortcuts = [];
   // one row of a list you can remove things from
   function removableRow(ul, text, title, onRemove) {
@@ -1443,15 +1443,15 @@
       }
       ul.append(li);
     }
-    const full = shortcuts.length >= MAX_SHORTCUTS;
+    const full = shortcuts.length >= maxShortcuts();
     $("shortcut-form").classList.toggle("full", full);
-    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${MAX_SHORTCUTS} of your own. Hold one by Luna to move it.`;
+    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${maxShortcuts()} of your own. Hold one by Luna to move it.`;
   }
   $("btn-add-shortcut").addEventListener("click", () => {
     const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
     const name = $("new-shortcut-name").value.trim();
     if (!target) return ($("shortcut-cap").textContent = "Add an app, folder or link");
-    if (shortcuts.length >= MAX_SHORTCUTS) return;
+    if (shortcuts.length >= maxShortcuts()) return;
     shortcuts.push({ name, target });
     $("new-shortcut-target").value = "";
     $("new-shortcut-name").value = "";
@@ -1642,7 +1642,7 @@
     settings = await invoke("get_settings");
     showSettings();
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
-    shortcuts = (settings.shortcuts || []).slice(0, MAX_SHORTCUTS).map((x) => ({ ...x }));
+    shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts()).map((x) => ({ ...x }));
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
     renderShortcuts();
     renderCustomAgents();

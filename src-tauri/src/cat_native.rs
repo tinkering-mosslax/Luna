@@ -1890,7 +1890,7 @@ mod win {
         }
         pub fn set_shortcuts(&self, list: Vec<ShortcutBubble>) {
             if let Ok(mut s) = self.shortcuts.lock() {
-                *s = list.into_iter().take(MAX_SHORTCUTS).collect();
+                *s = list.into_iter().take(crate::config::MAX_SHORTCUTS).collect();
             }
         }
         pub fn set_hidden_bubbles(&self, hidden: Vec<usize>) {
@@ -2025,9 +2025,6 @@ mod win {
         pub exe: Option<std::path::PathBuf>,
         pub picture: Option<std::path::PathBuf>,
     }
-
-    /// Up to three of your own bubbles, six in all: any more and it stops being a glance.
-    pub const MAX_SHORTCUTS: usize = 3;
 
     /// The menu bubbles' diameter (at 100% scale): small enough to feel like part of her.
     const MENU_D: f64 = 30.0;

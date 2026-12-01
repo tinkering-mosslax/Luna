@@ -921,7 +921,10 @@ fn mark_read(agent: State<SharedAgent>) {
 #[tauri::command]
 fn get_settings(agent: State<SharedAgent>) -> Value {
     let g = lock(&agent.inner);
-    serde_json::to_value(&g.cfg).unwrap_or(json!({}))
+    let mut v = serde_json::to_value(&g.cfg).unwrap_or(json!({}));
+    // how many bubbles of your own she holds (Settings goes by it; it isn't a setting)
+    v["maxShortcuts"] = json!(config::MAX_SHORTCUTS);
+    v
 }
 
 #[tauri::command]
