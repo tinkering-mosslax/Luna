@@ -593,6 +593,14 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   outline-offset: 1px;
 }
 
+/* deleting (`poof`): it goes up in a little puff of Luna's pixel dust, then its space closes */
+.poofing > * { animation: poof-out 0.18s var(--exit) forwards; }
+.closing-up { overflow: hidden; transition: height 0.22s var(--move), width 0.22s var(--move), min-height 0.22s var(--move), min-width 0.22s var(--move), padding 0.22s var(--move), margin 0.22s var(--move); }
+@keyframes poof-out { to { opacity: 0; transform: scale(0.94); filter: blur(1px); } }
+.puff { position: fixed; z-index: 99; pointer-events: none; }
+.puff b { position: absolute; left: calc(var(--x) * 100%); top: 50%; width: 3px; height: 3px; margin: -1.5px; background: var(--muted); opacity: 0; animation: dust 0.46s var(--move) forwards; }
+@keyframes dust { 15% { opacity: 0.85; } 100% { opacity: 0; transform: translate(var(--dx), var(--dy)); } }
+
 /* ---------- sheets (picker, settings) ---------- */
 .sheet {
   position: absolute;
@@ -744,7 +752,6 @@ select option { color: #1d1d22; }
 .select-list .opt.active .opt-del, .opt-del:focus-visible { opacity: 1; }
 .select-list .opt.asking { cursor: default; gap: 6px; }
 .opt-ask { flex: 1; }
-.select-list .opt.leaving { overflow: hidden; opacity: 0; padding-top: 0; padding-bottom: 0; transition: height 0.22s var(--move), opacity 0.16s var(--move), padding 0.22s var(--move); }
 .select-list .opt small { font-size: var(--fs-label); font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-list .opt small.path { direction: rtl; text-align: left; }
 .select-list .opt .tick { width: 14px; height: 14px; flex: none; color: var(--text); stroke-width: 2.4; visibility: hidden; }

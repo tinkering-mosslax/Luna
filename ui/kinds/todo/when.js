@@ -74,43 +74,70 @@ window.When = (() => {
     if (m && +m[1] < 24 && +m[2] < 60) return [+m[1], +m[2]];
     return null;
   }
-  // "today", "tomorrow", "friday", "next fri", "dec 5", "5 december", "2026-12-05": the day
+  // a day of a month (and year: "27" is 2027), or null when there's no such day; without a
+  // year, the next one to come (a date already gone this year is next year's)
+  function dated(d, month, year, now) {
+    const y = year ? (year < 100 ? 2000 + year : year) : now.getFullYear();
+    const that = new Date(y, month, d);
+    if (month < 0 || month > 11 || that.getMonth() !== month) return null;
+    return !year && that < dayOf(now) ? dated(d, month, y + 1, now) : that;
+  }
+  // "today", "tomorrow" ("tmrw"), "friday", "next fri", "dec 5", "5 december 2027",
+  // "5/12" (day/month), "5/12/27", "2026-12-05": the day
   function dayFrom(s, now) {
     if (s === "today" || s === "tonight") return dayOf(now);
-    if (s === "tomorrow") return plusDays(dayOf(now), 1);
+    if (/^(tomorrow|tmrw|tmr|tmw)$/.test(s)) return plusDays(dayOf(now), 1);
     let m = /^(next )?(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/.exec(s);
     if (m) {
       const ahead = (DAYS.indexOf(m[2]) - now.getDay() + 7) % 7;
       return plusDays(dayOf(now), ahead === 0 && m[1] ? 7 : ahead);
     }
-    m = /^(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3})[a-z]*$/.exec(s) || /^([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?$/.exec(s);
-    if (m) {
-      const [d, mon] = /^\d/.test(m[1]) ? [+m[1], m[2]] : [+m[2], m[1]];
-      const month = MONTHS.indexOf(mon);
-      if (month < 0 || d < 1 || d > 31) return null;
-      const that = new Date(now.getFullYear(), month, d);
-      return that < dayOf(now) ? new Date(now.getFullYear() + 1, month, d) : that;
-    }
+    m = /^(\d{1,2})(?:st|nd|rd|th)? (?:of )?([a-z]{3})[a-z]*,?(?: (\d{4}))?$/.exec(s);
+    if (m) return dated(+m[1], MONTHS.indexOf(m[2]), +m[3] || 0, now);
+    m = /^([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}))?$/.exec(s);
+    if (m) return dated(+m[2], MONTHS.indexOf(m[1]), +m[3] || 0, now);
+    m = /^(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2}|\d{4}))?$/.exec(s);
+    if (m) return dated(+m[1], m[2] - 1, +m[3] || 0, now);
     m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s);
-    return m ? new Date(+m[1], m[2] - 1, +m[3]) : null;
+    return m ? dated(+m[3], m[2] - 1, +m[1], now) : null;
   }
 
   // What you typed, understood: "Stretch every day by 9am" -> { words: "Stretch", every:
   // "every day", by: "09:00" }. How often ("every day", "daily", "weekdays", "weekly",
-  // "monthly") and "by …", "at …", "due …" or "in …" at the end; on one that repeats daily,
-  // a time alone stays a time of day. Anything it doesn't understand is left as words.
+  // "monthly"), and a time at the end: after "by", "at", "due", "on", "before", "until",
+  // "till" or "in" ("in 2 hours"), or just a day or time on its own ("Call Sam friday 5pm",
+  // "Pay rent 5/12"). On one that repeats daily, a time alone stays a time of day. Anything
+  // it doesn't understand is left as words.
   function understand(text, now = new Date()) {
     const written = split(text, now);
     if (written.when || written.every) return written;
-    let every = "";
-    const r = SAID_AT.exec(text);
-    if (r) {
-      every = SAID.find(([re]) => new RegExp(`^(?:${re.source})$`, "i").test(r[1]))[1];
-      text = (text.slice(0, r.index) + text.slice(r.index + r[0].length)).trim();
+    let [rest, every] = cutRepeat(text);
+    let said = timeIn(rest, every, now);
+    // how often, said before a time on its own ("Stretch every day 9am")
+    if (!every && said.by) {
+      const [words, e] = cutRepeat(said.words);
+      if (e) [every, said] = [e, timeIn(words + text.slice(said.words.length), e, now)];
     }
-    const m = /\s+(by|at|due|in)\s+(.+)$/i.exec(text);
-    const by = m ? phrase(m[1].toLowerCase(), m[2].trim().toLowerCase(), daily(every), now) : null;
-    return by ? { words: text.slice(0, m.index).trim(), by, every } : { words: text, by: "", every };
+    return { ...said, every };
+  }
+  // how often, at the end or before a time ("weekly", "every day by 9am"): the rest, and it
+  function cutRepeat(text) {
+    const r = SAID_AT.exec(text);
+    if (!r) return [text, ""];
+    return [(text.slice(0, r.index) + text.slice(r.index + r[0].length)).trim(), SAID.find(([re]) => new RegExp(`^(?:${re.source})$`, "i").test(r[1]))[1]];
+  }
+  // a time at the end: after a word that leads into one, or a day or time on its own (the
+  // last three words at most, some words left)
+  function timeIn(text, every, now) {
+    const m = /\s+(by|at|due|on|before|until|till|in)\s+(.+)$/i.exec(text);
+    const by = m && phrase(m[1].toLowerCase(), m[2].trim().toLowerCase(), daily(every), now);
+    if (by) return { words: text.slice(0, m.index).trim(), by };
+    const words = text.split(/\s+/);
+    for (let n = Math.min(3, words.length - 1); n >= 1; n--) {
+      const at = phrase("", words.slice(-n).join(" ").toLowerCase(), daily(every), now);
+      if (at) return { words: words.slice(0, -n).join(" "), by: at };
+    }
+    return { words: text, by: "" };
   }
   function phrase(word, s, clockOnly, now) {
     if (word === "in") {

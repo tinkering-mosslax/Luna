@@ -208,6 +208,7 @@
     b.setAttribute("aria-selected", String(on));
     b.innerHTML = `<span class="name"></span><span class="count"></span>`;
     b.querySelector(".name").textContent = t.title || LOOSE;
+    b.dataset.title = t.title;
     b.querySelector(".count").textContent = t.tasks.filter((x) => !x.done).length || "";
     b.addEventListener("click", () => {
       if (on) return;
@@ -305,7 +306,7 @@
     choosing = -1;
     lines.splice(t.at, 1);
     save();
-    fold(li, render);
+    luna.poof(li).then(render);
   }
 
   // how often it repeats: Never, Daily, Weekdays, Weekly, Monthly. Chosen: the pill flows
@@ -469,7 +470,8 @@
     while (from > 0 && !(lines[from - 1] || "").trim() && from < lines.length && !lines[from].trim()) lines.splice(from, 1);
     if (current === tab.title) current = null;
     save();
-    render();
+    const pill = [...$("tabs").children].find((b) => b.dataset.title === tab.title);
+    (pill ? luna.poof(pill) : Promise.resolve()).then(render);
   }
   $("more").addEventListener("click", (e) => luna.menu(e.currentTarget, tabActions(here())));
   $("new-tab").addEventListener("click", () => {

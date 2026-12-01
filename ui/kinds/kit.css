@@ -87,4 +87,12 @@ small, .small { font-size: var(--fs-small, 12.5px); }
 :hover::-webkit-scrollbar-thumb { background: var(--hair); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 
+/* deleting (`poof`): it goes up in a little puff of Luna's pixel dust, then its space closes */
+.poofing > * { animation: poof-out 0.18s var(--exit) forwards; }
+.closing-up { overflow: hidden; transition: height 0.22s var(--move), width 0.22s var(--move), min-height 0.22s var(--move), min-width 0.22s var(--move), padding 0.22s var(--move), margin 0.22s var(--move); }
+@keyframes poof-out { to { opacity: 0; transform: scale(0.94); filter: blur(1px); } }
+.puff { position: fixed; z-index: 99; pointer-events: none; }
+.puff b { position: absolute; left: calc(var(--x) * 100%); top: 50%; width: 3px; height: 3px; margin: -1.5px; background: var(--muted); opacity: 0; animation: dust 0.46s var(--move) forwards; }
+@keyframes dust { 15% { opacity: 0.85; } 100% { opacity: 0; transform: translate(var(--dx), var(--dy)); } }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

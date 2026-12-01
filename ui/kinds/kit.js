@@ -8,6 +8,7 @@
 //   luna.say(text)             a few words from Luna, under the page
 //   luna.hop()                 Luna hops (something worth a little celebration)
 //   luna.menu(at, items)       a small menu (right-click, a "⋯" button): see `menu` below
+//   await luna.poof(el)        deleting: el goes up in a puff of her dust (see `poof`)
 (() => {
   const post = (m) => parent.postMessage({ luna: 1, ...m }, "*");
   let asked = 0;
@@ -87,6 +88,40 @@
   // (Esc puts the menu away first; only then does it go back to Luna)
   addEventListener("keydown", (e) => e.key === "Escape" && shownMenu && (e.preventDefault(), closeMenu()), true);
 
+  // Deleting: what's deleted goes up in a little puff of Luna's pixel dust (the puff she
+  // makes landing), and the space it took closes up. Resolves once it's gone. (The same in
+  // chat.js, for her own bubble.)
+  function poof(el) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+    const r = el.getBoundingClientRect();
+    const puff = document.createElement("i");
+    puff.className = "puff";
+    Object.assign(puff.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const n = Math.max(6, Math.min(18, Math.round(r.width / 16)));
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement("b"), x = (i + 0.2 + Math.random() * 0.6) / n;
+      d.style.setProperty("--x", x.toFixed(3));
+      d.style.setProperty("--dx", `${((x - 0.5) * 16 + (Math.random() - 0.5) * 6).toFixed(1)}px`);
+      d.style.setProperty("--dy", `${(-5 - Math.random() * 10).toFixed(1)}px`);
+      d.style.animationDelay = `${Math.round(Math.random() * 70)}ms`;
+      puff.append(d);
+    }
+    document.body.append(puff);
+    setTimeout(() => puff.remove(), 700);
+    el.classList.add("poofing");
+    // the space closes along the way it's laid out: a row in a list, or a chip in a line
+    const across = /row/.test(getComputedStyle(el.parentElement).flexDirection) && /flex/.test(getComputedStyle(el.parentElement).display);
+    return new Promise((gone) =>
+      setTimeout(() => {
+        el.style[across ? "width" : "height"] = `${across ? el.offsetWidth : el.offsetHeight}px`;
+        void el.offsetWidth;
+        el.classList.add("closing-up");
+        Object.assign(el.style, across ? { width: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px", marginLeft: "0px", marginRight: "0px" } : { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", marginBottom: "0px" });
+        setTimeout(gone, 220);
+      }, 170)
+    );
+  }
+
   window.luna = Object.freeze({
     read: () => ask("read"),
     write: (text) => ask("write", String(text)),
@@ -94,6 +129,7 @@
     say: (text) => post({ op: "say", data: String(text) }),
     hop: () => post({ op: "hop" }),
     menu,
+    poof,
   });
 
   // Tabs: one raised pill that moves from the tab you were on to the one you're on (it draws

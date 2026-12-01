@@ -223,9 +223,9 @@ pub struct Brain {
     last_pounce: Instant,
     /// The leap in progress is a pounce (she says so when she lands).
     pouncing: bool,
-    /// Something you have to do is nearly due: until then she leaps at the pointer, from
-    /// one side of it to the other, and swats at it (see `frantic`).
-    frantic_until: Option<Instant>,
+    /// Something you have to do is nearly due, or past due: until it's done she leaps at the
+    /// pointer, from one side of it to the other, and swats at it (see `set_frantic`).
+    frantic: bool,
     frantic_side: f64,
     /// ...and between leaps, a flurry of swats at it, starting then.
     swat_since: Option<Instant>,
@@ -308,7 +308,7 @@ impl Brain {
             trail: Vec::new(),
             last_pounce: now,
             pouncing: false,
-            frantic_until: None,
+            frantic: false,
             frantic_side: 1.0,
             swat_since: None,
             hold: None,
@@ -476,18 +476,20 @@ impl Brain {
         if trail_left != self.left { 1 } else { 2 }
     }
 
-    /// Something's nearly due: she leaps at the pointer and swats at it for `secs` (or
-    /// until you click her, open her chat, or pick her up).
-    pub fn frantic(&mut self, now: Instant, secs: f64) {
-        self.frantic_until = Some(now + Duration::from_secs_f64(secs));
-        self.rest = Rest::Sit;
-    }
-    pub fn calm(&mut self) {
-        self.frantic_until = None;
-        self.swat_since = None;
+    /// Something's nearly due (or past it), not done: she leaps at the pointer and swats at
+    /// it, whatever you're doing, until it's done (`false`). Only her chat or list being open,
+    /// or you holding her, pauses her; pointing at her, she waits to be clicked.
+    pub fn set_frantic(&mut self, on: bool) {
+        if on && !self.frantic {
+            self.rest = Rest::Sit;
+        }
+        self.frantic = on;
+        if !on {
+            self.swat_since = None;
+        }
     }
     pub fn is_frantic(&self) -> bool {
-        self.frantic_until.is_some()
+        self.frantic
     }
 
     // ---------- input from the mouse ----------
@@ -1033,7 +1035,7 @@ impl Brain {
                     self.pos = j.to;
                     self.on = j.onto;
                     self.land(now);
-                    if self.frantic_until.is_some() {
+                    if self.frantic {
                         self.swat_since = Some(now);
                     }
                     said.push(if std::mem::take(&mut self.pouncing) { Moment::Pounced } else { Moment::Landed });
@@ -1056,12 +1058,12 @@ impl Brain {
         }
 
         // Frantic: something's nearly due. She leaps to the pointer, swats at it angrily, a
-        // flurry, then leaps to its other side and swats again, until it's time (pointing at
-        // her, she waits to be clicked).
-        if let Some(until) = self.frantic_until {
+        // flurry, then leaps to its other side and swats again, until it's done (pointing at
+        // her, she waits to be clicked; her chat or list open, or held, she pauses).
+        if self.frantic {
             let swatting = self.swat_since.is_some_and(|t| now - t < SWAT_LEN);
-            if now >= until || i.chat_open || self.is_held() || self.leaving {
-                self.calm();
+            if i.chat_open || self.is_held() || self.leaving {
+                self.swat_since = None;
             } else if let (Motion::Still, Some((cx, _)), true) = (self.motion, w.cursor, swatting) {
                 // face it while she swats
                 let mid = self.pos.0 + w.size.0 / 2.0;
@@ -1193,14 +1195,14 @@ impl Brain {
     /// When the next thing happens if nothing is animating.
     pub fn next_event(&self, now: Instant, i: &Inputs) -> Duration {
         let ms = Duration::from_millis;
+        if (self.frantic && !i.chat_open) || self.is_held() {
+            return ms(16); // leaping and swatting, or swinging from your pointer: every frame
+        }
         if self.rest == Rest::Sleep {
             return ms(80); // rising z's
         }
         if self.status(i).is_some() {
             return ms(110);
-        }
-        if self.frantic_until.is_some() || self.is_held() {
-            return ms(16); // leaping and swatting, or swinging from your pointer: every frame
         }
         let mut next = self.next_decision.min(self.next_blink).min(self.next_ear);
         for t in [self.blink_until, self.ear_until].into_iter().flatten() {
@@ -1262,7 +1264,7 @@ mod tests {
 
     #[test]
     fn sprites_decode() {
-        for id in [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held] {
+        for id in [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held, AnimId::Swat] {
             for f in anim(id).frames {
                 let (px, w, h) = decode_rgba(f).expect("decodes");
                 assert_eq!((w, h), (SPRITE_W, SPRITE_H));
@@ -1658,13 +1660,13 @@ mod tests {
     }
 
     #[test]
-    fn something_nearly_due_makes_her_leap_at_the_pointer_and_swat_at_it_until_its_time() {
+    fn something_due_makes_her_leap_at_the_pointer_and_swat_at_it_until_its_done() {
         let t0 = Instant::now();
         let i = inputs();
         let mut w = world(None, None);
         w.cursor = Some((1200.0, 400.0));
         let mut b = Brain::new((600.0, 800.0), t0, 3);
-        b.frantic(t0, 6.0);
+        b.set_frantic(true);
         let (mut now, mut sides, mut leaps, mut swats, mut facing, mut lunges) = (t0, vec![], 0, 0, true, 0);
         for _ in 0..(5.5 / 0.016) as usize {
             now += Duration::from_millis(16);
@@ -1689,16 +1691,36 @@ mod tests {
         assert!(sides.windows(2).skip(1).all(|p| p[0] != p[1]), "from one side of the pointer to the other: {sides:?}");
         assert!(swats > 40 && lunges > 15, "a flurry of swats between leaps: {swats} frames, {lunges} lunging");
         assert!(facing, "she swats at it, facing it");
-        // it's time: she stops
+        // whatever you do, she keeps at it: a minute later she's still leaping
+        let mut later = 0;
+        for _ in 0..(60.0 / 0.016) as usize {
+            now += Duration::from_millis(16);
+            let was = matches!(b.motion, Motion::Jump(_));
+            b.tick(now, &i, &w);
+            later += (was && !matches!(b.motion, Motion::Jump(_))) as u32;
+        }
+        assert!(b.is_frantic() && later > 30, "still at it: {later} leaps in a minute");
+        // her list open: a moment's peace (no leaps), and she carries on once it's closed
+        let open = Inputs { chat_open: true, ..i };
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            b.tick(now, &open, &w);
+        }
+        assert!(b.is_frantic() && !matches!(b.motion, Motion::Jump(_) | Motion::Crouch { .. }) && b.view(now, &open, &w).anim != AnimId::Swat);
+        let mut again = false;
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &w);
+            again |= matches!(b.motion, Motion::Jump(_));
+        }
+        assert!(again, "closed and still not done: at it again");
+        // done: she calms down
+        b.set_frantic(false);
         for _ in 0..80 {
             now += Duration::from_millis(16);
             b.tick(now, &i, &w);
         }
         assert!(!b.is_frantic() && b.view(now, &i, &w).anim != AnimId::Swat);
-        // her chat opening calms her at once
-        b.frantic(now, 6.0);
-        b.tick(now + Duration::from_millis(16), &Inputs { chat_open: true, ..i }, &w);
-        assert!(!b.is_frantic());
     }
 
     #[test]

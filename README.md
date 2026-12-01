@@ -32,10 +32,13 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   it's done for now, says when it's back, and Luna brings it back unticked the next time
   round. Her menu bubble shows how many are left, and now and then she mentions it ("3
   left for today."). To-dos for today without a time she mentions in the morning ("Today:
-  Stretch and Read.") and, if any are left, in the evening. Type "Call Sam by 5pm" and it has a time: Luna mentions it an hour before, swats at your
-  pointer (ears back) ten minutes before and when it's due, and shows "Due" until it's
-  done, whether the list is open or not. Tick one
-  off and she knocks it off the list with a paw; the last one, she hops. **Make your own**
+  Stretch and Read.") and, if any are left, in the evening. Type "Call Sam by 5pm" (or "at 5pm",
+  "friday 5pm", "on 5/12", "before tmrw") and it has a time: Luna mentions it an hour
+  before; from ten minutes before she leaps at your pointer and swats at it, ears back,
+  whatever you're doing, until it's ticked off; and "Due" shows over her head until it's
+  done, whether the list is open or not. Only a time makes her frantic: a day alone ("by
+  friday") she mentions that morning. Tick one off and she knocks it off the list with a
+  paw; the last one, she hops. Delete one and it goes up in a puff of her pixel dust. **Make your own**
   asks an agent to make a new kind: each one is a small folder in `%APPDATA%\luna\kinds`,
   sealed off from everything but its own file (see `ui/kinds/README.md`).
 - The chat is a speech bubble on her head: just a text box at first, growing as the

@@ -12,9 +12,10 @@
 //! "checklist"` in its kind.json), and as a time comes near she:
 //!
 //! - an hour before, says so ("Renew passport is due at 5pm.");
-//! - ten minutes before, leaps at your pointer and swats at it, ears back, and says how
-//!   long is left;
-//! - when it's time, does so again, and shows "Due" over her head until it's done.
+//! - ten minutes before, says how long is left, and starts leaping at your pointer and
+//!   swatting at it, ears back; and she keeps at it, whatever you do, until it's ticked off
+//!   (only her list open, or being held, gives you a moment's peace);
+//! - when it's time, says so, and shows "Due" over her head until it's done.
 //!
 //! Her "Due" bubble, or Luna herself while she's frantic, opens the list it's on.
 //!
@@ -304,18 +305,20 @@ enum Stage {
     Now,
 }
 
-/// What Luna does about one.
-#[derive(Debug, PartialEq)]
-pub enum Nudge {
-    Say(String),
-    /// Leap at the pointer and swat at it, saying this.
-    Frantic(String),
+/// What Luna does about your to-dos now: what to say, what's due (the bubble it's on, and
+/// the words for her "Due" bubble), and whether to be frantic (something with a time is
+/// ten minutes off or past, and not done).
+#[derive(Debug, Default, PartialEq)]
+pub struct Minded {
+    pub say: Vec<String>,
+    pub due: Option<(usize, String)>,
+    pub frantic: bool,
 }
 
 /// How far ahead she says something's coming, and starts to hurry you.
 const SOON: i64 = 60;
 const HURRY: i64 = 10;
-/// Long past its time (Luna wasn't running, say): no more fuss, just "Due".
+/// Long past its time (Luna wasn't running, say): she doesn't announce it, "Due" says it.
 const STALE: i64 = 30;
 /// A whole day's to-do: she mentions it at this hour that morning.
 const MORNING: u32 = 9;
@@ -329,16 +332,16 @@ pub struct Minder {
 }
 
 impl Minder {
-    /// What to do now about these to-dos (each with its bubble), and what's due: the bubble
-    /// and the words for her "Due" bubble.
-    pub fn check(&mut self, list: &[(usize, Due)], now: NaiveDateTime) -> (Vec<Nudge>, Option<(usize, String)>) {
-        let mut nudges = vec![];
+    /// What to do now about these to-dos (each with its bubble).
+    pub fn check(&mut self, list: &[(usize, Due)], now: NaiveDateTime) -> Minded {
+        let (mut say, mut frantic) = (vec![], false);
         let mut due: Option<(NaiveDateTime, usize, String)> = None;
         let mut seen = vec![];
         for (bubble, d) in list {
             let key = format!("{bubble}|{}|{}", d.text, d.at);
             seen.push(key.clone());
             let Some(stage) = stage_of(d, now) else { continue };
+            frantic |= !d.all_day && stage >= Stage::Hurry;
             if stage >= Stage::Hurry && due.as_ref().map(|x| d.at < x.0).unwrap_or(true) {
                 let words = if now >= d.at {
                     if d.all_day { format!("{} was due {}", d.text, d.at.format("%a %-d %b")) } else { format!("{} was due at {}", d.text, clock(d.at)) }
@@ -353,20 +356,20 @@ impl Minder {
             self.told.insert(key, stage);
             let late = now - d.at;
             match stage {
-                Stage::Soon if d.all_day => nudges.push(Nudge::Say(format!("{} is due today.", d.text))),
-                Stage::Soon => nudges.push(Nudge::Say(format!("{} is due at {}.", d.text, clock(d.at)))),
+                Stage::Soon if d.all_day => say.push(format!("{} is due today.", d.text)),
+                Stage::Soon => say.push(format!("{} is due at {}.", d.text, clock(d.at))),
                 Stage::Hurry => {
                     let left = ((d.at - now).num_seconds() + 59) / 60;
-                    nudges.push(Nudge::Frantic(format!("{left} min left: {}!", d.text)));
+                    say.push(format!("{left} min left: {}!", d.text));
                 }
                 // a whole day's, or long past (she wasn't running): "Due" says it
                 Stage::Now if d.all_day || late.num_minutes() >= STALE => {}
-                Stage::Now => nudges.push(Nudge::Frantic(format!("{} is due now!", d.text))),
+                Stage::Now => say.push(format!("{} is due now!", d.text)),
             }
         }
         // done or gone: forgotten
         self.told.retain(|k, _| seen.contains(k));
-        (nudges, due.map(|(_, b, w)| (b, w)))
+        Minded { say, due: due.map(|(_, b, w)| (b, w)), frantic }
     }
 }
 
@@ -479,28 +482,18 @@ pub fn check(app: &AppHandle) {
     }
     n.set_left(counts);
     *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = lists.into_iter().filter(|l| l.all > 0).collect();
-    let (nudges, due) = {
+    let minded = {
         let mut m = MINDER.lock().unwrap_or_else(|e| e.into_inner());
         let m = m.get_or_insert_with(Minder::default);
-        let (mut nudges, due) = m.check(&list, now);
-        nudges.extend(m.day(&for_today, now).map(Nudge::Say));
-        (nudges, due)
+        let mut minded = m.check(&list, now);
+        minded.say.extend(m.day(&for_today, now));
+        minded
     };
-    *DUE.lock().unwrap_or_else(|e| e.into_inner()) = due.as_ref().map(|d| d.0);
-    n.set_due(due.map(|d| d.1));
-    // (never in your face while you're presenting or in a full-screen app; her chat being
-    // open calms her by itself)
-    let calm = crate::util::quiet_mode();
-    for nudge in nudges {
-        let words = match nudge {
-            Nudge::Say(w) => w,
-            Nudge::Frantic(w) => {
-                if !calm {
-                    n.frantic(9.0);
-                }
-                w
-            }
-        };
+    *DUE.lock().unwrap_or_else(|e| e.into_inner()) = minded.due.as_ref().map(|d| d.0);
+    n.set_due(minded.due.map(|d| d.1));
+    // frantic until it's done (checked again the moment a list changes: see widget_write)
+    n.set_frantic(minded.frantic);
+    for words in minded.say {
         let d = Duration::from_millis((2500 + words.len() as u64 * 60).min(7000));
         n.say(words, d);
     }
@@ -590,37 +583,40 @@ mod tests {
         let mut m = Minder::default();
         let list = vec![(2, Due { text: "Renew passport".into(), at: at("2026-12-05 17:00"), all_day: false })];
         let step = |m: &mut Minder, t: &str| m.check(&list, at(t));
-        assert_eq!(step(&mut m, "2026-12-05 15:30"), (vec![], None), "not yet");
-        assert_eq!(step(&mut m, "2026-12-05 16:05").0, vec![Nudge::Say("Renew passport is due at 5pm.".into())]);
-        assert_eq!(step(&mut m, "2026-12-05 16:20").0, vec![], "once");
-        let (n, due) = step(&mut m, "2026-12-05 16:52");
-        assert_eq!(n, vec![Nudge::Frantic("8 min left: Renew passport!".into())]);
-        assert_eq!(due, Some((2, "Renew passport, due at 5pm".into())), "and \"Due\" over her head");
-        assert_eq!(step(&mut m, "2026-12-05 16:55").0, vec![]);
-        let (n, due) = step(&mut m, "2026-12-05 17:00");
-        assert_eq!(n, vec![Nudge::Frantic("Renew passport is due now!".into())]);
-        assert_eq!(due, Some((2, "Renew passport was due at 5pm".into())));
-        // ticked off: nothing more, and nothing due
-        assert_eq!(m.check(&[], at("2026-12-05 17:01")), (vec![], None));
+        assert_eq!(step(&mut m, "2026-12-05 15:30"), Minded::default(), "not yet");
+        assert_eq!(step(&mut m, "2026-12-05 16:05"), Minded { say: vec!["Renew passport is due at 5pm.".into()], ..Default::default() });
+        assert_eq!(step(&mut m, "2026-12-05 16:20").say, Vec::<String>::new(), "once");
+        let now = step(&mut m, "2026-12-05 16:52");
+        assert_eq!(now.say, vec!["8 min left: Renew passport!".to_string()]);
+        assert_eq!(now.due, Some((2, "Renew passport, due at 5pm".into())), "and \"Due\" over her head");
+        assert!(now.frantic, "and frantic");
+        let now = step(&mut m, "2026-12-05 16:55");
+        assert!(now.say.is_empty() && now.frantic, "still frantic, without saying it again");
+        let now = step(&mut m, "2026-12-05 17:00");
+        assert_eq!(now.say, vec!["Renew passport is due now!".to_string()]);
+        assert_eq!(now.due, Some((2, "Renew passport was due at 5pm".into())));
+        assert!(step(&mut m, "2026-12-06 09:00").frantic, "and still, the next day, until it's done");
+        // ticked off: nothing more, nothing due, calm
+        assert_eq!(m.check(&[], at("2026-12-06 09:01")), Minded::default());
     }
 
     #[test]
-    fn long_past_or_a_whole_day_no_frantic_fuss() {
-        // Luna started long after its time: just "Due"
+    fn long_past_said_quietly_and_a_whole_day_no_frantic_fuss() {
+        // Luna started long after its time: nothing announced, "Due", and frantic till it's done
         let mut m = Minder::default();
         let late = vec![(0, Due { text: "Call the bank".into(), at: at("2026-12-05 09:00"), all_day: false })];
-        let (n, due) = m.check(&late, at("2026-12-05 13:00"));
-        assert!(n.is_empty() && due.is_some());
+        let now = m.check(&late, at("2026-12-05 13:00"));
+        assert!(now.say.is_empty() && now.due.is_some() && now.frantic);
         // a whole day's: mentioned that morning, "Due" once the day is over
         let mut m = Minder::default();
         let day = vec![(1, Due { text: "Send the invoice".into(), at: at("2026-12-04 00:00"), all_day: true })];
-        assert_eq!(m.check(&day, at("2026-12-04 07:00")), (vec![], None));
-        assert_eq!(m.check(&day, at("2026-12-04 09:10")).0, vec![Nudge::Say("Send the invoice is due today.".into())]);
-        let (n, due) = m.check(&day, at("2026-12-05 08:00"));
-        assert!(n.is_empty());
-        assert_eq!(due, Some((1, "Send the invoice was due Fri 4 Dec".into())));
+        assert_eq!(m.check(&day, at("2026-12-04 07:00")), Minded::default());
+        assert_eq!(m.check(&day, at("2026-12-04 09:10")).say, vec!["Send the invoice is due today.".to_string()]);
+        let now = m.check(&day, at("2026-12-05 08:00"));
+        assert!(now.say.is_empty() && !now.frantic, "no exact time: never frantic");
+        assert_eq!(now.due, Some((1, "Send the invoice was due Fri 4 Dec".into())));
         // a new time for it: minded afresh
         let moved = vec![(1, Due { text: "Send the invoice".into(), at: at("2026-12-05 12:00"), all_day: false })];
-        assert_eq!(m.check(&moved, at("2026-12-05 11:30")).0, vec![Nudge::Say("Send the invoice is due at 12pm.".into())]);
+        assert_eq!(m.check(&moved, at("2026-12-05 11:30")).say, vec!["Send the invoice is due at 12pm.".to_string()]);
     }
 }

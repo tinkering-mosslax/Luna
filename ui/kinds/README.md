@@ -35,8 +35,8 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
 - `reminders` (optional): `"checklist"` if its file is a Markdown checklist whose to-dos may
   have a time, written at their end: `(by 2026-12-05 17:00)`, `(by 2026-12-05)` or
   `(by 17:00)` (today). Luna minds those times even while the bubble is closed: she says
-  so an hour before, swats at your pointer ten minutes before and when it's due, and
-  shows "Due" over her head until it's done. The to-do list's `when.js` understands times
+  so an hour before; from ten minutes before she leaps at your pointer and swats at it
+  until it's ticked off; and she shows "Due" over her head until it's done. The to-do list's `when.js` understands times
   as people say them ("by friday 5pm", "every day"); a kind can use it too. A to-do can
   repeat, written before its time: `(every day)`, `(every weekday)`, `(every week)` or
   `(every month)`. Ticked, Luna notes the day (`(every day, done 2026-12-01)`) and brings
@@ -65,6 +65,7 @@ her kit:
 | `luna.changed(fn)` | `fn(text)` when the file changes elsewhere (an agent, an editor) |
 | `luna.say(text)` | a few words from Luna, under the page |
 | `luna.hop()` | Luna hops, for something worth a little celebration |
+| `await luna.poof(el)` | deleting: `el` goes up in a puff of her pixel dust and its space closes up (then take it out) |
 | `luna.menu(at, items)` | a small menu at the pointer (`at`: a right-click's event) or under a button (`at`: the element); items `{ label, act, danger }`, a danger one (deleting) in red |
 
 Your page is sealed off. It can't reach the internet, other files or the agents, and it can

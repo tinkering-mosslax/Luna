@@ -90,8 +90,8 @@ pub struct Shared {
     reply: Mutex<Option<String>>,
     /// What's due, said when you point at her "Due" bubble.
     due: Mutex<Option<String>>,
-    /// Frantic for this many seconds (asked from elsewhere: see `frantic`).
-    frantic_req: Mutex<Option<f64>>,
+    /// Frantic about something due, or calm again (asked from elsewhere: see `set_frantic`).
+    frantic_req: Mutex<Option<bool>>,
     hop_req: Mutex<bool>,
     farewell_req: Mutex<bool>,
     /// Extra bubbles you added in Settings (after Chat, Orca and Settings).
@@ -228,11 +228,11 @@ impl Shared {
         }
         self.update(|i| i.due = due);
     }
-    /// Something's nearly due: she leaps at the pointer and swats at it for `secs` (0:
-    /// calm again).
-    pub fn frantic(&self, secs: f64) {
+    /// Something's nearly due or past due, not done: she leaps at the pointer and swats at
+    /// it until it's done (`false`: calm again).
+    pub fn set_frantic(&self, on: bool) {
         if let Ok(mut f) = self.frantic_req.lock() {
-            *f = Some(secs);
+            *f = Some(on);
         }
         self.wake();
     }
@@ -283,7 +283,8 @@ impl Shared {
     }
 }
 
-type Frames = Vec<(AnimId, Vec<(Vec<[u8; 4]>, usize, usize)>)>;
+/// Her poses, each decoded the first time it's drawn (so there's no list of them to keep).
+type Frames = std::collections::HashMap<AnimId, Vec<(Vec<[u8; 4]>, usize, usize)>>;
 
 /// What Luna tells the app.
 pub struct Handlers {
@@ -951,12 +952,8 @@ impl State {
             let _ = self.brain.hop(now);
             self.last_key = None;
         }
-        if let Some(secs) = self.shared.frantic_req.lock().ok().and_then(|mut f| f.take()) {
-            if secs > 0.0 {
-                self.brain.frantic(now, secs);
-            } else {
-                self.brain.calm();
-            }
+        if let Some(on) = self.shared.frantic_req.lock().ok().and_then(|mut f| f.take()) {
+            self.brain.set_frantic(on);
         }
         if self.shared.hop_req.lock().map(|mut m| std::mem::replace(&mut *m, false)).unwrap_or(false) {
             let _ = self.brain.hop(now);
@@ -1132,8 +1129,9 @@ impl State {
         d
     }
 
-    fn frame(&self, id: AnimId, index: usize) -> Option<&(Vec<[u8; 4]>, usize, usize)> {
-        self.frames.iter().find(|(a, _)| *a == id).and_then(|(_, f)| f.get(index.min(f.len().saturating_sub(1))))
+    fn frame(&mut self, id: AnimId, index: usize) -> Option<&(Vec<[u8; 4]>, usize, usize)> {
+        let f = self.frames.entry(id).or_insert_with(|| anim(id).frames.iter().filter_map(|f| decode_rgba(f)).collect());
+        f.get(index.min(f.len().saturating_sub(1)))
     }
 
     /// Her words as a coverage mask (the last few are cached). Short text is centred on
@@ -1998,8 +1996,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     Some((false, p, s.cb.clone()))
                 } else if msg == WM_LBUTTONUP {
                     if s.brain.is_frantic() {
-                        // frantic about something due: clicking her opens it
-                        s.brain.calm();
+                        // frantic about something due: clicking her opens it (she pauses
+                        // while it's open, and carries on if it's still not done)
                         status_click = Some((Status::Due, s.cb.clone()));
                         None
                     } else if s.brain.hop(now) {
@@ -2165,10 +2163,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
             // files dropped on her go with your next message
             windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
             let now = Instant::now();
-            let frames: Frames = [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held]
-                .iter()
-                .map(|id| (*id, anim(*id).frames.iter().filter_map(|f| decode_rgba(f)).collect()))
-                .collect();
+            let frames = Frames::new();
             let seed = (hwnd as u64) ^ (std::process::id() as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15 ^ (GetTickCount() as u64);
             let mut state = State {
                 shared: sh.clone(),

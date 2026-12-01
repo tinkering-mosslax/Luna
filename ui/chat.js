@@ -57,6 +57,39 @@
   applyTheme();
 
   // ---------- helpers ----------
+  // Deleting: what's deleted goes up in a little puff of Luna's pixel dust (the puff she
+  // makes landing), and the space it took closes up. Resolves once it's gone. (The same in
+  // kit.js, for the pages in her bubbles.)
+  function poof(el) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+    const r = el.getBoundingClientRect();
+    const puff = document.createElement("i");
+    puff.className = "puff";
+    Object.assign(puff.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const n = Math.max(6, Math.min(18, Math.round(r.width / 16)));
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement("b"), x = (i + 0.2 + Math.random() * 0.6) / n;
+      d.style.setProperty("--x", x.toFixed(3));
+      d.style.setProperty("--dx", `${((x - 0.5) * 16 + (Math.random() - 0.5) * 6).toFixed(1)}px`);
+      d.style.setProperty("--dy", `${(-5 - Math.random() * 10).toFixed(1)}px`);
+      d.style.animationDelay = `${Math.round(Math.random() * 70)}ms`;
+      puff.append(d);
+    }
+    document.body.append(puff);
+    setTimeout(() => puff.remove(), 700);
+    el.classList.add("poofing");
+    // the space closes along the way it's laid out: a row in a list, or a chip in a line
+    const across = /row/.test(getComputedStyle(el.parentElement).flexDirection) && /flex/.test(getComputedStyle(el.parentElement).display);
+    return new Promise((gone) =>
+      setTimeout(() => {
+        el.style[across ? "width" : "height"] = `${across ? el.offsetWidth : el.offsetHeight}px`;
+        void el.offsetWidth;
+        el.classList.add("closing-up");
+        Object.assign(el.style, across ? { width: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px", marginLeft: "0px", marginRight: "0px" } : { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", marginBottom: "0px" });
+        setTimeout(gone, 220);
+      }, 170)
+    );
+  }
   const esc = (s) =>
     String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -986,7 +1019,7 @@
       x.className = "icon-btn danger";
       x.setAttribute("aria-label", `Remove ${a.name}`);
       x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-      x.addEventListener("click", () => setAttached(attached.filter((_, j) => j !== i)));
+      x.addEventListener("click", () => poof(chip).then(() => setAttached(attached.filter((_, j) => j !== i))));
       chip.append(x);
       box.append(chip);
     });
@@ -1422,7 +1455,7 @@
     li.innerHTML = `<span></span><button class="icon-btn danger" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
     li.querySelector("span").textContent = text;
     li.title = title;
-    li.querySelector("button").onclick = onRemove;
+    li.querySelector("button").onclick = () => poof(li).then(onRemove);
     ul.append(li);
   }
   // ---------- her bubbles ----------
@@ -1535,7 +1568,9 @@
     head.append(el("strong", "", b.name), el("small", "", out ? "Not in her menu" : b.about));
     const acts = el("div", "card-acts");
     if (b.sc) {
-      acts.append(button("Remove", "btn tiny danger", () => {
+      acts.append(button("Remove", "btn tiny danger", async () => {
+        const mb = [...$("menu-row").children].find((x) => x.dataset.key === b.key);
+        if (mb) await poof(mb);
         shortcuts = shortcuts.filter((x) => x !== b.sc);
         showing = null;
         renderShortcuts();
@@ -1748,7 +1783,8 @@
       li.title = `${a.command} ${a.args}`;
       li.innerHTML = `<span class="bubble-name"><span></span><small>Checking…</small></span><button class="btn tiny" hidden></button><button class="icon-btn danger" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
       li.querySelector(".bubble-name > span").textContent = a.name;
-      li.querySelector(".icon-btn.danger").addEventListener("click", () => {
+      li.querySelector(".icon-btn.danger").addEventListener("click", async () => {
+        await poof(li);
         customAgents = customAgents.filter((x) => x !== a);
         renderCustomAgents();
         saveCustomAgents();
@@ -2217,14 +2253,9 @@
             del.remove();
             return setTimeout(back, 2600);
           }
-          d.style.height = `${d.offsetHeight}px`;
-          void d.offsetHeight;
-          d.classList.add("leaving");
-          d.style.height = "0px";
-          setTimeout(() => {
-            opts.splice(opts.indexOf(d), 1);
-            d.remove();
-          }, reduced.matches ? 0 : 220);
+          await poof(d);
+          opts.splice(opts.indexOf(d), 1);
+          d.remove();
         });
         del.focus({ preventScroll: true });
       }
