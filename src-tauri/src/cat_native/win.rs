@@ -96,6 +96,8 @@ pub struct Shared {
     farewell_req: Mutex<bool>,
     /// Extra bubbles you added in Settings (after Chat, Orca and Settings).
     shortcuts: Mutex<Vec<ShortcutBubble>>,
+    /// How many are left to do on each of yours that keeps a list (0: none, or no list).
+    left: Mutex<Vec<u32>>,
     /// The order her menu bubbles sit in (yours, saved).
     menu_order: Mutex<Vec<usize>>,
     /// Bubbles you took out of her menu (item numbers: 0 Chat, 1 Orca).
@@ -187,6 +189,13 @@ impl Shared {
     pub fn set_shortcuts(&self, list: Vec<ShortcutBubble>) {
         if let Ok(mut s) = self.shortcuts.lock() {
             *s = list.into_iter().take(crate::config::MAX_SHORTCUTS).collect();
+        }
+    }
+    /// How many are left on each of your bubbles' lists: shown on her menu bubble.
+    pub fn set_left(&self, left: Vec<u32>) {
+        let changed = self.left.lock().map(|mut l| std::mem::replace(&mut *l, left.clone()) != left).unwrap_or(false);
+        if changed {
+            self.wake();
         }
     }
     pub fn set_hidden_bubbles(&self, hidden: Vec<usize>) {
@@ -783,7 +792,7 @@ impl State {
                     let (x, y, _, _) = crate::util::chat_spot(cat, work, s, (bw_ as f64, bh_ as f64), place.bubble_w, up);
                     (x, y, up)
                 } else {
-                    crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64)
+                    crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64, self.carried_above)
                 };
                 self.carried_above = Some(above);
                 let y = if above { y - gap } else { y + gap };
@@ -1377,9 +1386,10 @@ impl State {
                 m.side = want;
             }
         }
+        let to_do = self.shared.left.lock().map(|l| l.clone()).unwrap_or_default();
         let menu_sig = self.menu.as_ref().map(|m| {
             format!(
-                "{}|{:?}|{:?}|{:?}|{}",
+                "{}|{:?}|{:?}|{:?}|{}|{to_do:?}",
                 ((now - m.since).as_secs_f64() * 120.0).min(200.0) as i32,
                 m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                 m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
@@ -1702,7 +1712,8 @@ impl State {
             }
         }
 
-        // the menu bubbles: glass circles with an icon, a badge on Chat when there's news
+        // the menu bubbles: glass circles with an icon, a badge on Chat when there's news, and
+        // on a list how many are left
         if !btns.is_empty() {
             let (dx, dy) = (left as f64, top as f64);
             let theme = BubbleTheme::new(self.dark);
@@ -1753,6 +1764,14 @@ impl State {
                     let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
                     paint_dot(&mut cv, bx, by, 3.7 * dpi * b.scale, theme.surface, b.opacity);
                     paint_dot(&mut cv, bx, by, 2.8 * dpi * b.scale, col, b.opacity);
+                }
+                if let Some(n) = i.checked_sub(3).and_then(|k| to_do.get(k)).copied().filter(|&n| n > 0) {
+                    let h = 11.0 * dpi * b.scale;
+                    let label = if n > 9 { "9+".to_string() } else { n.to_string() };
+                    if let Some(m) = crate::text::render(&label, h * 0.74, 100.0 * dpi) {
+                        let (bx, by) = sh.map(sh.x + 1.72 * r, sh.y + 0.28 * r);
+                        paint_badge(&mut cv, bx, by, &m, h, &theme, b.opacity);
+                    }
                 }
             }
         }
@@ -2076,6 +2095,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         hop_req: Mutex::new(false),
         farewell_req: Mutex::new(false),
         shortcuts: Mutex::new(Vec::new()),
+        left: Mutex::new(Vec::new()),
         menu_order: Mutex::new(Vec::new()),
         hidden_bubbles: Mutex::new(Vec::new()),
         gone: std::sync::atomic::AtomicBool::new(false),

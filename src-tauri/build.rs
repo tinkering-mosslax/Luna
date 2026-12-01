@@ -31,8 +31,6 @@ const COMMANDS: &[&str] = &[
     "widget_back",
     "widget_state",
     "widget_icon",
-    "widget_folder",
-    "widget_open_item",
     "widget_launch",
     "list_kinds",
     "bubble_looks",

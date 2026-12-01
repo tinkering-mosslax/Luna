@@ -44,7 +44,7 @@
   const esc = (s) =>
     String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-  // how long ago, the same way everywhere (conversations, what's in a folder)
+  // how long ago, the same way everywhere
   function rel(ms) {
     if (!ms) return "";
     const s = Math.max(0, (Date.now() - ms) / 1000);
@@ -1402,7 +1402,7 @@
   // (bubble_looks: hers, or a site's, an app's or a kind's own, in her line style), the ones
   // removed faded, and + at the end. Drag one to move it. Tap one to see what it is (and
   // remove it, or add it back). + is a gallery of what a bubble can be (a website, an app, a
-  // folder, a to-do list, any kind you made); each then asks just the one thing it needs.
+  // to-do list, any kind you made); each then asks just the one thing it needs.
   let hiddenBubbles = [];
   let looks = { yours: [], orca: null };
   let kindsHere = { kinds: [], keepIn: "", folder: "" };
@@ -1417,7 +1417,6 @@
     orca: '<svg viewBox="0 0 24 24"><path d="M3.5 15.5c3.5.5 6-1.5 7.5-6.5 1 3.5 3 6 9.5 6.5"/><path d="M3.5 15.5c4 2.5 12 2.5 17 0"/></svg>',
     settings: '<svg viewBox="0 0 24 24"><path d="M5 8h14M5 16h14"/><circle cx="9" cy="8" r="2.2"/><circle cx="15" cy="16" r="2.2"/></svg>',
     globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16"/></svg>',
-    folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg>',
     open: '<svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="3.5"/><path d="M10 14l4-4M10.5 10H14v3.5"/></svg>',
     add: '<svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg>',
   };
@@ -1428,8 +1427,7 @@
   function whatItIs(sc, look) {
     if (sc.kind) return [kindOf(sc.kind) ? kindOf(sc.kind).name : "", shortPath(sc.target)].filter(Boolean).join(" · ");
     const t = sc.target.replace(/^https?:\/\//, "").replace(/\/$/, "");
-    const kind = look && look.icon === "globe" ? "Website" : look && look.icon === "folder" ? "Folder" : "App";
-    return `${kind} · ${kind === "Folder" ? shortPath(sc.target) : t}`;
+    return `${look && look.icon === "globe" ? "Website" : "App"} · ${t}`;
   }
   const nameOf = (sc) => sc.name || (sc.kind ? kindOf(sc.kind) && kindOf(sc.kind).name : "") || sc.target.replace(/^https?:\/\/(www\.)?/, "").split(/[\\/]/).filter(Boolean).pop() || sc.target;
 
@@ -1523,7 +1521,6 @@
     const tiles = [
       { what: "web", name: "Website", about: "Use a site inside her bubble", icon: "globe" },
       { what: "app", name: "App", about: "Open a program on your computer", icon: "open" },
-      { what: "folder", name: "Folder", about: "See its newest files at a glance", icon: "folder" },
       ...kindsHere.kinds.map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: "open" })),
     ];
     const grid = el("div", "tiles");
@@ -1532,7 +1529,7 @@
       b.innerHTML = `<span class="tile-face">${face(t.glyph, t.icon)}</span><span class="tile-text"><strong></strong><small></small></span>`;
       b.querySelector("strong").textContent = t.name;
       b.querySelector("small").textContent = t.about;
-      b.addEventListener("click", () => (t.what === "folder" ? addFolderBubble() : show(`add:${t.what}`)));
+      b.addEventListener("click", () => show(`add:${t.what}`));
       grid.append(b);
     }
     const make = el("button", "tile make");
@@ -1597,13 +1594,6 @@
     showing = sc.target; // the card shows it: added
     renderShortcuts();
     saveShortcuts();
-  }
-  async function addFolderBubble() {
-    let dir = null;
-    try {
-      dir = await invoke("pick_folder", { title: "A folder for her bubble" });
-    } catch (_) {}
-    if (dir) addBubble("folder", null, dir);
   }
   async function loadKinds() {
     try {
@@ -2278,8 +2268,6 @@
     pause: svg('<rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/>'),
     volume: svg('<path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4Z"/><path d="M15.5 9a4 4 0 0 1 0 6"/>'),
     note: svg('<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>'),
-    folder: svg('<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>'),
-    file: svg('<path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Z"/><path d="M14 3.5V8h4"/>'),
   };
   const clock = (s) => {
     s = Math.max(0, Math.floor(s || 0));
@@ -2322,8 +2310,6 @@
       ask();
       widgetPoll = setInterval(() => shown && widget && ask(), 1000);
       runDeck();
-    } else if (info.widget.kind === "folder") {
-      await renderFolder();
     } else if (info.widget.kind === "kind") {
       renderKind();
     } else if (info.widget.kind === "missing") {
@@ -2776,33 +2762,6 @@
       shownSecond = sec;
       $("w-at").textContent = clock(t);
     }
-  }
-
-  // a folder: what's in it, newest first
-  async function renderFolder() {
-    let entries = [];
-    try {
-      entries = await invoke("widget_folder", { index: widget.index });
-    } catch (_) {}
-    if (!entries.length) {
-      widgetBody.innerHTML = `<p class="widget-empty"><strong>Empty</strong><span></span></p>`;
-      widgetBody.querySelector("span").textContent = widget.info.widget.path;
-      return;
-    }
-    const ul = document.createElement("ul");
-    ul.className = "entries";
-    for (const e of entries) {
-      const li = document.createElement("li");
-      li.innerHTML = `<button>${e.dir ? ICON.folder : ICON.file}<span class="name"></span><span class="when"></span></button>`;
-      li.querySelector(".name").textContent = e.name;
-      li.querySelector(".when").textContent = e.modified ? rel(e.modified * 1000) : "";
-      li.title = e.path;
-      li.querySelector("button").addEventListener("click", () =>
-        invoke("widget_open_item", { index: widget.index, path: e.path }).then(closeBubble, (err) => showNote(String(err), 4000))
-      );
-      ul.append(li);
-    }
-    widgetBody.replaceChildren(ul);
   }
 
   // ---------- a kind of bubble: its own page (a to-do list…: see ui/kinds/) ----------

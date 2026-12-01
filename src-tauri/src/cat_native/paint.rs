@@ -334,7 +334,6 @@ pub enum Icon {
     Chat,
     Orca,
     Settings,
-    Folder,
     Globe,
     /// Something else you added (a file, a script): "open".
     #[default]
@@ -387,13 +386,6 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
                     let eye = ell(p, (4.4, 0.4), (1.7, 0.85));
                     let belly = ell(p, (2.6, 3.4), (3.6, 0.9));
                     (f64::MAX, shape.max(-eye).max(-belly) * K)
-                }
-                Icon::Folder => {
-                    let body = sd_round_rect(p.0, p.1, 0.0, 1.4, 7.6, 5.0, 1.8).abs();
-                    let tab = sd_segment(p, (-7.6, -2.0), (-7.6, -5.4))
-                        .min(sd_segment(p, (-7.6, -5.4), (-2.6, -5.4)))
-                        .min(sd_segment(p, (-2.6, -5.4), (-0.9, -3.6)));
-                    (body.min(tab), f64::MAX)
                 }
                 Icon::Globe => {
                     // ellipse distance with an even stroke all round (gradient-corrected)
@@ -489,6 +481,39 @@ pub fn paint_dot(cv: &mut Canvas, cx: f64, cy: f64, r: f64, rgb: [u8; 3], opacit
             let cov = (0.5 - d).clamp(0.0, 1.0) * opacity;
             if cov > 0.0 {
                 over(&mut cv.px[(py * cv.w + px) as usize], pm([rgb[0], rgb[1], rgb[2], 255], (cov * 255.0) as u8));
+            }
+        }
+    }
+}
+
+/// A count on one of her menu bubbles (how many are left on its list): a small pill in her
+/// ink, ringed in her surface colour so it reads on the glass, with the number in the
+/// surface colour, centred on its ink (not its line box).
+pub fn paint_badge(cv: &mut Canvas, cx: f64, cy: f64, label: &crate::text::TextMask, h: f64, theme: &BubbleTheme, opacity: f64) {
+    let (hh, hw) = (h / 2.0, ((label.w as f64 + h * 0.55) / 2.0).max(h / 2.0));
+    let ring = h * 0.13;
+    for py in ((cy - hh - ring - 1.0).floor() as i32).max(0)..((cy + hh + ring + 1.0).ceil() as i32).min(cv.h) {
+        for px in ((cx - hw - ring - 1.0).floor() as i32).max(0)..((cx + hw + ring + 1.0).ceil() as i32).min(cv.w) {
+            let d = sd_round_rect(px as f64 + 0.5, py as f64 + 0.5, cx, cy, hw, hh, hh);
+            let (outer, inner) = ((0.5 - (d - ring)).clamp(0.0, 1.0) * opacity, (0.5 - d).clamp(0.0, 1.0) * opacity);
+            let dst = &mut cv.px[(py * cv.w + px) as usize];
+            if outer > 0.0 {
+                over(dst, pm([theme.surface[0], theme.surface[1], theme.surface[2], 255], (outer * 255.0) as u8));
+            }
+            if inner > 0.0 {
+                over(dst, pm([theme.ink[0], theme.ink[1], theme.ink[2], 255], (inner * 255.0) as u8));
+            }
+        }
+    }
+    let rows: Vec<i32> = (0..label.h).filter(|&y| (0..label.w).any(|x| label.cov[(y * label.w + x) as usize] > 60)).collect();
+    let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else { return };
+    let (x0, y0) = ((cx - label.w as f64 / 2.0).round() as i32, (cy - (top + bottom + 1) as f64 / 2.0).round() as i32);
+    for y in 0..label.h {
+        for x in 0..label.w {
+            let c = label.cov[(y * label.w + x) as usize] as f64 / 255.0 * opacity;
+            let (px, py) = (x0 + x, y0 + y);
+            if c > 0.0 && px >= 0 && py >= 0 && px < cv.w && py < cv.h {
+                over(&mut cv.px[(py * cv.w + px) as usize], pm([theme.surface[0], theme.surface[1], theme.surface[2], 255], (c * 255.0) as u8));
             }
         }
     }

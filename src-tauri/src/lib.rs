@@ -940,8 +940,6 @@ pub fn run() {
             widget_host::widget_back,
             widget_host::widget_state,
             widget_host::widget_icon,
-            widget_host::widget_folder,
-            widget_host::widget_open_item,
             widget_host::widget_launch,
             widget_host::list_kinds,
             widget_host::bubble_looks,

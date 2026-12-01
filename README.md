@@ -9,20 +9,23 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Settings → Bubbles shows her menu as it is: drag a bubble to move it, tap one to see
   it (and remove it, or add it back), + to add one from a gallery (each kind asks just one
   thing).
-- Add up to six bubbles of your own: a website or web app, a folder,
-  a program or a file. Each one is a widget, worked out from what it points at, with
+- Add up to six bubbles of your own: a website or web app, a program, a to-do list, or
+  a kind you made. Each one is a widget, worked out from what it points at, with
   nothing written for particular apps. A site runs inside Luna, signed in as you: its widget
   is a turntable showing what's playing (any site that plays media, from the information
   it gives Windows' media keys), with play/pause, previous/next, seeking, volume and a
   search that asks the site itself. **Open** shows the whole site inside Luna, and music keeps
-  playing when it's tucked away. A folder lists what's inside, newest first. Bubbles take
+  playing when it's tucked away. Bubbles take
   their app's or site's own icon, redrawn in Luna's white line style. Hold a bubble and
   drag it to rearrange them; the order is kept.
 - A bubble can also be a **kind** (Settings → Kinds of bubble): a to-do list comes with
   Luna, and each kind keeps a plain file of its own (the to-do list is a Markdown checklist,
   so you, an editor and the agents can all change it; Luna's list follows along). Its
-  `## headings` are tabs, and a tab whose heading ends "(every day)" starts afresh daily.
-  Type "Call Sam by 5pm" and it has a time: Luna mentions it an hour before, swats at your
+  `## headings` are tabs, and the raised pill flows from tab to tab. Any to-do can repeat
+  (Daily, Weekdays, Weekly, Monthly: type "every day", or pick it from its row): ticked,
+  it's done for now, says when it's back, and Luna brings it back unticked the next time
+  round. Her menu bubble shows how many are left, and now and then she mentions it ("3
+  left for today."). Type "Call Sam by 5pm" and it has a time: Luna mentions it an hour before, swats at your
   pointer (ears back) ten minutes before and when it's due, and shows "Due" until it's
   done, whether the list is open or not. Tick one
   off and she knocks it off the list with a paw; the last one, she hops. **Make your own**
@@ -134,7 +137,7 @@ ui/                 Luna's bubble (plain HTML/CSS/JS, no build step)
 src-tauri/src/
   lib.rs            start-up, tray menu, commands for the UI
   bubble.rs         the chat bubble's window: beside Luna, following her, opening, closing
-  widgets.rs        what a bubble is (site, folder, app, a kind), the page bridge, site icons
+  widgets.rs        what a bubble is (a site, an app, a kind), the page bridge, site icons
   widget_host.rs    widgets' windows and commands: playing, sign-in, sign-out, a kind's file
   kinds.rs          kinds of bubble: installing, listing, serving their sealed pages
   reminders.rs      the times on your lists, and Luna minding them

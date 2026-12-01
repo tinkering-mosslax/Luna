@@ -64,8 +64,9 @@ pub struct Companion {
 }
 
 /// What Luna might say when you rest the pointer on her: her own little lines, chosen for
-/// the moment (time of day, how long you've been at it, what you've done together).
-pub fn hover_lines(hour: u32, active_min: u64, done_today: u32, agent: &str, just_back: bool) -> Vec<String> {
+/// the moment (time of day, how long you've been at it, what you've done together, what's
+/// left on your lists).
+pub fn hover_lines(hour: u32, active_min: u64, done_today: u32, agent: &str, just_back: bool, lists: &[crate::reminders::Left]) -> Vec<String> {
     let mut v: Vec<String> = vec!["Mrrp?".into(), "*purr*".into(), "I'm right here.".into()];
     let agent = if agent.is_empty() { "your agent" } else { agent };
     match hour {
@@ -84,6 +85,17 @@ pub fn hover_lines(hour: u32, active_min: u64, done_today: u32, agent: &str, jus
         0 => {}
         1 => v.push("We finished one thing today.".into()),
         n => v.push(format!("We finished {n} things today.")),
+    }
+    // your lists: today's first (a tab that repeats every day), else what's left on it; its
+    // name only when there's more than one list
+    for l in lists {
+        let on = if lists.len() > 1 { format!(" on {}", l.name) } else { String::new() };
+        let count = |n: u32| if n == 1 { "One".to_string() } else { n.to_string() };
+        if l.today > 0 {
+            v.push(format!("{} left for today{on}.", count(l.today)));
+        } else if l.all > 0 {
+            v.push(format!("{} left on {}.", count(l.all), l.name));
+        }
     }
     if just_back {
         // the moment you return, she's simply glad to see you
@@ -217,7 +229,7 @@ impl Companion {
             let Ok(s) = self.st.lock() else { return };
             let active = Instant::now().duration_since(s.active_since).as_secs() / 60;
             let just_back = s.back_at.map(|t| t.elapsed() < Duration::from_secs(120)).unwrap_or(false);
-            hover_lines(hour, active, s.done_today, &s.agent, just_back)
+            hover_lines(hour, active, s.done_today, &s.agent, just_back, &crate::reminders::lists())
         };
         (self.hover)(lines);
     }
@@ -388,7 +400,7 @@ impl Companion {
                     // the same kind of thing she says when you rest the pointer on her
                     s.last_ambient = now;
                     let active = now.duration_since(s.active_since).as_secs() / 60;
-                    let mut lines = hover_lines(hour, active, s.done_today, &s.agent, false);
+                    let mut lines = hover_lines(hour, active, s.done_today, &s.agent, false, &crate::reminders::lists());
                     lines.extend(["*stretches*".to_string(), "*yawns*".into(), "Need anything?".into()]);
                     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_micros()).unwrap_or(0);
                     let n = seed as usize % lines.len();
@@ -487,14 +499,19 @@ mod hover_tests {
 
     #[test]
     fn hover_lines_are_hers_and_fit_the_moment() {
-        let morning = hover_lines(8, 10, 0, "Pi", false);
+        let morning = hover_lines(8, 10, 0, "Pi", false, &[]);
         assert!(morning.iter().any(|l| l.contains("Morning")));
         assert!(!morning.iter().any(|l| l.starts_with("Chat with")), "not an ad for the agent");
-        let late = hover_lines(1, 130, 3, "Pi", false);
+        let late = hover_lines(1, 130, 3, "Pi", false, &[]);
         assert!(late.iter().any(|l| l.contains("late") || l.contains("Still up")));
         assert!(late.iter().any(|l| l == "You've been at it for 2h 10m."));
         assert!(late.iter().any(|l| l == "We finished 3 things today."));
-        assert_eq!(hover_lines(14, 0, 0, "Pi", true), vec!["Welcome back!".to_string(), "Oh, you're back!".to_string()]);
+        assert_eq!(hover_lines(14, 0, 0, "Pi", true, &[]), vec!["Welcome back!".to_string(), "Oh, you're back!".to_string()]);
+        // what's left on your lists: today's first, the list's name when there are several
+        let list = |name: &str, all, today| crate::reminders::Left { name: name.into(), all, today };
+        assert!(hover_lines(14, 0, 0, "Pi", false, &[list("To-do list", 4, 3)]).contains(&"3 left for today.".to_string()));
+        let two = hover_lines(14, 0, 0, "Pi", false, &[list("To-do list", 1, 1), list("Groceries", 5, 0)]);
+        assert!(two.contains(&"One left for today on To-do list.".to_string()) && two.contains(&"5 left on Groceries.".to_string()), "{two:?}");
         assert_eq!(took(Duration::from_secs(200)), "3 min");
         assert_eq!(took(Duration::from_secs(3900)), "1h 5m");
     }

@@ -1,6 +1,6 @@
 # Kinds of bubble
 
-Every bubble in Luna's menu is either a link (an app, a folder, a website) or one of these
+Every bubble in Luna's menu is either a link (a website or an app) or one of these
 kinds. Each kind is a folder here. Make a new folder, and the kind is in **Settings, Bubbles,
 Add a bubble** the next time you open it.
 
@@ -37,7 +37,11 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
   `(by 17:00)` (today). Luna minds those times even while the bubble is closed: she says
   so an hour before, swats at your pointer ten minutes before and when it's due, and
   shows "Due" over her head until it's done. The to-do list's `when.js` understands times
-  as people say them ("by friday 5pm"); a kind can use it too.
+  as people say them ("by friday 5pm", "every day"); a kind can use it too. A to-do can
+  repeat, written before its time: `(every day)`, `(every weekday)`, `(every week)` or
+  `(every month)`. Ticked, Luna notes the day (`(every day, done 2026-12-01)`) and brings
+  it back unticked the next time round, with any date it has moved on, open or not. Her
+  menu bubble shows how many are left to do.
 - `version`: raise it when you change the kind.
 
 ## view.html

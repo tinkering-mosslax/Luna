@@ -1,12 +1,24 @@
-// Times on to-dos: read from what's written, understood from how you'd say it, and said
-// back the way you'd say it. Written at the end of a to-do, in words Luna, you and the
-// agents can all read (Luna's reminders read the same: see reminders.rs):
+// Times and repeats on to-dos: read from what's written, understood from how you'd say
+// it, and said back the way you'd say it. Written at the end of a to-do, in words Luna,
+// you and the agents can all read (Luna's reminders read the same: see reminders.rs):
 //
 //   (by 2026-12-05 17:00)   that day, at that time
 //   (by 2026-12-05)         some time that day
-//   (by 17:00)              today; in an everyday tab, every day
+//   (by 17:00)              today (on one that repeats daily: each day)
+//   (every day)             it repeats: every day, every weekday, every week, every month;
+//                           ticked, "(every day, done 2026-12-01)" until it's back
+//
+// A repeat comes before a time: "Drink water (every day) (by 15:00)".
 window.When = (() => {
   const BY = /\s*\(by ([^)]+)\)\s*$/;
+  const EVERY = /\s*\((every (?:day|weekday|week|month))(?:, done (\d{4}-\d\d-\d\d))?\)$/i;
+  // how often, as it's written and as it's called
+  const REPEATS = [["", "Never"], ["every day", "Daily"], ["every weekday", "Weekdays"], ["every week", "Weekly"], ["every month", "Monthly"]];
+  // ...and as you'd say it, at the end of what you type (or before its time)
+  const SAID = [[/every ?day|daily|each day/, "every day"], [/every weekday|weekdays|on weekdays/, "every weekday"], [/every week|weekly|each week/, "every week"], [/every month|monthly|each month/, "every month"]];
+  const SAID_AT = new RegExp(`\\s+(${SAID.map(([r]) => r.source).join("|")})(?=\\s+(?:by|at|due|in)\\s|\\s*$)`, "i");
+  // a time of day stays a time of day on one that repeats daily
+  const daily = (every) => every === "every day" || every === "every weekday";
   const pad = (n) => String(n).padStart(2, "0");
   const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -23,12 +35,34 @@ window.When = (() => {
     if (m) return { at: new Date(now.getFullYear(), now.getMonth(), now.getDate(), +m[1], +m[2]), allDay: false };
     return null;
   }
-  // a to-do's words, and its time (if it has one it can read)
+  // a to-do: its words, its time (if it has one it can read), how often it repeats, and
+  // the day it was done (while it waits to come back)
   function split(todo, now) {
     const m = BY.exec(todo), when = m && read(m[1], now);
-    return when ? { words: todo.slice(0, m.index), by: m[1], when } : { words: todo, by: "", when: null };
+    const rest = when ? todo.slice(0, m.index) : todo;
+    const e = EVERY.exec(rest);
+    return { words: e ? rest.slice(0, e.index) : rest, by: when ? m[1] : "", when: when || null, every: e ? e[1].toLowerCase() : "", doneOn: e && e[2] ? e[2] : "" };
   }
-  const write = (words, by) => (by ? `${words} (by ${by})` : words);
+  const write = (words, by, every = "", doneOn = "") => `${words}${every ? ` (${every}${doneOn ? `, done ${doneOn}` : ""})` : ""}${by ? ` (by ${by})` : ""}`;
+  const repeatName = (every) => (REPEATS.find(([e]) => e === every) || REPEATS[0])[1];
+  // when one that repeats comes back: the next day, the next weekday, a week or a month on
+  function back(every, doneOn) {
+    const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(doneOn);
+    if (!m) return null;
+    const d = new Date(+m[1], m[2] - 1, +m[3]);
+    if (every === "every week") return plusDays(d, 7);
+    if (every === "every month") return new Date(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    let next = plusDays(d, 1);
+    while (every === "every weekday" && (next.getDay() === 0 || next.getDay() === 6)) next = plusDays(next, 1);
+    return next;
+  }
+  // "Back tomorrow", "Back Mon", "Back 1 Jan"
+  function backLabel(every, doneOn, now = new Date()) {
+    const at = back(every, doneOn);
+    if (!at) return "";
+    const days = Math.round((at - dayOf(now)) / 864e5);
+    return days <= 1 ? "Back tomorrow" : days < 7 ? `Back ${at.toLocaleDateString("en-GB", { weekday: "short" })}` : `Back ${at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`;
+  }
 
   // "5pm", "noon", "17:30", "at 9": the hours and minutes, or null
   function clockOf(s) {
@@ -61,24 +95,30 @@ window.When = (() => {
     return m ? new Date(+m[1], m[2] - 1, +m[3]) : null;
   }
 
-  // What you typed, understood: "Call Sam by 5pm" -> { words: "Call Sam", by: "2026-12-01 17:00" }.
-  // "by …", "at …", "due …" or "in …" at the end; in an everyday tab, a time alone stays a
-  // time of day. Anything it doesn't understand is left as words.
-  function understand(text, everyDay, now = new Date()) {
-    const said = split(text, now);
-    if (said.when) return said;
+  // What you typed, understood: "Stretch every day by 9am" -> { words: "Stretch", every:
+  // "every day", by: "09:00" }. How often ("every day", "daily", "weekdays", "weekly",
+  // "monthly") and "by …", "at …", "due …" or "in …" at the end; on one that repeats daily,
+  // a time alone stays a time of day. Anything it doesn't understand is left as words.
+  function understand(text, now = new Date()) {
+    const written = split(text, now);
+    if (written.when || written.every) return written;
+    let every = "";
+    const r = SAID_AT.exec(text);
+    if (r) {
+      every = SAID.find(([re]) => new RegExp(`^(?:${re.source})$`, "i").test(r[1]))[1];
+      text = (text.slice(0, r.index) + text.slice(r.index + r[0].length)).trim();
+    }
     const m = /\s+(by|at|due|in)\s+(.+)$/i.exec(text);
-    if (!m) return { words: text, by: "" };
-    const by = phrase(m[1].toLowerCase(), m[2].trim().toLowerCase(), everyDay, now);
-    return by ? { words: text.slice(0, m.index).trim(), by } : { words: text, by: "" };
+    const by = m ? phrase(m[1].toLowerCase(), m[2].trim().toLowerCase(), daily(every), now) : null;
+    return by ? { words: text.slice(0, m.index).trim(), by, every } : { words: text, by: "", every };
   }
-  function phrase(word, s, everyDay, now) {
+  function phrase(word, s, clockOnly, now) {
     if (word === "in") {
       const m = /^(an?|\d+) ?(m|mins?|minutes?|h|hrs?|hours?)$/.exec(s);
       if (!m) return null;
       const n = /^an?$/.test(m[1]) ? 1 : +m[1];
       const at = new Date(now.getTime() + n * (m[2][0] === "h" ? 3600e3 : 60e3));
-      return everyDay ? hm(at) : `${ymd(at)} ${hm(at)}`;
+      return clockOnly ? hm(at) : `${ymd(at)} ${hm(at)}`;
     }
     // a time at the end ("friday 5pm", "5pm"), and a day before it ("friday", "")
     const m = /^(.*?)\s*(noon|midday|midnight|\d{1,2}(?::\d\d)?\s*(?:am|pm)|\d{1,2}:\d\d)$/.exec(s);
@@ -88,7 +128,7 @@ window.When = (() => {
     if (!day) return null;
     const time = clock || (rest === "tonight" ? [20, 0] : null);
     if (!time) return ymd(day); // a whole day
-    if (everyDay && (!rest || rest === "today")) return `${pad(time[0])}:${pad(time[1])}`;
+    if (clockOnly && (!rest || rest === "today")) return `${pad(time[0])}:${pad(time[1])}`;
     const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), time[0], time[1]);
     // a time alone that's already gone today: tomorrow's
     if (!rest && at < now) at.setDate(at.getDate() + 1);
@@ -113,20 +153,5 @@ window.When = (() => {
     return !when.allDay && end - now < 3600e3 ? "soon" : "";
   }
 
-  // Quick choices for a new to-do's time (in an everyday tab: times of day).
-  function choices(everyDay, now = new Date()) {
-    const at = (d, h, m = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m);
-    if (everyDay) return [["Morning", "09:00"], ["Midday", "12:00"], ["Evening", "18:00"]];
-    const hour = new Date(now.getTime() + 3600e3);
-    const evening = now.getHours() < 17 ? at(now, 18) : at(plusDays(now, 1), 18);
-    return [
-      ["In an hour", `${ymd(hour)} ${hm(hour)}`],
-      [now.getHours() < 17 ? "This evening" : "Tomorrow evening", `${ymd(evening)} ${hm(evening)}`],
-      ["Tomorrow morning", `${ymd(plusDays(now, 1))} 09:00`],
-    ];
-  }
-  // a picked date and time ("2026-12-05T17:00" from a picker, or "17:00") as it's written
-  const picked = (v) => v.replace("T", " ");
-
-  return { split, write, understand, label, near, choices, picked, read };
+  return { REPEATS, split, write, understand, label, near, read, repeatName, backLabel, today: () => ymd(new Date()) };
 })();

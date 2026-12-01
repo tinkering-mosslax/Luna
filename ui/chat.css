@@ -1070,10 +1070,4 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 }
 
 /* a folder: what's in it, newest first */
-.entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.entries button { width: 100%; display: grid; grid-template-columns: 16px 1fr auto; gap: 9px; align-items: center; text-align: left; border: 0; background: transparent; padding: 7px 6px; border-radius: 8px; cursor: pointer; font-size: var(--fs-ui); }
-.entries button:hover { background: var(--well); }
-.entries svg { width: 15px; height: 15px; color: var(--muted); }
-.entries .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.entries .when { color: var(--muted); font-size: var(--fs-label); }
 .widget-path { color: var(--muted); font-size: var(--fs-small); word-break: break-all; }

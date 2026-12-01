@@ -6,7 +6,7 @@
 //!
 //!   - [ ] Renew passport (by 2026-12-05 17:00)    that day, at that time
 //!   - [ ] Send the invoice (by 2026-12-05)        some time that day
-//!   - [ ] Drink water (by 15:00)                  today (in an everyday tab: every day)
+//!   - [ ] Drink water (by 15:00)                  today
 //!
 //! Luna reads the lists of every bubble whose kind says it keeps a checklist (`"reminders":
 //! "checklist"` in its kind.json), and as a time comes near she:
@@ -17,8 +17,21 @@
 //! - when it's time, does so again, and shows "Due" over her head until it's done.
 //!
 //! Her "Due" bubble, or Luna herself while she's frantic, opens the list it's on.
+//!
+//! A to-do can repeat, written before its time: (every day), (every weekday), (every
+//! week) or (every month).
+//!
+//!   - [ ] Stretch (every day)
+//!   - [ ] Drink water (every day) (by 15:00)      a time of day: each day it's back
+//!   - [x] Water the plants (every week, done 2026-12-01)
+//!   - [ ] Pay rent (every month) (by 2026-12-01)  a date moves on with it
+//!
+//! Ticked, it's done for now (Luna notes the day); it comes back, unticked, the next time
+//! round: the next day, the next weekday, a week or a month on from that day, with any
+//! date it has moved on to its next time. Luna does that herself (`today`), whether the
+//! list is open or not, so the list, her reminders and the agents all agree.
 
-use chrono::{Duration as Span, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, Duration as Span, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -33,18 +46,45 @@ pub struct Due {
     pub all_day: bool,
 }
 
-/// The to-dos still to do in a Markdown checklist that have a time.
+/// The to-dos still to do in a Markdown checklist that have a time (a weekday one only
+/// on a weekday).
 pub fn deadlines(list: &str, today: NaiveDate) -> Vec<Due> {
     list.lines()
-        .filter_map(|line| {
-            let rest = line.trim_start();
-            let rest = rest.strip_prefix("- [ ] ").or_else(|| rest.strip_prefix("* [ ] ")).or_else(|| rest.strip_prefix("+ [ ] "))?;
-            let (text, by) = split_by(rest)?;
-            let (at, all_day) = parse_by(by, today)?;
-            Some(Due { text: text.to_string(), at, all_day })
+        .filter_map(todo)
+        .filter(|t| !t.done && !(t.repeat == Some(Repeat::Weekday) && !is_weekday(today)))
+        .filter_map(|t| {
+            let (at, all_day) = parse_by(t.by?, today)?;
+            Some(Due { text: t.words.to_string(), at, all_day })
         })
         .collect()
 }
+
+/// What's left on one of your lists: its name, how many are still to do, and how many of
+/// those are today's (a to-do that repeats daily, or on a weekday, or that's due today).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Left {
+    pub name: String,
+    pub all: u32,
+    pub today: u32,
+}
+
+/// How many are still to do on a checklist (all of them, and today's).
+pub fn left(name: &str, list: &str, today: NaiveDate) -> Left {
+    let mut l = Left { name: name.to_string(), ..Default::default() };
+    for t in list.lines().filter_map(todo).filter(|t| !t.done) {
+        l.all += 1;
+        let daily = matches!(t.repeat, Some(Repeat::Day)) || (t.repeat == Some(Repeat::Weekday) && is_weekday(today));
+        let due_today = t.by.and_then(|b| parse_by(b, today)).is_some_and(|(at, _)| at.date() == today);
+        l.today += (daily || due_today) as u32;
+    }
+    l
+}
+
+/// What's left on your lists now (as of Luna's last look), for her to mention.
+pub fn lists() -> Vec<Left> {
+    LISTS.lock().map(|l| l.clone()).unwrap_or_default()
+}
+static LISTS: Mutex<Vec<Left>> = Mutex::new(Vec::new());
 
 /// "Renew passport (by 2026-12-05 17:00)" -> ("Renew passport", "2026-12-05 17:00").
 pub fn split_by(todo: &str) -> Option<(&str, &str)> {
@@ -76,6 +116,174 @@ pub fn clock(t: NaiveDateTime) -> String {
         format!("{h}{ampm}")
     } else {
         format!("{h}:{:02}{ampm}", t.minute())
+    }
+}
+
+// ---------- a to-do, and repeating ----------
+
+/// How often a to-do comes back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Day,
+    Weekday,
+    Week,
+    Month,
+}
+
+impl Repeat {
+    const ALL: [(Repeat, &'static str); 4] = [(Repeat::Day, "every day"), (Repeat::Weekday, "every weekday"), (Repeat::Week, "every week"), (Repeat::Month, "every month")];
+
+    fn of(words: &str) -> Option<Repeat> {
+        Repeat::ALL.iter().find(|(_, w)| words.eq_ignore_ascii_case(w)).map(|(r, _)| *r)
+    }
+    fn words(self) -> &'static str {
+        Repeat::ALL.iter().find(|(r, _)| *r == self).map(|(_, w)| *w).unwrap_or("every day")
+    }
+    /// The next time round after `day`: the next day, the next weekday, a week or a month on.
+    pub fn after(self, day: NaiveDate) -> NaiveDate {
+        match self {
+            Repeat::Day => day + Span::days(1),
+            Repeat::Weekday => (1..=3).map(|n| day + Span::days(n)).find(|d| is_weekday(*d)).unwrap_or(day + Span::days(1)),
+            Repeat::Week => day + Span::days(7),
+            Repeat::Month => day.checked_add_months(chrono::Months::new(1)).unwrap_or(day + Span::days(30)),
+        }
+    }
+}
+
+fn is_weekday(d: NaiveDate) -> bool {
+    d.weekday().num_days_from_monday() < 5
+}
+
+/// One to-do line, read: "  - [x] Water the plants (every week, done 2026-12-01) (by 18:00)".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Todo<'a> {
+    /// Its indent and bullet ("  - ").
+    pub lead: &'a str,
+    pub done: bool,
+    pub words: &'a str,
+    pub repeat: Option<Repeat>,
+    /// The day it was last ticked, when it repeats.
+    pub done_on: Option<NaiveDate>,
+    pub by: Option<&'a str>,
+}
+
+/// A line of a checklist as a to-do (None: it's something else, kept as it is).
+pub fn todo(line: &str) -> Option<Todo<'_>> {
+    let body = line.trim_start();
+    let indent = line.len() - body.len();
+    let bullet = ["- [", "* [", "+ ["].iter().find(|b| body.starts_with(**b))?;
+    let rest = &body[bullet.len()..];
+    let done = match rest.get(..2)? {
+        " ]" => false,
+        "x]" | "X]" => true,
+        _ => return None,
+    };
+    let text = rest[2..].strip_prefix(' ').unwrap_or(&rest[2..]);
+    let (mut words, by) = match split_by(text) {
+        Some((w, b)) => (w, Some(b)),
+        None => (text.trim_end(), None),
+    };
+    let (mut repeat, mut done_on) = (None, None);
+    if let Some(open) = words.rfind(" (every ").filter(|_| words.ends_with(')')) {
+        let inner = &words[open + 2..words.len() - 1];
+        let (every, on) = match inner.split_once(", done ") {
+            Some((e, d)) => (e, NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok()),
+            None => (inner, None),
+        };
+        if let Some(r) = Repeat::of(every.trim()) {
+            (repeat, done_on, words) = (Some(r), on, words[..open].trim_end());
+        }
+    }
+    Some(Todo { lead: &line[..indent + 2], done, words, repeat, done_on, by })
+}
+
+impl Todo<'_> {
+    /// Written back, in the same words.
+    pub fn line(&self, by: Option<&str>) -> String {
+        let mut s = format!("{}[{}] {}", self.lead, if self.done { 'x' } else { ' ' }, self.words);
+        if let Some(r) = self.repeat {
+            match self.done_on.filter(|_| self.done) {
+                Some(d) => s += &format!(" ({}, done {d})", r.words()),
+                None => s += &format!(" ({})", r.words()),
+            }
+        }
+        if let Some(b) = by {
+            s += &format!(" (by {b})");
+        }
+        s
+    }
+}
+
+/// The list as it is today: a repeating to-do ticked without a day noted gets today's; one
+/// whose next time round has come is unticked, ready again, with any date it has moved on
+/// to its next time (the first one from today). None when nothing changed.
+pub fn start_afresh(list: &str, today: NaiveDate) -> Option<String> {
+    let (list, mut changed) = from_repeating_tabs(list);
+    let lines: Vec<String> = list
+        .lines()
+        .map(|line| {
+            let Some(mut t) = todo(line).filter(|t| t.repeat.is_some()) else { return line.to_string() };
+            let r = t.repeat.unwrap_or(Repeat::Day);
+            let mut by = t.by.map(String::from);
+            match (t.done, t.done_on) {
+                (true, None) => t.done_on = Some(today),
+                (true, Some(d)) if today >= r.after(d) => {
+                    t.done = false;
+                    t.done_on = None;
+                    // a date moves on with it, to its first time from today
+                    if let Some((d, time)) = t.by.and_then(|b| b.split_once(' ').map(|(d, t)| (d, Some(t))).or(Some((b, None)))).and_then(|(d, time)| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok().map(|d| (d, time))) {
+                        let mut next = d;
+                        while next < today {
+                            next = r.after(next);
+                        }
+                        by = Some(time.map(|t| format!("{next} {t}")).unwrap_or_else(|| next.to_string()));
+                    }
+                }
+                (false, Some(_)) => t.done_on = None,
+                _ => return line.to_string(),
+            }
+            changed = true;
+            t.line(by.as_deref())
+        })
+        .collect();
+    changed.then(|| lines.join("\n") + "\n")
+}
+
+/// Lists from before to-dos repeated on their own, when a whole tab did ("## Daily (every
+/// day)", with a "<!-- reset … -->" note): the tab keeps its name, and each to-do in it
+/// repeats instead.
+fn from_repeating_tabs(list: &str) -> (String, bool) {
+    let mut every: Option<Repeat> = None;
+    let mut changed = false;
+    let mut out = vec![];
+    for line in list.lines() {
+        if let Some(h) = line.strip_prefix("## ") {
+            let tab = [(Repeat::Day, " (every day)"), (Repeat::Week, " (every week)"), (Repeat::Month, " (every month)")].into_iter().find(|(_, end)| h.to_lowercase().ends_with(end));
+            every = tab.map(|(r, _)| r);
+            if let Some((_, end)) = tab {
+                out.push(format!("## {}", &h[..h.len() - end.len()]));
+                changed = true;
+                continue;
+            }
+        } else if every.is_some() && line.trim().starts_with("<!-- reset ") {
+            changed = true;
+            continue;
+        } else if let Some(mut t) = todo(line).filter(|t| t.repeat.is_none() && every.is_some()) {
+            t.repeat = every;
+            out.push(t.line(t.by));
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    (if changed { out.join("\n") + "\n" } else { list.to_string() }, changed)
+}
+
+/// A checklist's file as it is today (see `start_afresh`), saved when that changed it.
+pub fn today(path: &std::path::Path) -> Result<crate::kinds::Kept, String> {
+    let kept = crate::kinds::kept(path)?;
+    match start_afresh(&kept.text, chrono::Local::now().date_naive()) {
+        Some(text) => Ok(crate::kinds::Kept { stamp: crate::kinds::keep(path, &text)?, text }),
+        None => Ok(kept),
     }
 }
 
@@ -199,15 +407,20 @@ pub fn check(app: &AppHandle) {
     let Some(n) = crate::native_cat(app) else { return };
     let shortcuts = app.state::<crate::SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
     let now = chrono::Local::now().naive_local();
-    let list: Vec<(usize, Due)> = shortcuts
-        .iter()
-        .enumerate()
-        .filter(|(_, sc)| crate::kinds::find(&sc.kind).is_some_and(|k| k.reminders == "checklist"))
-        .flat_map(|(k, sc)| {
-            let text = crate::kinds::kept(std::path::Path::new(sc.target.trim().trim_matches('"'))).map(|f| f.text).unwrap_or_default();
-            deadlines(&text, now.date()).into_iter().map(move |d| (k, d))
-        })
-        .collect();
+    // each list: its times, and how many are left on it (shown on her menu bubble)
+    let mut list: Vec<(usize, Due)> = vec![];
+    let mut counts = vec![0; shortcuts.len()];
+    let mut lists = vec![];
+    for (k, sc) in shortcuts.iter().enumerate() {
+        let Some(kind) = crate::kinds::find(&sc.kind).filter(|k| k.reminders == "checklist") else { continue };
+        let text = today(std::path::Path::new(sc.target.trim().trim_matches('"'))).map(|f| f.text).unwrap_or_default();
+        let l = left(if sc.name.is_empty() { &kind.name } else { &sc.name }, &text, now.date());
+        counts[k] = l.all;
+        lists.push(l);
+        list.extend(deadlines(&text, now.date()).into_iter().map(|d| (k, d)));
+    }
+    n.set_left(counts);
+    *LISTS.lock().unwrap_or_else(|e| e.into_inner()) = lists.into_iter().filter(|l| l.all > 0).collect();
     let (nudges, due) = MINDER.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Minder::default).check(&list, now);
     *DUE.lock().unwrap_or_else(|e| e.into_inner()) = due.as_ref().map(|d| d.0);
     n.set_due(due.map(|d| d.1));
@@ -249,7 +462,8 @@ mod tests {
     #[test]
     fn a_time_is_read_from_the_to_do_itself() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let list = "## Daily (every day)\n- [ ] Drink water (by 15:00)\n- [x] Stretch (by 08:00)\n## Work\n- [ ] Renew passport (by 2026-12-05 17:00)\n- [ ] Send the invoice (by 2026-12-04)\n- [ ] No time here\n- [ ] Not a time (by then)\nnotes (by 2026-12-09 10:00)\n";
+        let list = "## Daily\n- [ ] Drink water (every day) (by 15:00)\n- [x] Stretch (every day) (by 08:00)\n## Work\n- [ ] Renew passport (by 2026-12-05 17:00)\n- [ ] Send the invoice (by 2026-12-04)\n- [ ] No time here\n- [ ] Not a time (by then)\nnotes (by 2026-12-09 10:00)\n";
+        assert_eq!(left("Mine", list, today), Left { name: "Mine".into(), all: 5, today: 1 }, "what's still to do, times or not; today's: due today, or daily");
         let d = deadlines(list, today);
         assert_eq!(
             d,
@@ -260,6 +474,34 @@ mod tests {
             ]
         );
         assert_eq!((clock(at("2026-12-01 17:00")), clock(at("2026-12-01 09:30")), clock(at("2026-12-01 00:05"))), ("5pm".into(), "9:30am".into(), "12:05am".into()));
+    }
+
+    #[test]
+    fn a_repeating_to_do_comes_back_the_next_time_round() {
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap(); // the 1st is a Tuesday
+        let list = "# Mine\n- [x] Stretch (every day)\n  - [ ] Drink water (every day) (by 15:00)\n- [x] Standup (every weekday, done 2026-12-04)\n- [x] Plants (every week, done 2026-11-28)\n- [x] Rent (every month, done 2026-10-30) (by 2026-11-25)\n- [x] Sent\nnotes (every day)\n";
+        // first look: Stretch was ticked today; the week's and month's have come round
+        let first = start_afresh(list, day(1)).unwrap();
+        assert!(first.contains("- [x] Stretch (every day, done 2026-12-01)"), "{first}");
+        assert!(first.contains("  - [ ] Drink water (every day) (by 15:00)") && first.contains("- [x] Standup (every weekday, done 2026-12-04)"));
+        assert!(first.contains("- [x] Plants (every week, done 2026-11-28)"), "a week on is the 5th");
+        assert!(first.contains("- [ ] Rent (every month) (by 2026-12-25)"), "back, with its date moved on: {first}");
+        assert!(first.contains("- [x] Sent\nnotes (every day)"), "the rest as it was");
+        assert_eq!(start_afresh(&first, day(1)), None, "and then nothing more that day");
+        // the next day: Stretch is back
+        assert!(start_afresh(&first, day(2)).unwrap().contains("- [ ] Stretch (every day)\n"));
+        // done on a Friday: back on Monday, not at the weekend
+        assert_eq!(Repeat::Weekday.after(day(4)), day(7));
+        assert!(start_afresh(&first, day(6)).unwrap().contains("- [x] Standup (every weekday, done 2026-12-04)"));
+        assert!(start_afresh(&first, day(7)).unwrap().contains("- [ ] Standup (every weekday)\n"));
+        // unticked by hand: the day goes
+        assert_eq!(start_afresh("- [ ] Plants (every week, done 2026-11-28)\n", day(1)).unwrap(), "- [ ] Plants (every week)\n");
+        // a list from when a whole tab repeated: each of its to-dos repeats instead
+        let old = start_afresh("## Daily (every day)\n<!-- reset 2026-12-01 -->\n- [ ] Stretch\n- [x] Read (by 21:00)\n## Work\n- [ ] Call\n", day(1)).unwrap();
+        assert_eq!(old, "## Daily\n- [ ] Stretch (every day)\n- [x] Read (every day, done 2026-12-01) (by 21:00)\n## Work\n- [ ] Call\n");
+        // its words and time, read the same everywhere
+        let t = todo("  - [x] Water the plants (every week, done 2026-12-01) (by 18:00)").unwrap();
+        assert_eq!((t.words, t.repeat, t.done_on, t.by), ("Water the plants", Some(Repeat::Week), Some(day(1)), Some("18:00")));
     }
 
     #[test]

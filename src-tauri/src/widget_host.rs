@@ -7,7 +7,7 @@ use super::*;
 use widgets::{resolve_shortcut, widget_of, TargetKind};
 
 /// How a bubble you added looks in her menu: its own picture (a site's icon, an app's, a
-/// kind's), or one of hers (a globe, a folder, "open") until it has one.
+/// kind's), or one of hers (a globe, "open") until it has one.
 #[cfg(windows)]
 fn bubble_look(app: &AppHandle, s: &config::Shortcut) -> cat_native::ShortcutBubble {
     use cat_native::{Icon, ShortcutBubble};
@@ -18,7 +18,6 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut) -> cat_native::ShortcutBub
     match resolve_shortcut(s) {
         // programs and installed apps show their own icon (in her line style)
         TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
-        TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
         // a site: its own icon (fetched the first time), a globe until it arrives
         TargetKind::Web(url) => {
             let picture = widgets::icon_path(&url).filter(|p| p.is_file());
@@ -40,12 +39,15 @@ pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
         n.set_shortcuts(list.iter().map(|s| bubble_look(app, s)).collect());
         n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
         n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
+        // (what's left on each list, for her menu bubbles: counted afresh for the new set)
+        let app = app.clone();
+        std::thread::spawn(move || reminders::check(&app));
     }
 }
 
 /// Her bubbles as Settings shows them, looking as they do in her menu: for each of yours,
 /// its glyph (her line-style picture of it, a PNG) or, until it has one, which of hers it
-/// shows ("globe", "folder", "open"); and Orca's glyph, from its own icon.
+/// shows ("globe", "open"); and Orca's glyph, from its own icon.
 #[tauri::command]
 pub(crate) fn bubble_looks(app: AppHandle) -> serde_json::Value {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
@@ -60,7 +62,6 @@ pub(crate) fn bubble_looks(app: AppHandle) -> serde_json::Value {
                 let look = bubble_look(&app, s);
                 let icon = match look.icon {
                     Icon::Globe => "globe",
-                    Icon::Folder => "folder",
                     _ => "open",
                 };
                 json!({ "icon": icon, "glyph": glyph(&look) })
@@ -77,7 +78,6 @@ pub(crate) fn bubble_looks(app: AppHandle) -> serde_json::Value {
             .map(|s| {
                 let icon = match resolve_shortcut(s) {
                     TargetKind::Web(_) => "globe",
-                    TargetKind::Folder => "folder",
                     _ => "open",
                 };
                 json!({ "icon": if s.kind.is_empty() { icon } else { "open" }, "glyph": null })
@@ -339,7 +339,7 @@ pub(crate) fn widget_page(app: AppHandle, index: usize) -> R<()> {
     let win = web_window(&app, &url, &sc.name)?;
     if let Some((cx, cy, cw, ch, work, _)) = cat_geometry(&app) {
         let sys = util::system_scale();
-        let (x, y, above) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys);
+        let (x, y, above) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys, None);
         // a little clear of her (the spot is for a bubble, whose tail reaches down to her)
         let gap = (8.0 * sys) as i32;
         let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, if above { y - gap } else { y + gap })));
@@ -542,28 +542,6 @@ pub(crate) fn widget_icon(app: AppHandle, label: String, png: String) {
     }
 }
 
-/// A folder widget's contents, newest first.
-#[tauri::command]
-pub(crate) fn widget_folder(app: AppHandle, index: usize) -> R<Vec<widgets::Entry>> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    match widget_of(&sc) {
-        widgets::Widget::Folder { path } => Ok(widgets::folder_entries(std::path::Path::new(&path), 14)),
-        _ => Ok(vec![]),
-    }
-}
-
-/// Open something from a folder widget (only things inside that folder).
-#[tauri::command]
-pub(crate) fn widget_open_item(app: AppHandle, index: usize, path: String) -> R<()> {
-    let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
-    let widgets::Widget::Folder { path: dir } = widget_of(&sc) else { return Err("Not a folder".into()) };
-    let p = std::path::Path::new(&path);
-    if p.parent() != Some(std::path::Path::new(&dir)) {
-        return Err("Not in that folder".into());
-    }
-    util::open_with_windows(p)
-}
-
 // ---------- kinds of bubble ----------
 
 /// The kinds there are, for "Add a bubble" in Settings, with the ending of the file each
@@ -604,7 +582,13 @@ fn kept_file(app: &AppHandle, index: usize) -> R<std::path::PathBuf> {
 /// A kind's page reading its bubble's file.
 #[tauri::command]
 pub(crate) fn widget_read(app: AppHandle, index: usize) -> R<kinds::Kept> {
-    kinds::kept(&kept_file(&app, index)?)
+    let path = kept_file(&app, index)?;
+    let checklist = shortcut_at(&app, index).and_then(|sc| kinds::find(&sc.kind)).is_some_and(|k| k.reminders == "checklist");
+    if checklist {
+        reminders::today(&path)
+    } else {
+        kinds::kept(&path)
+    }
 }
 
 /// ...saving it (its new stamp).

@@ -5,8 +5,7 @@
 //!   runs the site herself, hidden, signed in as you. Her widget shows what it's playing
 //!   from the standard media information every site gives Windows for its media keys, so
 //!   any player works the same way; "Open" shows the whole site inside Luna.
-//! - a folder: what's in it, newest first.
-//! - a program or file: open it.
+//! - a program, file or folder: open it.
 //!
 //! A bubble can also be a kind (a to-do list, or one you made): its own page, keeping a
 //! file (see kinds.rs).
@@ -19,7 +18,6 @@ use std::path::{Path, PathBuf};
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Widget {
     Web { url: String },
-    Folder { path: String },
     App { path: String },
     File { path: String },
     /// A kind of bubble: its page (`url`) and the file it keeps.
@@ -36,7 +34,6 @@ pub(crate) enum TargetKind {
     /// An app from the Start menu (a shortcut: installed web apps like YouTube Music, Store
     /// apps, anything with a Start-menu entry).
     Installed(std::path::PathBuf),
-    Folder,
     Web(String),
     Other,
 }
@@ -104,7 +101,6 @@ pub(crate) fn widget_of(sc: &crate::config::Shortcut) -> Widget {
     match resolve_shortcut(sc) {
         TargetKind::Web(url) => Widget::Web { url },
         TargetKind::App(p) | TargetKind::Installed(p) => Widget::App { path: p.to_string_lossy().into_owned() },
-        TargetKind::Folder => Widget::Folder { path: t },
         TargetKind::Other => Widget::File { path: t },
     }
 }
@@ -119,9 +115,6 @@ pub(crate) fn target_kind(target: &str) -> TargetKind {
         return TargetKind::Web(format!("https://{t}"));
     }
     let p = std::path::PathBuf::from(t);
-    if p.is_dir() {
-        return TargetKind::Folder;
-    }
     if lower.ends_with(".exe") {
         return TargetKind::App(p);
     }
@@ -450,53 +443,6 @@ fn shrink(px: &[[u8; 4]], w: usize, h: usize, max: usize) -> Pixels {
     (out, nw, nh)
 }
 
-/// One thing in a folder widget.
-#[derive(Serialize, Debug)]
-pub struct Entry {
-    pub name: String,
-    pub path: String,
-    pub dir: bool,
-    /// Seconds since 1970.
-    pub modified: u64,
-}
-
-/// What's in a folder, newest first (hidden files left out).
-pub fn folder_entries(dir: &Path, max: usize) -> Vec<Entry> {
-    let mut v: Vec<Entry> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && !is_hidden(&e.path()))
-                .map(|e| {
-                    let md = e.metadata().ok();
-                    Entry {
-                        name: e.file_name().to_string_lossy().into_owned(),
-                        path: e.path().to_string_lossy().into_owned(),
-                        dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
-                        modified: md
-                            .and_then(|m| m.modified().ok())
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
-    v.truncate(max);
-    v
-}
-
-#[cfg(windows)]
-fn is_hidden(p: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    std::fs::metadata(p).map(|m| m.file_attributes() & 0x6 != 0).unwrap_or(false) // hidden | system
-}
-#[cfg(not(windows))]
-fn is_hidden(_: &Path) -> bool {
-    false
-}
-
 /// Where a site's icon is kept once Luna has seen it (for its menu bubble).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn icon_path(url: &str) -> Option<PathBuf> {
@@ -821,22 +767,6 @@ mod tests {
         assert_ne!(web_label("https://music.youtube.com"), web_label("https://open.spotify.com"));
         assert_eq!(site_of("https://Music.YouTube.com/x?y#z"), "music.youtube.com");
     }
-
-    #[test]
-    fn folders_list_newest_first_without_hidden_files() {
-        let dir = std::env::temp_dir().join(format!("luna-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("old.txt"), "a").unwrap();
-        std::fs::write(dir.join(".secret"), "a").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(dir.join("new.txt"), "b").unwrap();
-        let names: Vec<String> = folder_entries(&dir, 10).into_iter().map(|e| e.name).collect();
-        assert_eq!(names.first().map(|s| s.as_str()), Some("new.txt"));
-        assert!(!names.iter().any(|n| n == ".secret"));
-        assert!(names.contains(&"sub".to_string()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(test)]
@@ -845,14 +775,14 @@ mod shortcut_tests {
     use crate::config::Shortcut;
 
     #[test]
-    fn recognises_apps_folders_and_websites() {
+    fn recognises_apps_and_websites() {
         assert_eq!(target_kind("https://github.com"), TargetKind::Web("https://github.com".into()));
         assert_eq!(target_kind("github.com"), TargetKind::Web("https://github.com".into()));
         assert_eq!(target_kind("music.youtube.com"), TargetKind::Web("https://music.youtube.com".into()));
         assert_eq!(target_kind("www.example.org/x"), TargetKind::Web("https://www.example.org/x".into()));
         assert_eq!(target_kind("\"C:\\Apps\\Tool.exe\""), TargetKind::App("C:\\Apps\\Tool.exe".into()));
         let dir = std::env::temp_dir();
-        assert_eq!(target_kind(&dir.to_string_lossy()), TargetKind::Folder);
+        assert_eq!(target_kind(&dir.to_string_lossy()), TargetKind::Other, "a folder: opened in Explorer");
         assert_eq!(target_kind("C:\\Notes\\todo.txt"), TargetKind::Other);
     }
 

@@ -33,11 +33,20 @@ small, .small { font-size: var(--fs-small, 12.5px); }
 .btn.small { padding: 3px 9px; font-size: var(--fs-small, 12.5px); }
 
 /* tabs: a row of pills, the one you're on raised (like her size chips); it scrolls
-   sideways when there are many */
-.tabs { display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--hair); overflow-x: auto; scrollbar-width: none; }
-.tabs > button { flex: none; display: inline-flex; align-items: baseline; gap: 6px; border: 0; border-radius: 8px; padding: 4px 11px; background: none; color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; transition: background 0.2s var(--move), color 0.2s var(--move), box-shadow 0.2s var(--move); }
-.tabs > button:hover { color: var(--text); }
-.tabs > button[aria-selected="true"] { background: var(--well-strong); color: var(--text); box-shadow: var(--shadow); }
+   sideways when there are many. The raised pill is one shape that flows from tab to tab
+   (kit.js keeps its edges, --mark-l and --mark-r, on the one you're on): the edge in the
+   direction it's going leads, the other follows a beat behind, so it stretches a little
+   and settles. */
+@property --mark-l { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --mark-r { syntax: "<length>"; inherits: true; initial-value: 0px; }
+.tabs { position: relative; isolation: isolate; display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--hair); overflow-x: auto; scrollbar-width: none; }
+.tabs::before { content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: var(--mark-l); width: calc(var(--mark-r) - var(--mark-l)); border-radius: 8px; background: var(--well-strong); box-shadow: var(--shadow); opacity: 0; transition: opacity 0.2s var(--move); pointer-events: none; }
+.tabs.marked::before { opacity: 1; }
+.tabs[data-moves]::before { transition: --mark-l 0.42s var(--move) 0.05s, --mark-r 0.32s var(--move), opacity 0.2s var(--move); }
+.tabs[data-moves][data-lead="l"]::before { transition: --mark-l 0.32s var(--move), --mark-r 0.42s var(--move) 0.05s, opacity 0.2s var(--move); }
+.tabs > button { flex: none; display: inline-flex; align-items: baseline; gap: 6px; border: 0; border-radius: 8px; padding: 4px 11px; background: none; color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; transition: color 0.24s var(--move), transform 0.16s var(--move); }
+.tabs > button:hover, .tabs > [aria-selected="true"], .tabs > [aria-checked="true"] { color: var(--text); }
+.tabs > button:active { transform: scale(0.96); }
 .tabs .count { font-weight: 500; font-size: var(--fs-small, 12.5px); color: var(--muted); }
 
 /* where you type */

@@ -478,20 +478,23 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 
 /// Where a window she carries goes (a site's page; her chat has `chat_spot`) for Luna at
 /// `cat` (x, y, w, h) on work area `work`, all in physical pixels, for a window of `bw` x
-/// `bh`: its bottom edge on her head (or hanging below her when there's no room above),
-/// kept on the screen. Returns (x, y, above).
-pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64) -> (i32, i32, bool) {
+/// `bh`: on the same side of her as her chat would be (towards the middle of the screen,
+/// `chat_side`, staying on side `now` until she's a little past the middle), unless it only
+/// fits on her other side; kept on the screen. Returns (x, y, above).
+pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64, now: Option<bool>) -> (i32, i32, bool) {
     let (cx, cy, cw, ch) = cat;
     let (wx, wy, ww, wh) = work;
     let head = cx as f64 + cw as f64 / 2.0;
     let x = (head - bw / 2.0).clamp(wx as f64, ((wx + ww) as f64 - bw).max(wx as f64));
-    // the window's bottom 12 px are the tail and its gap; sit them just over her ears
-    let above = cy as f64 + 2.0 * scale - bh;
-    let (y, up) = if above >= wy as f64 - 20.0 * scale {
-        (above.max(wy as f64 - 20.0 * scale), true)
-    } else {
-        (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), false)
-    };
+    let (above, below) = chat_rooms(cat, work, scale);
+    let room = |up: bool| if up { above } else { below } * scale;
+    let mut up = chat_side(cat, work, scale, now);
+    if room(up) < bh && room(!up) > room(up) {
+        up = !up;
+    }
+    // its bottom edge just over her ears, or its top just under her paws
+    let y = if up { cy as f64 + 2.0 * scale - bh } else { (cy + ch) as f64 - 2.0 * scale };
+    let y = y.clamp(wy as f64, ((wy + wh) as f64 - bh).max(wy as f64));
     (x.round() as i32, y.round() as i32, up)
 }
 
@@ -648,6 +651,25 @@ mod exe_in_tests {
         // room for it above and more below: below her
         let short = (0, 0, 1920, 400);
         assert!(!chat_side((800, 150, 100, 60), short, 1.0, Some(true)), "too little room above");
+    }
+
+    #[test]
+    fn a_sites_page_goes_where_her_chat_would() {
+        use crate::util::bubble_spot;
+        let work = (0, 0, 1920, 1040);
+        // bottom half: above her, its bottom edge on her ears
+        let (_, y, up) = bubble_spot((900, 900, 100, 60), work, 1.0, 600.0, 700.0, None);
+        assert!(up && y == 902 - 700);
+        // top half: below her, its top under her paws
+        let (_, y, up) = bubble_spot((900, 100, 100, 60), work, 1.0, 600.0, 700.0, None);
+        assert!(!up && y == 158);
+        // carried just past the middle: it stays where it is
+        assert!(bubble_spot((900, 470, 100, 60), work, 1.0, 600.0, 400.0, Some(true)).2);
+        // taller than the room below her: still below (there's less above), kept on the screen
+        let (_, y, up) = bubble_spot((900, 380, 100, 60), work, 1.0, 600.0, 700.0, None);
+        assert!(!up && y == 1040 - 700, "{y}");
+        // kept above her past the middle, where it doesn't fit and below has more room: below
+        assert!(!bubble_spot((900, 420, 100, 60), work, 1.0, 600.0, 500.0, Some(true)).2);
     }
 
     #[test]
