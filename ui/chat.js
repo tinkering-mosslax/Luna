@@ -1086,8 +1086,8 @@
   const widgetBody = $("widget-body");
   const TAIL = 11, GAP = 12, TOP = 20, EDGE = 20;
   // The chat's size is yours: drag its far edge or its sides (double-click one for its own
-  // size again). It is the most the bubble gets; the window around it is a see-through stage
-  // for any size. `room` is how far the screen goes on Luna's side of her.
+  // size again). Once something's been said it's that size (as much of it as the screen has
+  // room for on her side: `room`); the window around it is a see-through stage for any size.
   const SIZE = { w: 340, h: 488 }, MIN = { w: 300, h: 260 };
   let size = { ...SIZE }, anchor = { side: "above", tail: 0, room: Infinity }, sizing = false, stretch = { w: 0, h: 0 };
   const limitW = () => window.innerWidth - 2 * EDGE;
@@ -1107,8 +1107,6 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   let W = 0, VW = 0;
   function want() {
-    // while you drag it, it shows the size you're giving it
-    if (sizing) return maxH();
     // a widget is as tall as what it shows; Settings and the picker take the full height
     const fit = [els.widget, els.approve].find((x) => !x.hidden);
     if (fit) return Math.min(maxH(), fit.offsetHeight);

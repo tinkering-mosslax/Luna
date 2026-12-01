@@ -136,6 +136,10 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .grip[data-edge="nw"] { left: -7px; cursor: nwse-resize; }
 .grip[data-edge="ne"] { right: -7px; cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="n"] { top: auto; bottom: -7px; }
+/* nothing to size while it's just the box (nothing said yet), or showing a widget or an
+   approval (those are as tall as what they show) */
+.bubble.compact:not(:has(.sheet.open, #settings:not([hidden]))) .grip,
+.bubble:has(.fit:not([hidden])) .grip { display: none; }
 [data-side="below"] .grip:is([data-edge="nw"], [data-edge="ne"]) { top: auto; bottom: -7px; }
 [data-side="below"] .grip[data-edge="nw"] { cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="ne"] { cursor: nwse-resize; }
@@ -178,7 +182,11 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 /* everything in the chat fits the bubble: its header, a list, the box always show, and
    the messages give way (they scroll) when something tall comes along */
 .content > * { flex: none; }
-.content > .messages { flex: 0 1000 auto; min-height: 0; }
+.content > .messages { flex: 1 1000 auto; min-height: 0; }
+/* once something's been said, the chat is the size you made it (its own size until then
+   you size it): the messages fill it, the latest at the bottom, by the box */
+.bubble:not(.compact) .content { height: var(--content-max); }
+.messages::before { content: ""; margin-top: auto; margin-bottom: -7px; }
 /* the "/" list too, once the messages have given all they can (a small chat) */
 .content > .cmd-list { flex: 0 1 auto; min-height: 0; }
 [data-side="below"] .content { bottom: auto; top: 0; }
