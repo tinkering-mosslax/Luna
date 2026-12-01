@@ -343,7 +343,8 @@ fn watch_outside_clicks(app: &AppHandle) {
             if down && !was_down {
                 if let Some(c) = util::cursor_pos() {
                     let within = |x: i32, y: i32, w: i32, h: i32| c.0 >= x && c.0 < x + w && c.1 >= y && c.1 < y + h;
-                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false);
+                    // (her menu's bubbles are hers too: choosing one doesn't close the chat first)
+                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1)).unwrap_or(false);
                     if !on_luna {
                         if let Some(w) = &chat {
                             let pos = w.outer_position().ok().map(|p| (p.x, p.y));
@@ -393,13 +394,12 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
             bubble_shown(app, &w);
             return Ok(());
         }
-        // already out: it just changes to what was asked for (Settings, a widget)
+        // already out: it changes to what was asked for from her menu (the chat, Settings, a
+        // widget; what it shows already stays as it is)
         follow_cat(app);
         let _ = w.show();
         let _ = w.set_focus();
-        if mode != "chat" {
-            let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
-        }
+        let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
         return Ok(());
     }
     let w = build_bubble(app, mode, true)?;

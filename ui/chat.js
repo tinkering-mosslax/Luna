@@ -2667,6 +2667,12 @@
   // Shown again from Luna's menu.
   listen("bubble-show", async (e) => {
     const p = e.payload || {};
+    // chosen from her menu while it's out already showing just that: nothing to change
+    const now = !els.approve.hidden ? "approve" : !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : "chat";
+    if (shown && !closing && bubbleEl.classList.contains("live") && (p.mode || "chat").replace(/:signed-in$/, "") === now) {
+      if (now === "chat") els.input.focus({ preventScroll: true });
+      return;
+    }
     closing = false;
     shown = true;
     if (p.anchor) setAnchor(p.anchor);

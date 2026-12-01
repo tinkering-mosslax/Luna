@@ -1140,10 +1140,38 @@ pub fn move_to_slot(order: &mut Vec<usize>, item: usize, slot: usize) {
     }
 }
 
-/// The slot nearest to `x`, for a row of `n` slots `pitch` apart centred on `mid`.
-pub fn slot_at(x: f64, mid: f64, pitch: f64, n: usize) -> usize {
-    let c = (n as f64 - 1.0) / 2.0;
-    ((x - mid) / pitch + c).round().clamp(0.0, n.saturating_sub(1) as f64) as usize
+/// The place in her menu's row (`places`: each one's x) nearest to `x`.
+pub fn nearest_place(places: &[f64], x: f64) -> usize {
+    (0..places.len()).min_by(|&p, &q| (places[p] - x).abs().total_cmp(&(places[q] - x).abs())).unwrap_or(0)
+}
+
+/// Her menu either side of her (her chat on one side, no room on the other): `left` of the
+/// `n` bubbles go on her left, the rest on her right, as evenly as the screen allows.
+pub fn menu_left_count(n: usize, cat: (f64, f64), area: (f64, f64), d: f64, gap: f64) -> usize {
+    let (cx, cw) = cat;
+    let (ax, aw) = area;
+    let fits_left = |k: usize| cx - gap - k as f64 * (d + gap) >= ax;
+    let fits_right = |k: usize| cx + cw + gap + k as f64 * (d + gap) <= ax + aw;
+    let mut left = n / 2;
+    while left > 0 && !fits_left(left) {
+        left -= 1;
+    }
+    while left < n && !fits_right(n - left) {
+        left += 1;
+    }
+    left
+}
+
+/// Where place `s` (fractional while one slides) goes when her menu is either side of her
+/// (`cat`: her x and width).
+pub fn beside_x(s: f64, left: usize, cat: (f64, f64), d: f64, gap: f64) -> f64 {
+    let (cx, cw) = cat;
+    let l = left as f64;
+    if s < l - 0.5 {
+        cx - gap - d / 2.0 - (l - 1.0 - s) * (d + gap)
+    } else {
+        cx + cw + gap + d / 2.0 + (s - l) * (d + gap)
+    }
 }
 
 /// An app's colourful icon redrawn in Luna's style: white lines on her glass, like Chat and
@@ -1790,6 +1818,8 @@ mod win {
         bubble_size: Mutex<(i32, i32, i32)>,
         /// The window she carries is her chat (not a site's page).
         chat_attached: std::sync::atomic::AtomicBool,
+        /// Where her menu's bubbles are while it's out (centre and radius, screen px).
+        menu_spots: Mutex<Vec<(f64, f64, f64)>>,
         /// Orca's program, whose own icon goes on the middle bubble.
         orca_exe: Mutex<Option<std::path::PathBuf>>,
     }
@@ -1897,6 +1927,10 @@ mod win {
                 }
             }
         }
+        /// Is this screen point on one of her menu's bubbles (they're hers, like she is)?
+        pub fn on_menu(&self, x: i32, y: i32) -> bool {
+            self.menu_spots.lock().map(|m| m.iter().any(|(cx, cy, r)| (x as f64 - cx).hypot(y as f64 - cy) <= r + 4.0)).unwrap_or(false)
+        }
         pub fn rect(&self) -> CatRect {
             self.rect.lock().map(|r| *r).unwrap_or_default()
         }
@@ -1947,6 +1981,9 @@ mod win {
         last_active: Instant,
         /// Shown above her instead of below (no room under her).
         above: bool,
+        /// Shown either side of her instead (with this many on her left): her chat is on one
+        /// side of her and there's no room on the other.
+        beside: Option<usize>,
         /// How "hovered" each bubble is, 0..1, eased toward the pointer's closeness.
         hov: Vec<f64>,
         /// The extra bubbles shown this time (fixed while the menu is out).
@@ -1957,8 +1994,8 @@ mod win {
         order: Vec<usize>,
         /// Each item's place in the row as it slides there (a fraction mid-move).
         slot: Vec<f64>,
-        /// The row's centre and spacing, for working out where a dragged bubble belongs.
-        row: (f64, f64),
+        /// Where each place in the row is (x), for working out where a dragged bubble belongs.
+        places: Vec<f64>,
         /// A bubble held to rearrange the row.
         drag: Option<MenuDrag>,
     }
@@ -2069,6 +2106,9 @@ mod win {
         /// The mouse is being tracked for WM_MOUSELEAVE.
         tracking: bool,
         bubble_last: (i32, i32, isize),
+        /// Which side of her the window she carries (her chat, a site's page) is on, if any:
+        /// her menu comes out on the other side, so it never covers it.
+        carried_above: Option<bool>,
         /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
         orca_icon: Option<Option<Image>>,
         /// Icons of the apps in your own bubbles.
@@ -2412,10 +2452,18 @@ mod win {
             if self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false) {
                 return;
             }
-            let (_, cy, _, ch) = self.cat_box;
-            let d = MENU_D * self.ui();
-            let below_bottom = (cy + ch) as f64 + 10.0 * self.ui() + d + 20.0 * self.ui();
-            let above = below_bottom > self.area.y + self.area.h;
+            let (cx, cy, cw, ch) = self.cat_box;
+            let (ui, a) = (self.ui(), self.area);
+            let d = MENU_D * ui;
+            let room_below = (cy + ch) as f64 + 10.0 * ui + d + 20.0 * ui <= a.y + a.h;
+            let room_above = cy as f64 - 8.0 * ui - d - 20.0 * ui >= a.y;
+            // the other side of her from her open chat (or a site's page), never over it;
+            // either side of her when there's no room there
+            let (above, beside_her) = match self.carried_above {
+                Some(true) => (false, !room_below),
+                Some(false) => (true, !room_above),
+                None => (!room_below, false),
+            };
             if self.orca_icon.is_none() {
                 let exe = self.shared.orca_exe.lock().ok().and_then(|o| o.clone());
                 self.orca_icon = Some(exe.and_then(|e| app_icon(&e)));
@@ -2447,6 +2495,7 @@ mod win {
             for (place, &item) in order.iter().enumerate() {
                 slot[item] = place as f64;
             }
+            let beside = beside_her.then(|| menu_left_count(order.len(), (cx as f64, cw as f64), (a.x, a.w), d, 10.0 * ui));
             self.menu = Some(Menu {
                 since: now,
                 closing: None,
@@ -2454,13 +2503,14 @@ mod win {
                 pressed: None,
                 last_active: now,
                 above,
+                beside,
                 hov: vec![0.0; n],
                 extra,
                 hov_at: now,
                 settled: false,
                 order,
                 slot,
-                row: (0.0, 1.0),
+                places: vec![],
                 drag: None,
                 by_hover: false,
                 away_since: None,
@@ -2581,7 +2631,8 @@ mod win {
                 self.hover_menu_shown = false;
             }
             let rested = self.brain.hover_since.map(|t| now - t >= Duration::from_millis(250)).unwrap_or(false);
-            if self.menu.is_none() && rested && !self.hover_menu_shown && !self.dragging && self.pressed.is_none() && !self.inputs.chat_open && self.leaving.is_none() {
+            // (her chat or a page being open too: she's always the way to everything)
+            if self.menu.is_none() && rested && !self.hover_menu_shown && !self.dragging && self.pressed.is_none() && self.leaving.is_none() {
                 self.hover_menu_shown = true;
                 self.open_menu(now);
                 if let Some(m) = self.menu.as_mut() {
@@ -2629,6 +2680,9 @@ mod win {
                 } else if m.closing.map(|c| now - c > Duration::from_millis(200)).unwrap_or(false) {
                     self.menu = None;
                     self.menu_hits.clear();
+                    if let Ok(mut m) = self.shared.menu_spots.lock() {
+                        m.clear();
+                    }
                     self.last_key = None;
                 }
             }
@@ -2875,7 +2929,8 @@ mod win {
             let status = view.status.map(|(st, _)| st);
             // pointing at her status bubble: it says what it's about (a reply: its gist)
             let on_status = self.status_hover && status.is_some();
-            let hover_ok = self.brain.hovering && !self.dragging && self.menu.is_none() && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
+            // (never over her open chat)
+            let hover_ok = self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
             let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
             let agent = if agent.is_empty() { "your agent".to_string() } else { agent };
             enum Over {
@@ -3078,10 +3133,15 @@ mod win {
                 let shown = m.order.len().max(1);
                 let half = (shown as f64 - 1.0) / 2.0 * (d + gap) + d / 2.0;
                 let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + half + 8.0 * dpi, (a.x + a.w - half - 8.0 * dpi).max(a.x));
-                m.row = (mid, d + gap);
+                let c = (shown as f64 - 1.0) / 2.0;
+                m.places = (0..shown)
+                    .map(|p| match m.beside {
+                        Some(left) => beside_x(p as f64, left, (cx as f64, cw as f64), d, gap),
+                        None => mid + (p as f64 - c) * (d + gap),
+                    })
+                    .collect();
                 let row_y = if m.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
-                let c = (shown as f64 - 1.0) / 2.0;
                 for i in 0..n {
                     // its place in the row (sliding, if the row is being rearranged)
                     let s = m.slot[i];
@@ -3093,7 +3153,11 @@ mod win {
                     // a gentle arc around her: the middle bubbles sit a little further out
                     let u_ = if c > 0.0 { (s - c) / c } else { 0.0 };
                     let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
-                    let home = (mid + (s - c) * (d + gap), row_y + if m.above { -out } else { out });
+                    let home = match m.beside {
+                        // either side of her, level with her
+                        Some(left) => (beside_x(s, left, (cx as f64, cw as f64), d, gap), cy as f64 + ch as f64 * 0.55),
+                        None => (mid + (s - c) * (d + gap), row_y + if m.above { -out } else { out }),
+                    };
                     // pop out of her one after another (left to right), tuck back in reverse
                     let (mut p, mut op) = if reduced {
                         (1.0, 1.0)
@@ -3128,6 +3192,11 @@ mod win {
                 }
             }
             self.menu_hits = btns.iter().map(|b| (b.cx, b.cy, b.r * b.scale)).collect();
+            if let Ok(mut m) = self.shared.menu_spots.lock() {
+                if *m != self.menu_hits {
+                    m.clone_from(&self.menu_hits);
+                }
+            }
 
             // window bounds: Luna, plus the bubble and room for its shadow
             let u = (k / 2).max(1);
@@ -3320,7 +3389,9 @@ mod win {
                 ReleaseDC(std::ptr::null_mut(), screen);
             }
             let bh = self.shared.bubble_hwnd.load(Ordering::SeqCst);
-            if bh != 0 {
+            if bh == 0 {
+                self.carried_above = None;
+            } else {
                 let (bw_, bh_, gap) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0, 0));
                 if bw_ > 0 {
                     let a = self.area;
@@ -3334,6 +3405,7 @@ mod win {
                     } else {
                         crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64)
                     };
+                    self.carried_above = Some(above);
                     let y = if above { y - gap } else { y + gap };
                     if (x, y, bh) != self.bubble_last {
                         self.bubble_last = (x, y, bh);
@@ -3417,9 +3489,8 @@ mod win {
                                 m.hover = None;
                             }
                             if g.active {
-                                let (mid, pitch) = m.row;
                                 let item = g.item;
-                                let place = slot_at(g.at.0 + g.grab.0, mid, pitch, m.order.len());
+                                let place = nearest_place(&m.places, g.at.0 + g.grab.0);
                                 move_to_slot(&mut m.order, item, place);
                             }
                             m.last_active = now;
@@ -3651,6 +3722,7 @@ mod win {
             bubble_hwnd: AtomicIsize::new(0),
             bubble_size: Mutex::new((0, 0, 0)),
             chat_attached: std::sync::atomic::AtomicBool::new(false),
+            menu_spots: Mutex::new(vec![]),
             orca_exe: Mutex::new(None),
         });
         let cb = Arc::new(handlers);
@@ -3746,6 +3818,7 @@ mod win {
                     cat_box: (0, 0, 0, 0),
                     tracking: false,
                     bubble_last: (0, 0, 0),
+                    carried_above: None,
                     orca_icon: None,
                     app_icons: Vec::new(),
                     was_chat_open: false,
@@ -4606,10 +4679,35 @@ mod menu_order_tests {
         assert_eq!(o, vec![3, 0, 1, 2]);
         move_to_slot(&mut o, 3, 9);
         assert_eq!(o, vec![0, 1, 2, 3]);
-        // the place under the pointer: four slots 40 px apart around x = 100
-        assert_eq!(slot_at(100.0 - 60.0, 100.0, 40.0, 4), 0);
-        assert_eq!(slot_at(100.0 + 61.0, 100.0, 40.0, 4), 3);
-        assert_eq!(slot_at(-500.0, 100.0, 40.0, 4), 0);
-        assert_eq!(slot_at(101.0, 100.0, 40.0, 4), 2);
+        // the place under the pointer: four places 40 px apart around x = 100
+        let row = [40.0, 80.0, 120.0, 160.0];
+        assert_eq!(nearest_place(&row, 100.0 - 60.0), 0);
+        assert_eq!(nearest_place(&row, 100.0 + 61.0), 3);
+        assert_eq!(nearest_place(&row, -500.0), 0);
+        assert_eq!(nearest_place(&row, 101.0), 2);
+    }
+
+    #[test]
+    fn with_her_chat_open_and_no_room_her_menu_goes_either_side_of_her() {
+        let (d, gap) = (40.0, 10.0);
+        // in the middle of the screen: half each side, clear of her
+        let cat = (900.0, 60.0);
+        let left = menu_left_count(5, cat, (0.0, 1920.0), d, gap);
+        assert_eq!(left, 2);
+        let xs: Vec<f64> = (0..5).map(|p| beside_x(p as f64, left, cat, d, gap)).collect();
+        assert!(xs[0] < xs[1] && xs[1] < 900.0 - gap && xs[2] > 960.0 + gap && xs[2] < xs[3]);
+        assert_eq!(xs[1] + d / 2.0 + gap, 900.0, "the nearest one just clear of her");
+        assert_eq!(xs[3] - xs[2], d + gap);
+        // near the left edge of the screen: more of them on her right
+        let near = (60.0, 60.0);
+        let left = menu_left_count(5, near, (0.0, 1920.0), d, gap);
+        assert_eq!(left, 1);
+        assert!(beside_x(0.0, left, near, d, gap) - d / 2.0 >= 0.0);
+        // at the right edge: all of them on her left
+        assert_eq!(menu_left_count(4, (1880.0, 40.0), (0.0, 1920.0), d, gap), 4);
+        // dropping a dragged one: the nearest place either side of her
+        let row: Vec<f64> = (0..4).map(|p| beside_x(p as f64, 2, cat, d, gap)).collect();
+        assert_eq!(nearest_place(&row, 905.0), 1);
+        assert_eq!(nearest_place(&row, 958.0), 2);
     }
 }
