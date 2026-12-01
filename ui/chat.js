@@ -484,7 +484,7 @@
       return;
     }
     const name = shortName(sel.agent);
-    const conv = sel.conversation ? (c ? c.title : "Current conversation") : "New conversation";
+    const conv = sel.conversation ? (c ? c.title : "Current Conversation") : "New Conversation";
     // the worktree too, so you always know which copy of the project she's working in
     const wt = w && w.name !== p.name ? ` · ${esc(w.name)}` : "";
     els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
@@ -552,7 +552,7 @@
 
   function renderConversations() {
     els.conversation.innerHTML = "";
-    els.conversation.append(option("", "New conversation"));
+    els.conversation.append(option("", "New Conversation"));
     const canDelete = !!(agents.find((a) => a.id === sel.agent) || {}).canDelete;
     for (const c of conversations) {
       const o = option(c.id, c.title, rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""));
@@ -560,7 +560,7 @@
       els.conversation.append(o);
     }
     if (sel.conversation && !conversations.some((c) => c.id === sel.conversation)) {
-      els.conversation.append(option(sel.conversation, "Current conversation"));
+      els.conversation.append(option(sel.conversation, "Current Conversation"));
     }
     els.conversation.value = sel.conversation;
     renderSummary();
