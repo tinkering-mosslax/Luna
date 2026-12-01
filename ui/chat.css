@@ -254,10 +254,10 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   background: var(--hair);
   padding: 7px 9px;
   border-radius: 10px;
-  overflow-x: auto;
   margin: 4px 0 6px;
 }
-.msg pre code { background: none; padding: 0; white-space: pre; }
+/* code wraps to the bubble: all of it readable, nothing to scroll sideways for */
+.msg pre code { background: none; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool {
   align-self: flex-start;
   display: flex;
@@ -438,7 +438,9 @@ textarea {
   font: inherit;
   max-height: 120px;
   padding: 6px 0;
+  scrollbar-width: none; /* a long message scrolls in the box, without a bar of its own */
 }
+textarea.scrolled { mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
 textarea::placeholder { color: var(--muted); }
 textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .send {
@@ -742,9 +744,13 @@ select option { color: #1d1d22; }
 #shortcut-form.full { display: none; }
 .group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */
 
-::-webkit-scrollbar { width: 8px; }
-::-webkit-scrollbar-thumb { background: var(--hair); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
-::-webkit-scrollbar-track { background: transparent; }
+/* scrollbars: thin, either way, and only there while you point at what scrolls */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; }
+:hover::-webkit-scrollbar-thumb { background: var(--hair); }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

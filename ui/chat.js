@@ -874,10 +874,17 @@
 
   // ---------- sending ----------
   function autosize() {
+    // the box growing takes room from the messages: if you were at the end, stay there
+    const stick = nearBottom();
     els.input.style.height = "auto";
     els.input.style.height = Math.min(120, els.input.scrollHeight) + "px";
+    if (stick) scrollDown(true);
+    edgeFade();
     sendButton();
   }
+  // a long message scrolled in its box: its top line fades rather than being sliced through
+  const edgeFade = () => els.input.classList.toggle("scrolled", els.input.scrollTop > 0);
+  els.input.addEventListener("scroll", edgeFade);
   els.input.addEventListener("input", autosize);
   els.input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
