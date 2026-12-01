@@ -9,7 +9,6 @@
   --focus: rgba(28, 28, 33, 0.42);
   --tint-strong: rgba(250, 250, 252, 0.94);
   --list-solid: #fafafc; /* the same, solid: nothing scrolls through it */
-  --group: #ffffff;
   --edge: rgba(0, 0, 0, 0.2);
   --rim: rgba(255, 255, 255, 0.95);
   --rim-soft: rgba(0, 0, 0, 0.06);
@@ -54,7 +53,6 @@
     --focus: rgba(255, 255, 255, 0.55);
     --tint-strong: rgba(30, 30, 34, 0.96);
     --list-solid: #1e1e22;
-    --group: #212126;
     --edge: rgba(255, 255, 255, 0.2);
     --rim: rgba(255, 255, 255, 0.16);
     --rim-soft: rgba(255, 255, 255, 0.07);

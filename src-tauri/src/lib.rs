@@ -200,14 +200,13 @@ impl Anchor {
 
 static LAST_ANCHOR: Mutex<Option<(&'static str, i64, i64)>> = Mutex::new(None);
 
-/// Where the bubble window goes: its bottom edge on Luna's head so the tail touches her
-/// (or hanging below her if there's no room above), kept on her monitor.
-/// Returns the window's top-left in physical pixels (exact on any monitor, whatever its scaling).
-/// On the side the page is laid out for (`want`: the side it should move to).
+/// Where the chat's window goes (its top-left, physical pixels) and what its page needs to
+/// know, on the side of Luna its page is laid out for.
 fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
     chat_placement(app, false)
 }
 
+/// The same, on the side it belongs on now (`want`: see `util::chat_side`).
 fn chat_placement(app: &AppHandle, want: bool) -> Option<(i32, i32, Anchor)> {
     let (cx, cy, cw, ch, work, _) = cat_geometry(app)?;
     let cat = (cx, cy, cw, ch);
@@ -247,9 +246,9 @@ fn follow_cat(app: &AppHandle) {
     emit_anchor(app);
 }
 
-/// Tell the page which side of Luna it's on and where her head is (when that changes).
-/// (If she's been carried where its side has no room, it's told the other side: it moves
-/// there itself, out of sight, and says so with `bubble_region`.)
+/// Tell the page which side of Luna it belongs on, where her head is and how much room it
+/// has (when that changes). If she's been carried where its side has no room, that's her
+/// other side: it moves there itself, out of sight, and says so with `bubble_region`.
 fn emit_anchor(app: &AppHandle) {
     let Some((_, _, a)) = chat_placement(app, true) else { return };
     let key = a.key();
@@ -683,8 +682,9 @@ fn take_dropped() -> Vec<String> {
     std::mem::take(&mut *DROPPED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Where the bubble is inside its window (logical pixels). Outside it the window lets the
-/// mouse through to whatever is underneath.
+/// Where the bubble is inside its window (logical pixels; all of it while an edge is held).
+/// Outside it the window lets the mouse through to whatever is underneath. Also how wide
+/// the bubble is and which side of Luna it's laid out for: she carries the window by them.
 #[tauri::command]
 fn bubble_region(x: f64, y: f64, w: f64, h: f64, width: Option<f64>, side: Option<String>) {
     *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y, w, h));

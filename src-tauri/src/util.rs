@@ -476,10 +476,11 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
 }
 
-/// Where the chat bubble's window goes for Luna at `cat` (x, y, w, h) on work area `work`,
-/// all in physical pixels, for a bubble window of `bw` x `bh`: its bottom edge on her head
-/// (or hanging below her when there's no room above). Returns (x, y, above, tail x in logical px).
-pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64) -> (i32, i32, bool, f64) {
+/// Where a window she carries goes (a site's page; her chat has `chat_spot`) for Luna at
+/// `cat` (x, y, w, h) on work area `work`, all in physical pixels, for a window of `bw` x
+/// `bh`: its bottom edge on her head (or hanging below her when there's no room above),
+/// kept on the screen. Returns (x, y, above).
+pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64) -> (i32, i32, bool) {
     let (cx, cy, cw, ch) = cat;
     let (wx, wy, ww, wh) = work;
     let head = cx as f64 + cw as f64 / 2.0;
@@ -491,9 +492,8 @@ pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale:
     } else {
         (((cy + ch) as f64 - 2.0 * scale).min(((wy + wh) as f64 - bh).max(wy as f64)), false)
     };
-    (x.round() as i32, y.round() as i32, up, (head - x) / scale)
+    (x.round() as i32, y.round() as i32, up)
 }
-
 
 /// Where her chat is, as its page last laid it out: on which side of her (None until it's
 /// placed) and how wide the bubble in its window is (physical px; 0 until it has said).

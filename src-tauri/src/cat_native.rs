@@ -3332,8 +3332,7 @@ mod win {
                         let (x, y, _, _) = crate::util::chat_spot(cat, work, s, (bw_ as f64, bh_ as f64), place.bubble_w, up);
                         (x, y, up)
                     } else {
-                        let (x, y, above, _) = crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64);
-                        (x, y, above)
+                        crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64)
                     };
                     let y = if above { y - gap } else { y + gap };
                     if (x, y, bh) != self.bubble_last {

@@ -1204,6 +1204,8 @@
   // Only the bubble itself takes the mouse; elsewhere the window lets clicks through to
   // whatever is underneath (Luna's app does the hit-testing with this rectangle).
   let regionQueued = false, lastRegion = "";
+  // (an edge held to size it: all of the window keeps the mouse until it's let go)
+  let holding = false;
   function scheduleRegion() {
     if (regionQueued) return;
     regionQueued = true;
@@ -1212,14 +1214,13 @@
       const below = stageEl.dataset.side === "below";
       const h = Math.max(H, target); // lead the growth so the new part is clickable at once
       // (and its edges, a little outside it, where you take hold to size it)
-      const x = bubbleEl.offsetLeft - 8;
-      const w = bubbleEl.offsetWidth + 16;
-      const y = below ? GAP - TAIL : window.innerHeight - GAP - h - 8;
-      const rh = h + TAIL + 8;
-      const key = [x, y, w, rh].map(Math.round).join(",") + below;
+      const r = holding
+        ? { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight }
+        : { x: bubbleEl.offsetLeft - 8, y: below ? GAP - TAIL : window.innerHeight - GAP - h - 8, w: bubbleEl.offsetWidth + 16, h: h + TAIL + 8 };
+      const key = [r.x, r.y, r.w, r.h].map(Math.round).join(",") + below;
       if (key === lastRegion) return;
       lastRegion = key;
-      invoke("bubble_region", { x, y, w, h: rh, width: bubbleEl.offsetWidth, side: stageEl.dataset.side || "above" }).catch(() => {});
+      invoke("bubble_region", { ...r, width: bubbleEl.offsetWidth, side: below ? "below" : "above" }).catch(() => {});
     });
   }
 
@@ -1260,15 +1261,21 @@
   const rubber = (over) => Math.sign(over) * 14 * (1 - Math.exp(-Math.abs(over) / 60));
   for (const g of glassEl.querySelectorAll(".grip")) {
     g.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || holding) return;
       e.preventDefault();
       g.setPointerCapture(e.pointerId);
+      // while it's held, the whole window keeps the mouse (elsewhere it lets clicks through
+      // to what's underneath, and letting go out there would never reach it)
+      holding = true;
+      lastRegion = "";
+      scheduleRegion();
       const edges = g.dataset.edge, x0 = e.clientX, y0 = e.clientY;
       const from = { w: Math.min(size.w, limitW()), h: Math.min(size.h, limitH()) };
       const stick = nearBottom();
       // only a drag sizes it: a click (or the first of a double-click) leaves it as it is
       let moved = false;
       const move = (ev) => {
+        if (!ev.buttons) return done(ev); // let go where it couldn't tell
         if (!moved) {
           if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
           moved = true;
@@ -1285,10 +1292,15 @@
         retarget();
         if (stick) scrollDown(true);
       };
-      const done = (ev) => {
+      const ends = ["pointerup", "pointercancel", "lostpointercapture"];
+      function done(ev) {
+        if (!holding) return;
+        holding = false;
         g.removeEventListener("pointermove", move);
-        g.removeEventListener("pointerup", done);
-        g.removeEventListener("pointercancel", done);
+        for (const t of ends) g.removeEventListener(t, done);
+        window.removeEventListener("blur", done);
+        if (g.hasPointerCapture(e.pointerId)) g.releasePointerCapture(e.pointerId);
+        lastRegion = "";
         if (moved) {
           sizing = false;
           stretch = { w: 0, h: 0 };
@@ -1299,21 +1311,26 @@
         } else if (ev.type === "pointerup") {
           // two clicks on its edges in a row: its own size again
           const now = performance.now();
-          if (now - lastTap < 450 && Math.hypot(ev.clientX - tapAt[0], ev.clientY - tapAt[1]) < 8) {
-            lastTap = 0;
-            size = { ...SIZE };
-            retarget();
-            keepSize();
-          } else {
+          if (now - lastTap < 500 && Math.hypot(ev.clientX - tapAt[0], ev.clientY - tapAt[1]) < 10) ownSize();
+          else {
             lastTap = now;
             tapAt = [ev.clientX, ev.clientY];
           }
         }
-      };
+        scheduleRegion();
+      }
       g.addEventListener("pointermove", move);
-      g.addEventListener("pointerup", done);
-      g.addEventListener("pointercancel", done);
+      for (const t of ends) g.addEventListener(t, done);
+      window.addEventListener("blur", done);
     });
+    // (Windows' own double-click too, should it come that way)
+    g.addEventListener("dblclick", ownSize);
+  }
+  function ownSize() {
+    lastTap = 0;
+    size = { ...SIZE };
+    retarget();
+    keepSize();
   }
   function keepSize() {
     const w = size.w === SIZE.w ? 0 : size.w, h = size.h === SIZE.h ? 0 : size.h;

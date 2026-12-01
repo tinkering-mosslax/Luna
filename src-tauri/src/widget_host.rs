@@ -260,7 +260,7 @@ pub(crate) fn widget_page(app: AppHandle, index: usize) -> R<()> {
     let win = web_window(&app, &url, &sc.name)?;
     if let Some((cx, cy, cw, ch, work, _)) = cat_geometry(&app) {
         let sys = util::system_scale();
-        let (x, y, above, _) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys);
+        let (x, y, above) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys);
         // a little clear of her (the spot is for a bubble, whose tail reaches down to her)
         let gap = (8.0 * sys) as i32;
         let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, if above { y - gap } else { y + gap })));
