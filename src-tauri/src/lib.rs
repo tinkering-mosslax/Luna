@@ -203,10 +203,28 @@ static LAST_ANCHOR: Mutex<Option<(&'static str, i64, i64)>> = Mutex::new(None);
 /// Where the bubble window goes: its bottom edge on Luna's head so the tail touches her
 /// (or hanging below her if there's no room above), kept on her monitor.
 /// Returns the window's top-left in physical pixels (exact on any monitor, whatever its scaling).
+/// On the side the page is laid out for (`want`: the side it should move to).
 fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
-    let (cx, cy, cw, ch, work, scale) = cat_geometry(app)?;
-    let (x, y, above, tail, room) = util::chat_spot((cx, cy, cw, ch), work, scale, CHAT_W * scale, CHAT_H * scale);
-    Some((x, y, Anchor { side: if above { "above" } else { "below" }, tail, room }))
+    chat_placement(app, false)
+}
+
+fn chat_placement(app: &AppHandle, want: bool) -> Option<(i32, i32, Anchor)> {
+    let (cx, cy, cw, ch, work, _) = cat_geometry(app)?;
+    let cat = (cx, cy, cw, ch);
+    // the page's pixels are the main display's (see fit_bubble_scale)
+    let s = util::system_scale();
+    let place = util::chat_place();
+    let up = match (want, place.up) {
+        (false, Some(up)) => up,
+        _ => util::chat_side(cat, work, s, place.up),
+    };
+    let (x, y, tail, room) = util::chat_spot(cat, work, s, (CHAT_W * s, CHAT_H * s), place.bubble_w, up);
+    Some((x, y, Anchor { side: if up { "above" } else { "below" }, tail, room }))
+}
+
+/// A new showing of the chat: it takes whichever side suits her now.
+fn place_chat_afresh() {
+    util::CHAT_PLACE.lock().unwrap_or_else(|e| e.into_inner()).up = None;
 }
 
 /// Keep the chat bubble the same size on every screen, like Luna: Windows rescales a
@@ -230,8 +248,10 @@ fn follow_cat(app: &AppHandle) {
 }
 
 /// Tell the page which side of Luna it's on and where her head is (when that changes).
+/// (If she's been carried where its side has no room, it's told the other side: it moves
+/// there itself, out of sight, and says so with `bubble_region`.)
 fn emit_anchor(app: &AppHandle) {
-    let Some((_, _, a)) = bubble_placement(app) else { return };
+    let Some((_, _, a)) = chat_placement(app, true) else { return };
     let key = a.key();
     let mut last = LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
     if *last != Some(key) {
@@ -361,6 +381,7 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("chat") {
         if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
             // the warmed-up bubble: put it on Luna, then let the page pop it in
+            place_chat_afresh();
             if let Some((x, y, a)) = bubble_placement(app) {
                 let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
                 *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
@@ -415,6 +436,7 @@ fn free_unused_bubble_later(app: &AppHandle) {
 }
 
 fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWindow, String> {
+    place_chat_afresh();
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| p.2.key());
     let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: CHAT_W / 2.0, room: CHAT_H });
@@ -664,8 +686,16 @@ fn take_dropped() -> Vec<String> {
 /// Where the bubble is inside its window (logical pixels). Outside it the window lets the
 /// mouse through to whatever is underneath.
 #[tauri::command]
-fn bubble_region(x: f64, y: f64, w: f64, h: f64) {
+fn bubble_region(x: f64, y: f64, w: f64, h: f64, width: Option<f64>, side: Option<String>) {
     *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y, w, h));
+    // the bubble's width and side as laid out now: Luna carries its window by them
+    let mut p = util::CHAT_PLACE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(bw) = width {
+        p.bubble_w = bw * util::system_scale();
+    }
+    if let Some(side) = side {
+        p.up = Some(side != "below");
+    }
 }
 
 #[tauri::command]

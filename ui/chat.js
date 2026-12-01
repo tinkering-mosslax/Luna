@@ -66,6 +66,9 @@
       .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "<u>$1</u>");
   }
 
+  // code in a reply has its own Copy, there when you point at it
+  const COPY_BTN = `<button class="copy" title="Copy" aria-label="Copy code"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9"/></svg><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>`;
+
   // Small, safe markdown: everything is escaped first.
   function md(src) {
     const parts = [];
@@ -82,7 +85,7 @@
     let html = "";
     for (const p of parts) {
       if (p.code !== undefined) {
-        html += `<pre><code>${esc(p.code.replace(/\n$/, ""))}</code></pre>`;
+        html += `<pre>${COPY_BTN}<code>${esc(p.code.replace(/\n$/, ""))}</code></pre>`;
         continue;
       }
       const lines = esc(p.text).split("\n");
@@ -158,6 +161,17 @@
   }
 
   els.messages.addEventListener("click", (e) => {
+    const copy = e.target.closest("pre > .copy");
+    if (copy) {
+      const code = copy.parentElement.querySelector("code").textContent;
+      navigator.clipboard.writeText(code).then(() => {
+        copy.classList.add("done");
+        copy.title = "Copied";
+        clearTimeout(copy._t);
+        copy._t = setTimeout(() => ((copy.title = "Copy"), copy.classList.remove("done")), 1400);
+      }, () => showNote("Couldn't copy that", 3000));
+      return;
+    }
     const a = e.target.closest("a.link");
     if (!a) return;
     e.preventDefault();
@@ -873,12 +887,24 @@
   );
 
   // ---------- sending ----------
+  // a copy of the box, out of sight, that's measured instead of it: the box itself is never
+  // collapsed to measure it, so nothing around it moves while you type
+  const measure = els.input.cloneNode();
+  measure.removeAttribute("id");
+  measure.tabIndex = -1;
+  measure.setAttribute("aria-hidden", "true");
+  Object.assign(measure.style, { position: "absolute", visibility: "hidden", pointerEvents: "none", height: "0", minHeight: "0", top: "0", left: "0" });
+  els.input.after(measure);
   function autosize() {
     // the box growing takes room from the messages: if you were at the end, stay there
-    const stick = nearBottom();
-    els.input.style.height = "auto";
-    els.input.style.height = Math.min(120, els.input.scrollHeight) + "px";
-    if (stick) scrollDown(true);
+    measure.style.width = `${els.input.clientWidth}px`;
+    measure.value = els.input.value || " ";
+    const h = `${Math.min(120, measure.scrollHeight)}px`;
+    if (h !== els.input.style.height) {
+      const stick = nearBottom();
+      els.input.style.height = h;
+      if (stick) scrollDown(true);
+    }
     edgeFade();
     sendButton();
   }
@@ -1140,9 +1166,9 @@
   const glassEl = $("glass"), clipEl = $("clip"), innerEl = $("clip-inner");
   let fullH = 0, laidW = "";
   function applyH() {
-    // its width (around her head, kept in the window) and the tail's place on it
+    // its width (in the middle of its window, which Luna keeps on her) and where the tail is
     const bw = Math.round(W || wantW());
-    const left = Math.round(Math.max(4, Math.min(window.innerWidth - 4 - bw, (anchor.tail || window.innerWidth / 2) - bw / 2)));
+    const left = Math.round((window.innerWidth - bw) / 2);
     const tx = Math.max(28, Math.min(bw - 28, (anchor.tail || window.innerWidth / 2) - left));
     const laid = `${bw},${left},${tx}`;
     if (laid !== laidW) {
@@ -1190,32 +1216,40 @@
       const w = bubbleEl.offsetWidth + 16;
       const y = below ? GAP - TAIL : window.innerHeight - GAP - h - 8;
       const rh = h + TAIL + 8;
-      const key = [x, y, w, rh].map(Math.round).join(",");
+      const key = [x, y, w, rh].map(Math.round).join(",") + below;
       if (key === lastRegion) return;
       lastRegion = key;
-      invoke("bubble_region", { x, y, w, h: rh }).catch(() => {});
+      invoke("bubble_region", { x, y, w, h: rh, width: bubbleEl.offsetWidth, side: stageEl.dataset.side || "above" }).catch(() => {});
     });
   }
 
   // Which side of Luna the bubble sits on, and where her head is (the tail points there).
+  // Luna carries its window with her in the same frame she moves; the bubble sits in the
+  // middle of it, so all that changes here is the tail (near a screen edge) and the room.
+  let crossing = null;
   function setAnchor(a) {
     if (!a) return;
-    const place = () => {
+    if (crossing) return void (crossing = a); // mid-way to her other side: the latest counts
+    const place = (a) => {
       stageEl.dataset.side = a.side;
       anchor = { side: a.side, tail: a.tail, room: a.room ?? Infinity };
       laidW = "";
       retarget();
       applyH();
       lastRegion = "";
-      scheduleRegion();
+      scheduleRegion(); // (it says which side it's laid out for: the window follows that)
     };
-    if (stageEl.dataset.side && stageEl.dataset.side !== a.side && !reduced.matches) {
-      // she was carried near a screen edge: the bubble fades across to her other side
-      bubbleEl.classList.remove("flip");
-      void bubbleEl.offsetWidth;
-      bubbleEl.classList.add("flip");
-      setTimeout(place, 110);
-    } else place();
+    if (shown && stageEl.dataset.side && stageEl.dataset.side !== a.side && !reduced.matches) {
+      // carried where there's no room on this side: it fades, goes to her other side out of
+      // sight (its window moves only once it's laid out there), and fades back in
+      crossing = a;
+      bubbleEl.classList.add("away");
+      setTimeout(() => {
+        place(crossing);
+        crossing = null;
+        setTimeout(() => bubbleEl.classList.replace("away", "back"), 70);
+      }, 110);
+    } else place(a);
   }
   setAnchor(window.__LUNA_ANCHOR || { side: "above", tail: window.innerWidth / 2 });
   listen("bubble-anchor", (e) => setAnchor(e.payload));
@@ -1277,7 +1311,7 @@
     bubbleEl.classList.add("nudge");
   }
   bubbleEl.addEventListener("animationend", (e) => {
-    if (e.target === bubbleEl && (e.animationName === "nudge" || e.animationName === "fade-out-in")) bubbleEl.classList.remove("nudge", "flip");
+    if (e.target === bubbleEl && (e.animationName === "nudge" || e.animationName === "fade-in")) bubbleEl.classList.remove("nudge", "back");
   });
 
   // Closing (clicking outside, clicking Luna, Esc at the top): it tucks back into Luna and

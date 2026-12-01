@@ -1824,7 +1824,7 @@ mod win {
             self.wake();
         }
         /// The chat bubble window to carry along with her (0 to stop).
-        /// Carry her chat's window (it's placed by `chat_spot`: see-through, for any size).
+        /// Carry her chat's window (placed by `chat_spot`: see-through, for any size).
         pub fn attach_bubble(&self, hwnd: isize, size: (i32, i32)) {
             self.attach_window(hwnd, size, 0);
             self.chat_attached.store(hwnd != 0, Ordering::SeqCst);
@@ -2061,6 +2061,7 @@ mod win {
         status_hit: Option<(f64, f64, f64, f64)>,
         /// It's being pressed (it dips a little, like her menu bubbles).
         status_pressed: bool,
+        status_press_at: (i32, i32),
         /// The pointer is on it.
         status_hover: bool,
         /// Where Luna was drawn (x, y, w, h), for telling her apart from her menu.
@@ -2491,7 +2492,8 @@ mod win {
         /// Which menu button is at this screen point.
         fn on_status(&self, x: i32, y: i32) -> bool {
             let (x, y) = (x as f64, y as f64);
-            self.status_hit.map(|(bx, by, bw, bh)| x >= bx - 2.0 && x <= bx + bw + 2.0 && y >= by - 2.0 && y <= by + bh + 2.0).unwrap_or(false)
+            let m = (3.0 * self.ui()).round();
+            self.status_hit.map(|(bx, by, bw, bh)| x >= bx - m && x <= bx + bw + m && y >= by - m && y <= by + bh + m).unwrap_or(false)
         }
 
         fn menu_hit(&self, x: i32, y: i32) -> Option<usize> {
@@ -3012,8 +3014,9 @@ mod win {
             });
             self.status_hit = match (&over, &shape) {
                 (Some(Over::Dots | Over::Pill { .. }), Some(sh)) => Some((sh.x, sh.y, sh.w, sh.h)),
-                // its words while you point at it are still it (and still open the chat)
-                (Some(Over::Words { .. }), Some(sh)) if on_status => Some((sh.x, sh.y, sh.w, sh.h)),
+                // her words while something waits for you ("Pi replied…", or its gist while you
+                // point at it) are that status too: clicking them opens the chat, never her menu
+                (Some(Over::Words { .. }), Some(sh)) if on_status || status.is_some() => Some((sh.x, sh.y, sh.w, sh.h)),
                 _ => None,
             };
 
@@ -3323,8 +3326,11 @@ mod win {
                     let a = self.area;
                     let (cat, work) = ((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32));
                     let (x, y, above) = if self.shared.chat_attached.load(Ordering::SeqCst) {
-                        let (x, y, above, _, _) = crate::util::chat_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64);
-                        (x, y, above)
+                        // her chat: on the side its page is laid out for, the bubble kept on screen
+                        let (place, s) = (crate::util::chat_place(), crate::util::system_scale());
+                        let up = place.up.unwrap_or_else(|| crate::util::chat_side(cat, work, s, None));
+                        let (x, y, _, _) = crate::util::chat_spot(cat, work, s, (bw_ as f64, bh_ as f64), place.bubble_w, up);
+                        (x, y, up)
                     } else {
                         let (x, y, above, _) = crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64);
                         (x, y, above)
@@ -3387,6 +3393,7 @@ mod win {
                     }
                     if s.on_status(pt.x, pt.y) {
                         s.status_pressed = true;
+                        s.status_press_at = (pt.x, pt.y);
                         s.last_key = None;
                         return;
                     }
@@ -3493,7 +3500,11 @@ mod win {
                         s.last_key = None;
                         let mut pt = POINT { x: 0, y: 0 };
                         GetCursorPos(&mut pt);
-                        if msg == WM_LBUTTONUP && s.on_status(pt.x, pt.y) {
+                        // (it may have changed shape under the pointer meanwhile: a click that
+                        // barely moved still counts)
+                        let (px, py) = s.status_press_at;
+                        let still = ((pt.x - px) as f64).hypot((pt.y - py) as f64) < 6.0 * s.ui();
+                        if msg == WM_LBUTTONUP && (still || s.on_status(pt.x, pt.y)) {
                             status_click = Some((s.brain.status(&s.inputs) == Some(Status::Ask), s.cb.clone()));
                         }
                         return None;
@@ -3731,6 +3742,7 @@ mod win {
                     menu_hits: Vec::new(),
                     status_hit: None,
                     status_pressed: false,
+                    status_press_at: (0, 0),
                     status_hover: false,
                     cat_box: (0, 0, 0, 0),
                     tracking: false,

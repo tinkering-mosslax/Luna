@@ -180,7 +180,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 /* everything in the chat fits the bubble: its header, a list, the box always show, and
    the messages give way (they scroll) when something tall comes along */
 .content > * { flex: none; }
-.content > .messages { flex: 0 1 auto; min-height: 0; }
+.content > .messages { flex: 0 1000 auto; min-height: 0; }
+/* the "/" list too, once the messages have given all they can (a small chat) */
+.content > .cmd-list { flex: 0 1 auto; min-height: 0; }
 [data-side="below"] .content { bottom: auto; top: 0; }
 
 /* Opening and closing, like an app opening from its icon: the panel's outline grows out of
@@ -214,8 +216,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .bubble.closing, .bubble.settle { animation: morph-out 0.32s 0.1s var(--apple) both, fade-out 0.12s 0.28s var(--exit) both; }
 /* Settings or a widget, opened from Luna's bubbles, stands alone: the chat isn't underneath */
 .bubble.solo .content { visibility: hidden; }
-.bubble.flip { animation: fade-out-in 0.24s var(--move) both; }
-@keyframes fade-out-in { 45% { opacity: 0; } }
+/* going across to her other side: out of sight while it moves */
+.bubble.live.away { opacity: 0; transition: opacity 0.1s var(--exit); }
+.bubble.back { animation: fade-in 0.16s var(--enter) both; }
 /* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
 .bubble.nudge { animation: nudge 0.36s var(--move); }
 @keyframes nudge { 30% { transform: translateY(-3px); } }
@@ -234,6 +237,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   scroll-behavior: smooth;
   mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 4px), transparent 100%);
   overscroll-behavior: contain;
+  overflow-anchor: none; /* where its end is kept is up to the chat (the browser's own guess undid it a frame later) */
 }
 .bubble.compact .messages { display: none; }
 .msg {
@@ -282,6 +286,21 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 /* code wraps to the bubble: all of it readable, nothing to scroll sideways for */
 .msg pre code { background: none; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* its Copy: in the corner when you point at the code; a tick for a moment once it's copied */
+.msg pre { position: relative; }
+.msg pre .copy {
+  position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px;
+  display: grid; place-items: center; background: var(--surface); color: var(--muted); cursor: pointer;
+  box-shadow: 0 0 0 0.5px var(--rim-soft); opacity: 0; transition: opacity 0.16s var(--move), color 0.16s var(--move);
+}
+.msg pre .copy svg { grid-area: 1 / 1; width: 15px; height: 15px; transition: opacity 0.18s var(--move), transform 0.24s var(--enter); }
+.msg pre .copy svg + svg { opacity: 0; transform: scale(0.6); }
+.msg pre:hover .copy, .msg pre .copy:focus-visible, .msg pre .copy.done { opacity: 1; }
+.msg pre .copy:hover, .msg pre .copy.done { color: var(--text); }
+.msg pre .copy.done svg:first-child { opacity: 0; transform: scale(0.6); }
+.msg pre .copy.done svg + svg { opacity: 1; transform: none; }
+.msg pre .copy:active { transform: scale(0.94); }
+@media (hover: none) { .msg pre .copy { opacity: 1; } }
 .tool {
   align-self: flex-start;
   display: flex;

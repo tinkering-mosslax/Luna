@@ -193,9 +193,9 @@ impl Companion {
         let chance = match m {
             Moment::Startled => 1.0,
             Moment::Purr => 0.7,
-            Moment::PickedUp => 0.45,
-            Moment::Landed => 0.12,
-            Moment::Pounced => 0.5,
+            Moment::PickedUp => 0.55,
+            Moment::Landed => 0.2,
+            Moment::Pounced => 0.6,
             _ => 1.0,
         };
         let go = self.st.lock().map(|mut s| s.talk.chance(chance)).unwrap_or(false);
@@ -381,10 +381,10 @@ impl Companion {
                     s.recap_day = day;
                     news = Some(format!("Nice work today: {} things done together.", s.done_today));
                 } else if !s.chat_open
-                    && now.duration_since(s.last_ambient) > Duration::from_secs(5 * 60)
-                    && (now.duration_since(s.last_ambient) > Duration::from_secs(12 * 60) || s.talk.chance(20.0 / (8.0 * 60.0)))
+                    && now.duration_since(s.last_ambient) > Duration::from_secs(210)
+                    && (now.duration_since(s.last_ambient) > Duration::from_secs(9 * 60) || s.talk.chance(20.0 / (6.0 * 60.0)))
                 {
-                    // now and then she says something on her own (about every 8 minutes):
+                    // now and then she says something on her own (about every 6 minutes):
                     // the same kind of thing she says when you rest the pointer on her
                     s.last_ambient = now;
                     let active = now.duration_since(s.active_since).as_secs() / 60;

@@ -495,23 +495,54 @@ pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale:
 }
 
 
-/// Where the chat's window goes. It is a see-through stage for every size the chat can be
-/// (see `CHAT_W`, `CHAT_H` in lib.rs), so unlike `bubble_spot` it may reach past the screen
-/// on the far side; what matters is the room the chat itself has there. Returns its top-left
-/// (physical px), whether it's above her, where her head is in it and that room (logical px).
-pub fn chat_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64) -> (i32, i32, bool, f64, f64) {
+/// Where her chat is, as its page last laid it out: on which side of her (None until it's
+/// placed) and how wide the bubble in its window is (physical px; 0 until it has said).
+/// Luna carries the window by this every frame, so the window and the page always agree.
+#[derive(Clone, Copy, Default)]
+pub struct ChatPlace {
+    pub up: Option<bool>,
+    pub bubble_w: f64,
+}
+
+pub static CHAT_PLACE: std::sync::Mutex<ChatPlace> = std::sync::Mutex::new(ChatPlace { up: None, bubble_w: 0.0 });
+
+pub fn chat_place() -> ChatPlace {
+    *CHAT_PLACE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The room above and below her for the chat (in the page's pixels: `s` is its scale).
+fn chat_rooms(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64) -> (f64, f64) {
+    let (_, cy, _, ch) = cat;
+    let (_, wy, _, wh) = work;
+    ((cy as f64 + 2.0 * s - wy as f64) / s, ((wy + wh) as f64 - ((cy + ch) as f64 - 2.0 * s)) / s)
+}
+
+/// Which side of her the chat belongs on. It stays on the side it's on while that has room
+/// for a good chat (so carrying her about doesn't flip it); otherwise above her when there's
+/// room for one there, or wherever there's more.
+pub fn chat_side(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64, now: Option<bool>) -> bool {
+    let (above, below) = chat_rooms(cat, work, s);
+    match now {
+        Some(up) if (if up { above } else { below }) >= 300.0 => up,
+        _ => above >= 320.0 || above >= below,
+    }
+}
+
+/// Where the chat's window goes (physical px): a see-through stage `win` big, with the
+/// bubble (`bubble_w` wide) in the middle of it. It's centred on her head, and only held
+/// back where the bubble itself would leave the screen, so the window may reach past it.
+/// Also returns where her head is in it, and the room the chat has on its side of her
+/// (the page's pixels).
+pub fn chat_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64, win: (f64, f64), bubble_w: f64, up: bool) -> (i32, i32, f64, f64) {
     let (cx, cy, cw, ch) = cat;
-    let (wx, wy, ww, wh) = work;
+    let (wx, _, ww, _) = work;
+    let bw = if bubble_w > 0.0 { bubble_w } else { 340.0 * s }.min(ww as f64);
     let head = cx as f64 + cw as f64 / 2.0;
-    let x = (head - bw / 2.0).clamp(wx as f64, ((wx + ww) as f64 - bw).max(wx as f64));
-    // the tail touches her ears above, or her paws below
-    let (ears, paws) = (cy as f64 + 2.0 * scale, (cy + ch) as f64 - 2.0 * scale);
-    let room_above = (ears - wy as f64) / scale;
-    let room_below = ((wy + wh) as f64 - paws) / scale;
-    // above her when it fits a good chat there, or has more room there than below
-    let up = room_above >= 320.0 || room_above >= room_below;
-    let y = if up { ears - bh } else { paws };
-    (x.round() as i32, y.round() as i32, up, (head - x) / scale, if up { room_above } else { room_below })
+    let side = (win.0 - bw) / 2.0;
+    let x = (head - win.0 / 2.0).clamp(wx as f64 - side, (wx + ww) as f64 - bw - side);
+    let (above, below) = chat_rooms(cat, work, s);
+    let y = if up { cy as f64 + 2.0 * s - win.1 } else { (cy + ch) as f64 - 2.0 * s };
+    (x.round() as i32, y.round() as i32, (head - x.round()) / s, if up { above } else { below })
 }
 
 /// Your main display's scaling (125% = 1.25): the one scale Luna and her bubbles use on
@@ -570,22 +601,31 @@ mod exe_in_tests {
     }
 
     #[test]
-    fn the_chat_has_the_room_on_its_side_of_luna() {
-        use crate::util::chat_spot;
+    fn the_chat_stays_on_luna_and_on_the_screen() {
+        use crate::util::{chat_side, chat_spot};
         let work = (0, 0, 1920, 1040);
-        // Luna on the taskbar: the chat goes above her, with the screen's height as its room
-        let (x, y, up, tail, room) = chat_spot((1700, 980, 100, 60), work, 1.0, 680.0, 900.0);
-        assert!(up);
-        assert_eq!((y, room.round()), (982 - 900, 982.0));
-        assert_eq!(x, 1920 - 680, "kept on the screen sideways");
-        assert_eq!(tail, 1750.0 - x as f64);
-        // up near the top: below her, its window reaching past the bottom if need be
-        let (_, y, up, _, room) = chat_spot((800, 60, 100, 60), work, 1.0, 680.0, 900.0);
-        assert!(!up);
+        // on the taskbar: above her, the screen's height its room, the bubble centred on her
+        let cat = (900, 980, 100, 60);
+        assert!(chat_side(cat, work, 1.0, None));
+        let (x, y, tail, room) = chat_spot(cat, work, 1.0, (680.0, 900.0), 340.0, true);
+        assert_eq!((x, y, tail, room.round()), (950 - 340, 982 - 900, 340.0, 982.0));
+        // at the right edge: the window reaches past the screen; the bubble just touches it
+        let cat = (1850, 980, 60, 60);
+        let (x, _, tail, _) = chat_spot(cat, work, 1.0, (680.0, 900.0), 340.0, true);
+        assert_eq!(x + 170 + 340, 1920);
+        assert_eq!(tail, 1880.0 - x as f64);
+        // up near the top: below her
+        let top = (800, 60, 100, 60);
+        assert!(!chat_side(top, work, 1.0, None));
+        let (_, y, _, room) = chat_spot(top, work, 1.0, (680.0, 900.0), 340.0, false);
         assert_eq!((y, room.round()), (118, 922.0));
-        // at 150%, the room is in the page's own pixels
-        let (_, _, _, _, room) = chat_spot((1700, 980, 100, 60), work, 1.5, 1020.0, 1350.0);
-        assert_eq!(room.round(), (983.0f64 / 1.5).round());
+        // carried about, it keeps its side while that has room for a good chat
+        let mid = (800, 520, 100, 60);
+        assert!(chat_side(mid, work, 1.0, None));
+        assert!(!chat_side(mid, work, 1.0, Some(false)));
+        let high = (800, 330, 100, 60);
+        assert!(chat_side(high, work, 1.0, Some(true)), "room for a good chat above still");
+        assert!(!chat_side((800, 250, 100, 60), work, 1.0, Some(true)), "not any more");
     }
 
     #[test]
