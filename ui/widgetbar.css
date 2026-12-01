@@ -7,15 +7,15 @@
   --hair: rgba(28, 28, 33, 0.09);
   --move: cubic-bezier(0.2, 0, 0, 1);
   --pixel: "Silkscreen", "Manrope", monospace;
-  color-scheme: light dark;
+  color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bar: #141418;
-    --text: #f3f3f5;
-    --well: rgba(255, 255, 255, 0.08);
-    --hair: rgba(255, 255, 255, 0.09);
-  }
+/* dark: chosen in Settings, or as Windows is set (widgetbar.js puts it on the page) */
+:root[data-theme="dark"] {
+  --bar: #141418;
+  --text: #f3f3f5;
+  --well: rgba(255, 255, 255, 0.08);
+  --hair: rgba(255, 255, 255, 0.09);
+  color-scheme: dark;
 }
 html, body { margin: 0; height: 100%; background: var(--bar); overflow: hidden; }
 body { font: 600 14px/1 "Manrope", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; -webkit-user-select: none; }

@@ -7,6 +7,7 @@
 //   luna.changed(fn)           fn(text) when the file changes elsewhere (an agent, an editor)
 //   luna.say(text)             a few words from Luna, under the page
 //   luna.hop()                 Luna hops (something worth a little celebration)
+//   luna.menu(at, items)       a small menu (right-click, a "⋯" button): see `menu` below
 (() => {
   const post = (m) => parent.postMessage({ luna: 1, ...m }, "*");
   let asked = 0;
@@ -37,12 +38,62 @@
     }
   });
 
+  // A small menu of things to do, opened at the pointer (`at`: a mouse event, say from
+  // right-clicking) or under a button (`at`: that element). Items: { label, act, danger }:
+  // a danger one (deleting) is red. A click elsewhere, Esc or scrolling puts it away.
+  let shownMenu = null;
+  function menu(at, items) {
+    closeMenu();
+    const m = document.createElement("div");
+    m.className = "menu";
+    m.setAttribute("role", "menu");
+    for (const it of items) {
+      const b = document.createElement("button");
+      b.setAttribute("role", "menuitem");
+      b.textContent = it.label;
+      if (it.danger) b.classList.add("danger");
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeMenu();
+        it.act();
+      });
+      m.append(b);
+    }
+    document.body.append(m);
+    const byPointer = at instanceof Event;
+    if (byPointer) at.preventDefault();
+    const r = byPointer ? null : at.getBoundingClientRect();
+    const [w, h] = [m.offsetWidth, m.offsetHeight];
+    let [x, y] = byPointer ? [at.clientX, at.clientY] : [r.right - w, r.bottom + 4];
+    const flipX = x + w > innerWidth - 4, flipY = y + h > innerHeight - 4;
+    if (flipX) x = byPointer ? x - w : innerWidth - 4 - w;
+    if (flipY) y = byPointer ? y - h : r.top - 4 - h;
+    m.style.left = `${Math.max(4, x)}px`;
+    m.style.top = `${Math.max(4, y)}px`;
+    m.style.setProperty("--from", `${flipY ? "bottom" : "top"} ${flipX || !byPointer ? "right" : "left"}`);
+    shownMenu = m;
+  }
+  function closeMenu() {
+    const m = shownMenu;
+    if (!m) return;
+    shownMenu = null;
+    m.classList.add("closing");
+    m.addEventListener("animationend", () => m.remove());
+    setTimeout(() => m.remove(), 200);
+  }
+  addEventListener("pointerdown", (e) => shownMenu && !shownMenu.contains(e.target) && closeMenu(), true);
+  addEventListener("scroll", closeMenu, true);
+  addEventListener("blur", closeMenu);
+  // (Esc puts the menu away first; only then does it go back to Luna)
+  addEventListener("keydown", (e) => e.key === "Escape" && shownMenu && (e.preventDefault(), closeMenu()), true);
+
   window.luna = Object.freeze({
     read: () => ask("read"),
     write: (text) => ask("write", String(text)),
     changed: (fn) => void onChange.push(fn),
     say: (text) => post({ op: "say", data: String(text) }),
     hop: () => post({ op: "hop" }),
+    menu,
   });
 
   // Tabs: one raised pill that moves from the tab you were on to the one you're on (it draws

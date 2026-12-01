@@ -9,6 +9,9 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - Every bubble you look around in (the chat, Settings, a to-do list or any kind's page) is
   the size you make it: drag its far edge or its sides; double-click an edge for its own
   size again. A site's player and a question to approve are just as big as what they show.
+- Monochrome, light or dark (Settings → Luna → Appearance: System, Light or Dark; Luna, her
+  bubbles and their pages all follow it). The one colour is red, for deleting.
+- Right-click a to-do list's tab or a to-do to rename or delete it (or "⋯" by the tabs).
 - Settings → Bubbles shows her menu as it is: drag a bubble to move it, tap one to see
   it (and remove it, or add it back), + to add one from a gallery (each kind asks just one
   thing).

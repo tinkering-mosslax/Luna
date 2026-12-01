@@ -98,6 +98,7 @@ fn sync_cat_settings(app: &AppHandle) {
             i.speed = cfg.speed;
             i.size = cfg.cat_scale;
         });
+        n.set_theme(cfg.dark());
     }
     #[cfg(not(windows))]
     let _ = native_cat(app);
@@ -591,6 +592,7 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     sync_cat_settings(&app);
     let cfg = lock(&agent.inner).cfg.clone();
     sync_shortcuts(&app, &cfg);
+    widget_host::sync_theme(&app, &cfg);
     Ok(())
 }
 
@@ -863,6 +865,7 @@ pub fn run() {
                 match cat_native::start(start, cat_inputs(&cfg), handlers) {
                     Ok(n) => {
                         n.set_agent(&cfg.spoken_name(&cfg.last.agent));
+                        n.set_theme(cfg.dark());
                         // Orca's own icon for the middle bubble (looked up off the main thread)
                         let (n2, orca_path) = (n.clone(), cfg.orca_path.clone());
                         std::thread::spawn(move || {

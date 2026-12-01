@@ -63,6 +63,8 @@ pub struct Config {
     pub speed: f64,
     /// Cat size multiplier (0.75 – 1.5).
     pub cat_scale: f64,
+    /// Light or dark: "light", "dark", or "system" (as Windows is set).
+    pub theme: String,
     /// The chat's size, as you dragged it (logical px; 0 = its own size).
     pub chat_width: f64,
     pub chat_height: f64,
@@ -116,6 +118,16 @@ impl CustomAgent {
 }
 
 impl Config {
+    /// Dark (Some(true)) or light by your choice in Settings; None: as Windows is set.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn dark(&self) -> Option<bool> {
+        match self.theme.as_str() {
+            "dark" => Some(true),
+            "light" => Some(false),
+            _ => None,
+        }
+    }
+
     /// What an agent is called everywhere: in the chat, in what Luna says, on her hover lines.
     pub fn agent_name(&self, id: &str) -> String {
         match id {
@@ -151,6 +163,7 @@ impl Default for Config {
             stay_on_floor: true,
             speed: 1.0,
             cat_scale: 1.0,
+            theme: "system".into(),
             chat_width: 0.0,
             chat_height: 0.0,
             extra_projects: vec![],

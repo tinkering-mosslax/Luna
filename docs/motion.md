@@ -9,6 +9,9 @@ independent studios and individuals (Linear, Raycast, Vercel, Rauno Freiberg, Em
 game animators). Borrow aspects, never a whole look: Luna should look like Luna, not like
 iOS or any one product.
 
+Monochrome, in light or dark (your choice in Settings, or as Windows is set). The one
+colour is red, and it means one thing: deleting (`--danger`, `.danger`).
+
 Luna is one system, not a set of separate parts. Every surface behaves the same way: the
 same words, the same controls, the same motion, the same rules. Settings apply the moment
 you change them, everywhere (switches and choices on the tap, typed values when you leave

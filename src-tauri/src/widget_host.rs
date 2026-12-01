@@ -45,6 +45,17 @@ pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     }
 }
 
+/// Light or dark, as chosen in Settings, on the bars over the sites' pages (the chat sees
+/// its own settings change).
+pub(crate) fn sync_theme(app: &AppHandle, cfg: &Config) {
+    let js = format!("window.__lunaTheme && window.__lunaTheme({})", json!(cfg.theme));
+    for (label, w) in app.webviews() {
+        if label.ends_with("-bar") {
+            let _ = w.eval(&js);
+        }
+    }
+}
+
 /// Her bubbles as Settings shows them, looking as they do in her menu: for each of yours,
 /// its glyph (her line-style picture of it, a PNG) or, until it has one, which of hers it
 /// shows ("globe", "open"); and Orca's glyph, from its own icon.
@@ -220,7 +231,8 @@ pub(crate) fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
-    let bar = format!("window.__LUNA_PAGE = {};", json!({ "label": label, "site": widgets::site_of(url), "name": name }));
+    let theme = lock(&app.state::<SharedAgent>().inner).cfg.theme.clone();
+    let bar = format!("window.__LUNA_PAGE = {};", json!({ "label": label, "site": widgets::site_of(url), "name": name, "theme": theme }));
     win.add_child(
         WebviewBuilder::new(format!("{label}-bar"), WebviewUrl::App("widgetbar.html".into()))
             .initialization_script(&bar)

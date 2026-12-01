@@ -33,6 +33,19 @@ small, .small { font-size: var(--fs-small, 12.5px); }
 .icon-btn:active { transform: scale(0.88); transition-duration: 0.08s; }
 
 .btn.small { padding: 3px 9px; font-size: var(--fs-small, 12.5px); }
+/* deleting (the one colour in Luna): red words, and a delete × turns red when pointed at */
+.danger { color: var(--danger); }
+.icon-btn.danger:hover, .icon-btn.danger:focus-visible { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+/* a small menu of things to do (`luna.menu`): it opens out of where you clicked, and a
+   delete in it is red */
+.menu { position: fixed; z-index: 100; min-width: 132px; display: flex; flex-direction: column; padding: 4px; border-radius: 10px; background: var(--surface); box-shadow: var(--glass-shadow), 0 8px 24px rgba(0, 0, 0, 0.2); transform-origin: var(--from, top left); animation: menu-in 0.16s var(--move); }
+.menu.closing { animation: menu-out 0.1s var(--exit) forwards; pointer-events: none; }
+.menu > button { border: 0; background: none; padding: 5px 10px; border-radius: 7px; text-align: left; font-size: var(--fs-small, 12.5px); font-weight: 600; white-space: nowrap; cursor: pointer; transition: background 0.12s var(--move), color 0.12s var(--move); }
+.menu > button:hover, .menu > button:focus-visible { background: var(--well); outline: none; }
+.menu > button.danger:hover, .menu > button.danger:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+@keyframes menu-in { from { opacity: 0; transform: scale(0.92); } }
+@keyframes menu-out { to { opacity: 0; transform: scale(0.96); } }
 
 /* tabs: a row of pills, the one you're on raised (like her size chips); it scrolls
    sideways when there are many. The raised pill is one shape that moves from tab to tab

@@ -4,7 +4,7 @@
 use super::menu::*;
 use super::*;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -112,6 +112,8 @@ pub struct Shared {
     bubble_size: Mutex<(i32, i32, i32)>,
     /// The window she carries is her chat (not a site's page).
     chat_attached: std::sync::atomic::AtomicBool,
+    /// Light or dark as you chose in Settings: 0 as Windows is set, 1 light, 2 dark.
+    theme: AtomicU8,
     /// Where her menu's bubbles are while it's out (centre and radius, screen px).
     menu_spots: Mutex<Vec<(f64, f64, f64)>>,
     /// Orca's program, whose own icon goes on the middle bubble.
@@ -235,6 +237,18 @@ impl Shared {
         self.wake();
     }
     /// A happy little hop (e.g. when a long task is done).
+    /// Light or dark as you chose (None: as Windows is set).
+    pub fn set_theme(&self, dark: Option<bool>) {
+        self.theme.store(match dark { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::SeqCst);
+        self.wake();
+    }
+    fn dark(&self) -> bool {
+        match self.theme.load(Ordering::SeqCst) {
+            1 => false,
+            2 => true,
+            _ => theme_is_dark(),
+        }
+    }
     pub fn hop(&self) {
         if let Ok(mut h) = self.hop_req.lock() {
             *h = true;
@@ -747,7 +761,7 @@ impl State {
                     unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
                 }
             }
-            let dark = theme_is_dark();
+            let dark = self.shared.dark();
             if dark != self.dark {
                 self.dark = dark;
                 self.last_key = None;
@@ -2103,6 +2117,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         bubble_hwnd: AtomicIsize::new(0),
         bubble_size: Mutex::new((0, 0, 0)),
         chat_attached: std::sync::atomic::AtomicBool::new(false),
+        theme: AtomicU8::new(0),
         menu_spots: Mutex::new(vec![]),
         orca_exe: Mutex::new(None),
     });
@@ -2187,7 +2202,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
                 cursor: None,
                 drag_trail: vec![],
                 reduced_motion: false,
-                dark: theme_is_dark(),
+                dark: sh.dark(),
                 label: None,
                 epoch: now,
                 menu: None,

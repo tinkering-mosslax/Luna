@@ -18,22 +18,20 @@
   its end (see when.js); typed as you'd say it ("by friday 5pm"), it's written that way.
   Luna minds those times even while the list is closed (see reminders.rs).
   Ticking one off: it's struck through, then Luna knocks it off the list with a paw. The
-  last one in a tab: she hops, and says so.
+  last one in a tab: she hops, and says so. Right-click a tab or a to-do to rename or
+  delete it (deleting is red, the one colour in Luna).
 -->
 <style>
   /* the tabs at the top, the box at the bottom (like her chat), the list between them */
   body { display: flex; flex-direction: column; gap: 8px; }
-  #tab-bar, #tab-options, .add, .when-line { flex: none; }
+  #tab-bar, .add, .when-line { flex: none; }
   .tabs svg { width: 12px; height: 12px; align-self: center; margin-right: -2px; }
   .tabs .new { color: var(--muted); padding: 4px 9px; }
   .tabs .field { width: 120px; padding: 3px 9px; flex: none; }
-  /* the tabs, and the options of the one you're on beside them */
+  /* the tabs, and "⋯" for the one you're on (what right-clicking a tab gives) */
   .tab-bar { display: flex; align-items: center; gap: 2px; margin: 2px 0 0; }
   .tab-bar .tabs { flex: 1; min-width: 0; margin: 0; }
-  .tab-bar .more[aria-expanded="true"] { background: var(--well); color: var(--text); }
-  /* a tab's options: its name, and removing it */
-  .tab-options { display: flex; justify-content: flex-end; gap: 6px; padding: 0 2px; animation: options-in 0.24s var(--move); }
-  @keyframes options-in { from { opacity: 0; transform: translateY(-4px); } }
+  @keyframes repeat-in { from { opacity: 0; transform: translateY(-4px); } }
   /* how often a to-do repeats: a quiet chip on it, and its choices just under it (the same
      flowing pill as the tabs), opened from the chip or the row's repeat button */
   .every { flex: none; display: inline-flex; align-items: center; gap: 3px; border: 0; background: none; padding: 1px 4px; border-radius: 6px; color: var(--muted); font-size: var(--fs-small); cursor: pointer; white-space: nowrap; }
@@ -41,7 +39,7 @@
   .every:hover { color: var(--text); background: var(--well); }
   .back { flex: none; color: var(--muted); font-size: var(--fs-small); white-space: nowrap; }
   .rows > li.choosing { flex-wrap: wrap; background: var(--well); }
-  .repeat { flex-basis: 100%; margin: 4px 0 2px; padding: 2px; border-radius: 9px; animation: options-in 0.24s var(--move); }
+  .repeat { flex-basis: 100%; margin: 4px 0 2px; padding: 2px; border-radius: 9px; animation: repeat-in 0.24s var(--move); }
   .repeat > button { flex: 1 1 auto; justify-content: center; padding: 2px 6px; border-radius: 7px; font-size: var(--fs-small); }
   .repeat::before { top: 2px; bottom: 2px; border-radius: 7px; }
   /* changing tabs: the list comes in from the side the tab is on */
@@ -98,11 +96,7 @@
 <body>
   <div class="tab-bar" id="tab-bar">
     <nav class="tabs" id="tabs" role="tablist" aria-label="Tabs"></nav>
-    <button class="icon-btn more" id="more" title="Tab options" aria-label="Tab options" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.8"/></svg></button>
-  </div>
-  <div class="tab-options" id="tab-options" hidden>
-    <button class="btn small" id="rename">Rename</button>
-    <button class="btn small" id="remove">Remove</button>
+    <button class="icon-btn more" id="more" title="Rename or delete this tab" aria-label="Tab options" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.8"/></svg></button>
   </div>
   <section id="page">
     <ul class="rows" id="open"></ul>
@@ -126,7 +120,7 @@
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let lines = [];
   let current = null; // the tab you're on: its title ("" for the to-dos above any heading)
-  let showDone = false, options = false;
+  let showDone = false;
   let editing = null; // a tab's name being typed: "new", or the title of the one renamed
   let editingRow = false; // a to-do being changed (nothing redraws under it meanwhile)
   let choosing = -1; // the to-do whose repeat is being chosen (its line)
@@ -193,13 +187,10 @@
     const tabbed = all.some((t) => t.at >= 0) || editing !== null;
     $("tab-bar").hidden = !tabbed;
     $("tabs").replaceChildren(...(tabbed ? all.map((t) => (editing === t.title ? nameField(t.title, (name) => rename(t, name)) : pill(t, t === tab))) : []), ...(tabbed ? [editing === "new" ? nameField("", addTab) : newPill()] : []));
-    $("more").setAttribute("aria-expanded", String(options));
     $("new-tab").hidden = tabbed;
     const field = $("tabs").querySelector(".field");
     if (field) field.focus();
 
-    $("tab-options").hidden = !options;
-    $("remove").textContent = "Remove";
 
     const open = tab.tasks.filter((t) => !t.done), done = tab.tasks.filter((t) => t.done);
     $("open").replaceChildren(...open.map(row));
@@ -210,7 +201,7 @@
     $("done").replaceChildren(...(showDone ? done.map(row) : []));
   }
 
-  // a tab: its name, and how many are left; the one you're on again shows its options
+  // a tab: its name, and how many are left; right-click it to rename or delete it
   function pill(t, on) {
     const b = document.createElement("button");
     b.setAttribute("role", "tab");
@@ -219,10 +210,11 @@
     b.querySelector(".name").textContent = t.title || LOOSE;
     b.querySelector(".count").textContent = t.tasks.filter((x) => !x.done).length || "";
     b.addEventListener("click", () => {
-      if (on) options = !options;
-      else [current, options, showDone] = [t.title, false, false];
+      if (on) return;
+      [current, showDone] = [t.title, false];
       render();
     });
+    b.addEventListener("contextmenu", (e) => luna.menu(e, tabActions(t)));
     return b;
   }
   function newPill() {
@@ -232,7 +224,7 @@
     b.setAttribute("aria-label", "Add a tab");
     b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
     b.addEventListener("click", () => {
-      [editing, options] = ["new", false];
+      editing = "new";
       render();
     });
     return b;
@@ -265,7 +257,7 @@
   function row(t) {
     const li = document.createElement("li");
     li.innerHTML = `<i class="paw"></i><label class="tick"><input type="checkbox" class="check" aria-label="Done"></label><span class="text"></span><span class="due" hidden></span><button class="every" hidden></button><span class="back" hidden></span>
-      <button class="icon-btn rp" aria-label="Repeat" title="Repeat">${ICON_REPEAT}</button><button class="icon-btn rm" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      <button class="icon-btn rp" aria-label="Repeat" title="Repeat">${ICON_REPEAT}</button><button class="icon-btn rm danger" aria-label="Delete" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
     const { words, when, every } = t;
     li.querySelector(".text").textContent = words;
     if (every) {
@@ -277,10 +269,7 @@
       li.querySelector(".rp").hidden = true;
       if (t.done) Object.assign(li.querySelector(".back"), { hidden: false, textContent: When.backLabel(every, t.doneOn) });
     }
-    for (const b of li.querySelectorAll(".every, .rp")) b.addEventListener("click", () => {
-      choosing = choosing === t.at ? -1 : t.at;
-      render();
-    });
+    for (const b of li.querySelectorAll(".every, .rp")) b.addEventListener("click", () => chooseRepeat(t));
     if (choosing === t.at) {
       li.classList.add("choosing");
       li.append(repeatChoices(t));
@@ -296,13 +285,27 @@
     const box = li.querySelector("input");
     box.checked = t.done;
     box.addEventListener("change", () => (t.done ? reopen(t) : tickOff(t, li)));
-    li.querySelector(".rm").addEventListener("click", () => {
-      choosing = -1;
-      lines.splice(t.at, 1);
-      save();
-      fold(li, render);
+    li.querySelector(".rm").addEventListener("click", () => deleteRow(t, li));
+    // right-click: rename it, how often it repeats, or delete it
+    li.addEventListener("contextmenu", (e) => {
+      if (e.target.closest("input.field")) return; // (typing in it: the usual menu)
+      luna.menu(e, [
+        { label: "Rename", act: () => changeRow(t, li) },
+        { label: "Repeat", act: () => chooseRepeat(t) },
+        { label: "Delete", danger: true, act: () => deleteRow(t, li) },
+      ]);
     });
     return li;
+  }
+  function chooseRepeat(t) {
+    choosing = choosing === t.at ? -1 : t.at;
+    render();
+  }
+  function deleteRow(t, li) {
+    choosing = -1;
+    lines.splice(t.at, 1);
+    save();
+    fold(li, render);
   }
 
   // how often it repeats: Never, Daily, Weekdays, Weekly, Monthly. Chosen: the pill flows
@@ -437,42 +440,40 @@
     if (loose.at < 0 && loose.tasks.length) giveHeading(loose);
     if (lines.length && lines[lines.length - 1].trim()) lines.push("");
     lines.push(headingFor(name));
-    [current, options] = [name, false];
+    current = name;
     save();
     render();
     $("add").focus();
   }
+  // What can be done with a tab (right-click it, or "⋯" for the one you're on): rename it,
+  // or delete it, to-dos and all.
+  function tabActions(tab) {
+    return [
+      { label: "Rename", act: () => ((editing = tab.title), render()) },
+      { label: "Delete", danger: true, act: () => deleteTab(tab) },
+    ];
+  }
   function rename(tab, name) {
+    const was = tab.title;
     tab = giveHeading(tab);
     lines[tab.at] = headingFor(name);
-    [current, options] = [name, false];
+    if (current === was || current === LOOSE) current = name;
     save();
     render();
   }
-  $("rename").addEventListener("click", () => {
-    editing = here().title;
-    render();
-  });
-  // a tab with to-dos in it asks once more before it goes
-  $("remove").addEventListener("click", (e) => {
-    const tab = here(), n = tab.tasks.length;
-    if (n && e.target.textContent === "Remove") return (e.target.textContent = `Remove ${n} to-do${n > 1 ? "s" : ""}?`);
+  function deleteTab(tab) {
     const from = tab.at >= 0 ? tab.at : 0;
-    const to = tab.at >= 0 ? tab.end : tab.tasks[n - 1].at + 1;
+    const to = tab.at >= 0 ? tab.end : tab.tasks[tab.tasks.length - 1].at + 1;
     lines.splice(from, to - from);
     // (no empty line left doubled where it was)
     while (from > 0 && !(lines[from - 1] || "").trim() && from < lines.length && !lines[from].trim()) lines.splice(from, 1);
-    [options, current] = [false, null];
+    if (current === tab.title) current = null;
     save();
     render();
-  });
-  // the tab you're on: its options (how often it repeats, its name, removing it)
-  $("more").addEventListener("click", () => {
-    options = !options;
-    render();
-  });
+  }
+  $("more").addEventListener("click", (e) => luna.menu(e.currentTarget, tabActions(here())));
   $("new-tab").addEventListener("click", () => {
-    [editing, options] = ["new", false];
+    editing = "new";
     render();
   });
   $("done-toggle").addEventListener("click", () => {

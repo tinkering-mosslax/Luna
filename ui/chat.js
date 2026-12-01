@@ -40,6 +40,22 @@
   let items = new Map(); // id -> item
   let noteTimer = null;
 
+  // ---------- light or dark ----------
+  // Your choice in Settings ("light", "dark"), or as Windows is set ("system"); on the page
+  // as data-theme (chat.css). Pages in her bubble hear of it (`luna-theme`).
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  let themeChoice = "system";
+  const isDark = () => (themeChoice === "system" ? systemDark.matches : themeChoice === "dark");
+  function applyTheme(choice = themeChoice) {
+    themeChoice = choice || "system";
+    const theme = isDark() ? "dark" : "light";
+    if (document.documentElement.dataset.theme === theme) return;
+    document.documentElement.dataset.theme = theme;
+    document.dispatchEvent(new Event("luna-theme"));
+  }
+  systemDark.addEventListener("change", () => applyTheme());
+  applyTheme();
+
   // ---------- helpers ----------
   const esc = (s) =>
     String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -582,12 +598,13 @@
   }
 
   // "Keep" and the thing to confirm, the same in every inline question in Luna
-  function confirmButtons(yes) {
+  // "Keep" and the thing to do ("Sign out"; a delete is red: `danger`)
+  function confirmButtons(yes, danger = false) {
     const keep = document.createElement("button");
     keep.className = "btn tiny";
     keep.textContent = "Keep";
     const ok = document.createElement("button");
-    ok.className = "btn tiny danger";
+    ok.className = danger ? "btn tiny danger sure" : "btn tiny";
     ok.textContent = yes;
     return [keep, ok];
   }
@@ -966,7 +983,7 @@
     attached.forEach((a, i) => {
       const chip = fileChip(a.name, a.thumb);
       const x = document.createElement("button");
-      x.className = "icon-btn";
+      x.className = "icon-btn danger";
       x.setAttribute("aria-label", `Remove ${a.name}`);
       x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
       x.addEventListener("click", () => setAttached(attached.filter((_, j) => j !== i)));
@@ -1074,6 +1091,7 @@
   });
   listen("settings-changed", (e) => {
     settings = e.payload || settings;
+    applyTheme(settings.theme);
     updateNote();
     takeSize();
   });
@@ -1401,7 +1419,7 @@
   // one row of a list you can remove things from
   function removableRow(ul, text, title, onRemove) {
     const li = document.createElement("li");
-    li.innerHTML = `<span></span><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+    li.innerHTML = `<span></span><button class="icon-btn danger" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
     li.querySelector("span").textContent = text;
     li.title = title;
     li.querySelector("button").onclick = onRemove;
@@ -1517,13 +1535,13 @@
     head.append(el("strong", "", b.name), el("small", "", out ? "Not in her menu" : b.about));
     const acts = el("div", "card-acts");
     if (b.sc) {
-      acts.append(button("Remove", "btn tiny", () => {
+      acts.append(button("Remove", "btn tiny danger", () => {
         shortcuts = shortcuts.filter((x) => x !== b.sc);
         showing = null;
         renderShortcuts();
         saveShortcuts();
       }));
-    } else if (!b.fixed) acts.append(button(out ? "Add back" : "Remove", "btn tiny", () => setHidden(b.key, !out)));
+    } else if (!b.fixed) acts.append(button(out ? "Add back" : "Remove", out ? "btn tiny" : "btn tiny danger", () => setHidden(b.key, !out)));
     return [head, acts];
   }
   // + : what a bubble can be
@@ -1728,9 +1746,9 @@
       const li = document.createElement("li");
       li.className = "bubble-row";
       li.title = `${a.command} ${a.args}`;
-      li.innerHTML = `<span class="bubble-name"><span></span><small>Checking…</small></span><button class="btn tiny" hidden></button><button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      li.innerHTML = `<span class="bubble-name"><span></span><small>Checking…</small></span><button class="btn tiny" hidden></button><button class="icon-btn danger" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
       li.querySelector(".bubble-name > span").textContent = a.name;
-      li.querySelector(".icon-btn").addEventListener("click", () => {
+      li.querySelector(".icon-btn.danger").addEventListener("click", () => {
         customAgents = customAgents.filter((x) => x !== a);
         renderCustomAgents();
         saveCustomAgents();
@@ -1877,6 +1895,7 @@
     $("set-speed").value = settings.speed;
     fill($("set-speed"));
     setSize(settings.catScale);
+    showTheme();
     $("set-claude-path").value = settings.claudePath || "";
     $("set-pi-path").value = settings.piPath || "";
     const a = agents.find((x) => x.id === "claude");
@@ -1955,6 +1974,19 @@
     if (!b) return;
     setSize(parseFloat(b.dataset.size));
     if (chosenSize !== settings.catScale) saveSetting({ catScale: chosenSize });
+  });
+  // Appearance: System, Light or Dark, at once (and Luna and her pages with it)
+  const markTheme = () => {
+    for (const b of $("set-theme").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.theme === themeChoice));
+  };
+  // (what's saved: also after a save that didn't go through)
+  const showTheme = () => (applyTheme(settings.theme), markTheme());
+  $("set-theme").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.dataset.theme === themeChoice) return;
+    applyTheme(b.dataset.theme);
+    markTheme();
+    saveSetting({ theme: b.dataset.theme });
   });
   $("btn-quit").addEventListener("click", () => invoke("quit_app"));
   // Everything in Settings applies as you change it, like the rest of Luna. Switches and
@@ -2065,7 +2097,7 @@
           d.addEventListener("click", () => choose(d));
           if (extra.onDelete && o.dataset.deletable) {
             const del = document.createElement("button");
-            del.className = "icon-btn opt-del";
+            del.className = "icon-btn opt-del danger";
             del.setAttribute("aria-label", "Delete");
             del.title = "Delete";
             del.innerHTML = TRASH;
@@ -2167,7 +2199,7 @@
         const was = [...d.childNodes];
         d.classList.add("asking");
         d.replaceChildren();
-        const [keep, del] = confirmButtons("Delete");
+        const [keep, del] = confirmButtons("Delete", true);
         d.insertAdjacentHTML("beforeend", `<span class="opt-ask">Delete this one?</span>`);
         d.append(keep, del);
         const back = () => {
@@ -2796,9 +2828,9 @@
   function kindLook() {
     const cs = getComputedStyle(document.documentElement), vars = {};
     for (const name of cs) if (name.startsWith("--")) vars[name] = cs.getPropertyValue(name).trim();
-    return { op: "look", vars, dark: matchMedia("(prefers-color-scheme: dark)").matches };
+    return { op: "look", vars, dark: isDark() };
   }
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => widget && widget.frame && tellKind(widget, kindLook()));
+  document.addEventListener("luna-theme", () => widget && widget.frame && tellKind(widget, kindLook()));
   window.addEventListener("message", (e) => {
     const w = widget, m = e.data;
     if (!w || !w.frame || e.source !== w.frame.contentWindow || !m || m.luna !== 1) return;
@@ -2953,6 +2985,7 @@
   // ---------- start ----------
   (async () => {
     try { settings = await invoke("get_settings"); } catch (_) {}
+    applyTheme(settings.theme);
     takeSize();
     snapHeight();
     try { agents = await invoke("get_agents"); } catch (_) {}
