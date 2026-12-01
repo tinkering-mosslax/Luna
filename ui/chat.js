@@ -443,19 +443,12 @@
     return box;
   }
 
-  // Nothing said yet: the bubble is just the input, a small thought balloon above Luna
-  // (until you size it: then it's the size you made it).
-  function setCompact() {
-    const has = els.messages.firstElementChild;
-    bubbleEl.classList.toggle("compact", !has && !grown);
-  }
 
   function renderAll(list) {
     items = new Map(list.map((i) => [i.id, i]));
     els.messages.innerHTML = "";
     for (const item of list) els.messages.append(renderItem(item));
     renderTyping();
-    setCompact();
     scrollDown(true);
   }
 
@@ -477,7 +470,6 @@
       else els.messages.append(el);
     }
     renderTyping();
-    setCompact();
     // something waiting for your answer always comes into view
     if (stick || (!existing && (item.role === "question" || item.role === "permission"))) scrollDown(true);
   }
@@ -497,7 +489,6 @@
     } else if (!show && existing) {
       existing.remove();
     }
-    setCompact();
   }
 
   function renderStatus() {
@@ -1103,7 +1094,6 @@
     if (p.kind === "reset") {
       sel = p.snapshot.selection;
       busy = p.snapshot.busy;
-      grown = false; // another conversation: just the box again, until something's said
       renderAll(p.snapshot.items);
       renderStatus();
     }
@@ -1139,13 +1129,11 @@
   const widgetBody = $("widget-body");
   const TAIL = 11, GAP = 12, TOP = 20, EDGE = 20;
   // The bubble's size is yours: drag its far edge or its sides (double-click one for its own
-  // size again). The chat once something's been said (or once you've sized it), Settings
-  // and a bubble's page are that size (as much of it as the screen has room for on her side:
-  // `room`); a site's player and a question to approve are as big as what they show. The
+  // size again). The chat, Settings and every bubble's page are that size (as much of it as the screen has room for on her side:
+  // `room`); only a question to approve is as big as what it shows. The
   // window around it is a see-through stage for any size.
   const SIZE = { w: 340, h: 488 }, MIN = { w: 300, h: 260 };
   let size = { ...SIZE }, anchor = { side: "above", tail: 0, room: Infinity }, sizing = false, stretch = { w: 0, h: 0 };
-  let grown = false; // sized while it's just the box: it takes your size until it's put away
   const limitW = () => window.innerWidth - 2 * EDGE;
   const limitH = () => Math.min(window.innerHeight - GAP - TOP, (anchor.room || Infinity) - GAP - 8);
   const maxH = () => Math.max(120, Math.min(size.h, limitH()) + stretch.h);
@@ -1163,8 +1151,8 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   let W = 0, VW = 0;
   function want() {
-    // a site's player and a question are as tall as what they show; Settings, the picker
-    // and a bubble's page take your size
+    // a question to approve is as tall as what it shows; the chat, Settings, the picker and
+    // every bubble (a site's player, a page) take your size
     const fit = [els.widget, els.approve].find((x) => !x.hidden && !x.classList.contains("fills"));
     if (fit) return Math.min(maxH(), fit.offsetHeight);
     return Math.min(maxH(), sheetOpen() || !els.widget.hidden ? maxH() : contentEl.offsetHeight);
@@ -1328,7 +1316,27 @@
       const from = { w: Math.min(size.w, limitW()), h: Math.min(size.h, limitH()) };
       const stick = nearBottom();
       // only a drag sizes it: a click (or the first of a double-click) leaves it as it is
-      let moved = false;
+      let moved = false, at = null, queued = 0;
+      // (once a frame, wherever the pointer is by then: a mouse can report far more often
+      // than the screen draws, and each size is a new layout)
+      const apply = () => {
+        queued = 0;
+        if (!at) return;
+        let w = from.w, h = from.h;
+        if (edges.includes("e")) w += 2 * (at[0] - x0);
+        if (edges.includes("w")) w -= 2 * (at[0] - x0);
+        if (edges.includes("n")) h += (stageEl.dataset.side === "below" ? 1 : -1) * (at[1] - y0);
+        const fw = Math.max(MIN.w, Math.min(limitW(), w)), fh = Math.max(MIN.h, Math.min(limitH(), h));
+        // what you're reading stays where it is as the words re-wrap (or, at the end, the end)
+        const list = els.messages, top = list.scrollTop;
+        const anchor = !stick && [...list.children].find((m) => m.offsetTop + m.offsetHeight > top);
+        const offset = anchor ? anchor.offsetTop - top : 0;
+        size = { w: Math.round(fw), h: Math.round(fh) };
+        stretch = { w: rubber(w - fw), h: rubber(h - fh) };
+        retarget();
+        if (stick) scrollDown(true);
+        else if (anchor) list.scrollTop = anchor.offsetTop - offset;
+      };
       const move = (ev) => {
         if (!ev.buttons) return done(ev); // let go where it couldn't tell
         if (!moved) {
@@ -1336,20 +1344,9 @@
           moved = true;
           sizing = true;
           bubbleEl.classList.add("sizing");
-          if (!grown) {
-            grown = true;
-            setCompact();
-          }
         }
-        let w = from.w, h = from.h;
-        if (edges.includes("e")) w += 2 * (ev.clientX - x0);
-        if (edges.includes("w")) w -= 2 * (ev.clientX - x0);
-        if (edges.includes("n")) h += (stageEl.dataset.side === "below" ? 1 : -1) * (ev.clientY - y0);
-        const fw = Math.max(MIN.w, Math.min(limitW(), w)), fh = Math.max(MIN.h, Math.min(limitH(), h));
-        size = { w: Math.round(fw), h: Math.round(fh) };
-        stretch = { w: rubber(w - fw), h: rubber(h - fh) };
-        retarget();
-        if (stick) scrollDown(true);
+        at = [ev.clientX, ev.clientY];
+        if (!queued) queued = requestAnimationFrame(apply);
       };
       const ends = ["pointerup", "pointercancel", "lostpointercapture"];
       function done(ev) {
@@ -1361,6 +1358,8 @@
         if (g.hasPointerCapture(e.pointerId)) g.releasePointerCapture(e.pointerId);
         lastRegion = "";
         if (moved) {
+          if (queued) cancelAnimationFrame(queued);
+          apply(); // (where it was let go)
           sizing = false;
           stretch = { w: 0, h: 0 };
           bubbleEl.classList.remove("sizing");
@@ -1409,16 +1408,35 @@
 
   // Closing (clicking outside, clicking Luna, Esc at the top): it tucks back into Luna and
   // is kept warm, so it reopens at once, with whatever you'd typed still there.
+  // Back into Luna (closing, or Back at the top): its words go first, then the glass glides
+  // into her and dissolves as it reaches her (`.closing`, `.settle` in chat.css). `arriving`
+  // as it gets to her (her bubbles can start coming out); `gone` once it's all the way in
+  // (its window can go: the moment the motion ends, not on a guess).
+  const SINK_MS = 420;
+  function sinkIntoLuna(cls, arriving, gone) {
+    if (reduced.matches) return gone();
+    bubbleEl.classList.add(cls);
+    if (arriving) setTimeout(arriving, SINK_MS * 0.7);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      bubbleEl.removeEventListener("animationend", end);
+      requestAnimationFrame(gone);
+    };
+    const end = (e) => e.target === bubbleEl && e.animationName === "morph-out" && finish();
+    bubbleEl.addEventListener("animationend", end);
+    setTimeout(finish, SINK_MS + 150); // (should the motion not run: out of sight, say)
+  }
   function closeBubble() {
     if (closing || !shown) return;
     closing = true;
     closeList();
     hideCommands();
-    bubbleEl.classList.add("closing");
-    setTimeout(() => {
+    sinkIntoLuna("closing", null, () => {
       shown = false;
       invoke("tuck_away", { keep: !!els.input.value.trim() }).catch(() => win.close());
-    }, reduced.matches ? 0 : 430);
+    });
   }
   listen("bubble-close", closeBubble);
 
@@ -2373,6 +2391,7 @@
     $("btn-widget-open").hidden = info.widget.kind === "missing";
     $("btn-widget-volume").hidden = info.widget.kind !== "web";
     $("btn-widget-account").hidden = true;
+    els.widget.classList.add("fills"); // it takes the bubble's size (yours to change)
     els.widget.hidden = false;
     widgetBody.textContent = "";
     if (info.widget.kind === "web") {
@@ -2850,7 +2869,6 @@
     frame.src = widget.info.widget.url;
     Object.assign(widget, { frame, stamp: 0 });
     widgetBody.replaceChildren(frame);
-    els.widget.classList.add("fills"); // a page takes the bubble's size (yours to change)
     const w = widget;
     widgetPoll = setInterval(() => shown && widget === w && keptChanged(w), 1000);
   }
@@ -2934,20 +2952,16 @@
     if (closing || !shown) return;
     closing = true;
     closeList();
-    if (reduced.matches) {
-      shown = false;
-      invoke("back_to_menu").catch(() => win.close());
-      return;
-    }
-    // one continuous motion: the bubble sinks into Luna, and halfway through her three
+    // one continuous motion: the bubble sinks into Luna, and as it reaches her, her
     // bubbles start popping out, so there's never a gap with nothing on screen
-    bubbleEl.classList.add("settle");
-    // her bubbles start coming out as the glass reaches her
-    setTimeout(() => invoke("show_luna_menu").catch(() => {}), 260);
-    setTimeout(() => {
-      shown = false;
-      invoke("back_to_menu").catch(() => win.close());
-    }, 430);
+    sinkIntoLuna(
+      "settle",
+      () => invoke("show_luna_menu").catch(() => {}),
+      () => {
+        shown = false;
+        invoke("back_to_menu").catch(() => win.close());
+      }
+    );
   };
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
@@ -3004,8 +3018,6 @@
     }
     closing = false;
     shown = true;
-    grown = false;
-    setCompact();
     if (p.anchor) setAnchor(p.anchor);
     await present(p.mode || "chat");
     invoke("mark_read").catch(() => {});

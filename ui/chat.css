@@ -37,6 +37,8 @@
   --move: cubic-bezier(0.2, 0, 0, 1);
   /* Apple's no-bounce spring (critically damped): quick away, long soft settle. Used for
      the chat opening out of Luna and closing back into her. */
+  /* going back into Luna: a gentle start, a long soft arrival */
+  --sink: cubic-bezier(0.4, 0, 0.2, 1);
   --apple: linear(0.0, 0.0169, 0.0596, 0.1183, 0.186, 0.2575, 0.3294, 0.3993, 0.4656, 0.5273, 0.584, 0.6355, 0.6819, 0.7233, 0.7601, 0.7925, 0.821, 0.846, 0.8677, 0.8866, 0.9029, 0.9171, 0.9292, 0.9397, 0.9487, 0.9564, 0.963, 0.9686, 0.9734, 0.9775, 0.9809, 0.9839, 0.9864, 0.9885, 0.9903, 0.9918, 0.9931, 0.9942, 0.9951, 0.9959, 1);
   --tail-x: 50%;
   /* one type scale (the size Windows' own widgets use reads clearest) */
@@ -136,8 +138,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .grip[data-edge="nw"] { left: -7px; cursor: nwse-resize; }
 .grip[data-edge="ne"] { right: -7px; cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="n"] { top: auto; bottom: -7px; }
-/* nothing to size on a site's player or a question to approve (they're as tall as what
-   they show) */
+/* nothing to size on a question to approve (it's as tall as what it shows) */
 .bubble:has(.fit:not([hidden]):not(.fills)) .grip { display: none; }
 [data-side="below"] .grip:is([data-edge="nw"], [data-edge="ne"]) { top: auto; bottom: -7px; }
 [data-side="below"] .grip[data-edge="nw"] { cursor: nesw-resize; }
@@ -177,15 +178,16 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 [data-side="below"] .tail { top: auto; bottom: calc(100% - 0.5px); transform: scaleY(-1); }
 /* the content keeps its natural height and is revealed as the bubble grows toward Luna's far side */
-.content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; max-height: var(--content-max, none); }
+/* the chat is the size you made it (like Settings and every bubble's page): the messages
+   fill it, the latest at the bottom, by the box */
+.content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; height: var(--content-max); max-height: var(--content-max, none); }
 /* everything in the chat fits the bubble: its header, a list, the box always show, and
    the messages give way (they scroll) when something tall comes along */
 .content > * { flex: none; }
 .content > .messages { flex: 1 1000 auto; min-height: 0; }
-/* once something's been said, the chat is the size you made it (its own size until then
-   you size it): the messages fill it, the latest at the bottom, by the box */
-.bubble:not(.compact) .content { height: var(--content-max); }
 .messages::before { content: ""; margin-top: auto; margin-bottom: -7px; }
+/* (while it's sized, the list keeps its place at once, not with a glide) */
+.bubble.sizing .messages { scroll-behavior: auto; }
 /* the "/" list too, once the messages have given all they can (a small chat) */
 .content > .cmd-list { flex: 0 1 auto; min-height: 0; }
 [data-side="below"] .content { bottom: auto; top: 0; }
@@ -213,12 +215,14 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
    mid-pop hides it at once) */
 .bubble.pop .clip-inner > :is(.sheet.open, #settings:not([hidden]), .fit:not([hidden])),
 .bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in 0.5s var(--move) backwards; }
-/* the words leave first (0.1 s); only then does the empty glass go back into her */
-.bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.1s var(--move) both; }
+/* the words leave first (0.08 s); the empty glass follows them into her */
+.bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.08s var(--move) both; }
 @keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
 @keyframes contents-out { to { opacity: 0; } }
-/* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker */
-.bubble.closing, .bubble.settle { animation: morph-out 0.32s 0.1s var(--apple) both, fade-out 0.12s 0.28s var(--exit) both; }
+/* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker than it
+   came out. It eases in and out (no sudden start, no crawl at the end), and dissolves over
+   the last part of the way, so it's gone just as it reaches her (0.42 s in all: SINK_MS) */
+.bubble.closing, .bubble.settle { animation: morph-out 0.36s 0.06s var(--sink) both, fade-out 0.12s 0.3s var(--sink) both; }
 /* Settings or a widget, opened from Luna's bubbles, stands alone: the chat isn't underneath */
 .bubble.solo .content { visibility: hidden; }
 /* going across to her other side: out of sight while it moves */
@@ -244,7 +248,6 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   overscroll-behavior: contain;
   overflow-anchor: none; /* where its end is kept is up to the chat (the browser's own guess undid it a frame later) */
 }
-.bubble.compact .messages { display: none; }
 .msg {
   max-width: 86%;
   padding: 7px 11px;
@@ -628,8 +631,10 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 /* a widget is as tall as what it shows, against Luna's side like the chat */
 .fit { top: auto; bottom: 0; max-height: 100%; }
 [data-side="below"] .fit { top: 0; bottom: auto; }
-/* ...and a bubble's page takes the bubble's size */
+/* ...and a bubble (a site's player, a page) takes the bubble's size, what it shows in the
+   middle of it */
 .fit.fills { top: 0; bottom: 0; }
+.fit.fills > .widget-body { flex: 1; justify-content: center; }
 /* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */
 .sheet-head {
   display: grid;
