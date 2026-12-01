@@ -1256,6 +1256,7 @@
 
   // Sizing it: the edge you hold follows the pointer (the sides move together, so it stays
   // around her), past its limits it gives a little and springs back, and the size is kept.
+  let lastTap = 0, tapAt = [0, 0];
   const rubber = (over) => Math.sign(over) * 14 * (1 - Math.exp(-Math.abs(over) / 60));
   for (const g of glassEl.querySelectorAll(".grip")) {
     g.addEventListener("pointerdown", (e) => {
@@ -1265,9 +1266,15 @@
       const edges = g.dataset.edge, x0 = e.clientX, y0 = e.clientY;
       const from = { w: Math.min(size.w, limitW()), h: Math.min(size.h, limitH()) };
       const stick = nearBottom();
-      sizing = true;
-      bubbleEl.classList.add("sizing");
+      // only a drag sizes it: a click (or the first of a double-click) leaves it as it is
+      let moved = false;
       const move = (ev) => {
+        if (!moved) {
+          if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
+          moved = true;
+          sizing = true;
+          bubbleEl.classList.add("sizing");
+        }
         let w = from.w, h = from.h;
         if (edges.includes("e")) w += 2 * (ev.clientX - x0);
         if (edges.includes("w")) w -= 2 * (ev.clientX - x0);
@@ -1278,24 +1285,34 @@
         retarget();
         if (stick) scrollDown(true);
       };
-      const done = () => {
+      const done = (ev) => {
         g.removeEventListener("pointermove", move);
         g.removeEventListener("pointerup", done);
         g.removeEventListener("pointercancel", done);
-        sizing = false;
-        stretch = { w: 0, h: 0 };
-        bubbleEl.classList.remove("sizing");
-        retarget();
-        keepSize();
+        if (moved) {
+          sizing = false;
+          stretch = { w: 0, h: 0 };
+          bubbleEl.classList.remove("sizing");
+          retarget();
+          keepSize();
+          lastTap = 0;
+        } else if (ev.type === "pointerup") {
+          // two clicks on its edges in a row: its own size again
+          const now = performance.now();
+          if (now - lastTap < 450 && Math.hypot(ev.clientX - tapAt[0], ev.clientY - tapAt[1]) < 8) {
+            lastTap = 0;
+            size = { ...SIZE };
+            retarget();
+            keepSize();
+          } else {
+            lastTap = now;
+            tapAt = [ev.clientX, ev.clientY];
+          }
+        }
       };
       g.addEventListener("pointermove", move);
       g.addEventListener("pointerup", done);
       g.addEventListener("pointercancel", done);
-    });
-    g.addEventListener("dblclick", () => {
-      size = { ...SIZE };
-      retarget();
-      keepSize();
     });
   }
   function keepSize() {
