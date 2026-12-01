@@ -151,7 +151,11 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 [data-side="below"] .tail { top: auto; bottom: calc(100% - 0.5px); transform: scaleY(-1); }
 /* the content keeps its natural height and is revealed as the bubble grows toward Luna's far side */
-.content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+.content { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; max-height: var(--content-max, none); }
+/* everything in the chat fits the bubble: its header, a list, the box always show, and
+   the messages give way (they scroll) when something tall comes along */
+.content > * { flex: none; }
+.content > .messages { flex: 0 1 auto; min-height: 0; }
 [data-side="below"] .content { bottom: auto; top: 0; }
 
 /* Opening and closing, like an app opening from its icon: the panel's outline grows out of
@@ -371,12 +375,14 @@ textarea.q-text { min-height: 64px; }
 /* ---------- "/" skills and commands ---------- */
 .cmd-list {
   margin: 0 8px 2px;
-  max-height: 172px;
+  max-height: 264px; /* about seven rows: long lists (Pi's models) scroll comfortably */
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-top: 36px; /* rows stepped to by keyboard clear the count line */
   padding: 4px;
   border-radius: 14px;
-  background: var(--well);
+  /* solid, like Luna's other lists: what scrolls under its count line never shows through */
+  background: linear-gradient(var(--well), var(--well)), var(--list-solid);
   box-shadow: inset 0 0 0 1px var(--rim-soft);
   animation: list-in 0.18s var(--enter) both;
 }
@@ -385,6 +391,8 @@ textarea.q-text { min-height: 64px; }
 .cmd-list .opt span { color: var(--muted); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-list .opt.active { background: var(--well-strong); }
 .cmd-list .note { padding: 7px 9px; color: var(--muted); font-size: var(--fs-small); }
+/* a long list says how long, and that typing narrows it; it stays put as you scroll */
+.cmd-list .count { position: sticky; top: -4px; z-index: 1; margin: -4px -4px 2px; padding: 7px 13px 6px; background: inherit; box-shadow: inset 0 -1px 0 var(--hair); color: var(--muted); font-size: var(--fs-label); }
 
 /* an agent you added that isn't ready: one line and its next step, above the chat box */
 .agent-setup { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 8px 0; padding: 7px 8px 7px 11px; border-radius: 12px; background: var(--well); font-size: var(--fs-small); color: var(--muted); }

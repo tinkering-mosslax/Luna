@@ -798,6 +798,8 @@
     cmdShown = rows;
     cmdActive = 0;
     cmdList.innerHTML = "";
+    // a long list: how many, and that typing narrows it
+    if (rows.length > 7) cmdList.append(Object.assign(document.createElement("div"), { className: "count", textContent: `${rows.length} to choose from · type to narrow` }));
     rows.forEach((r, i) => {
       const d = document.createElement("div");
       d.className = "opt" + (i === 0 ? " active" : "");
@@ -1109,6 +1111,7 @@
     if (full !== fullH) {
       fullH = full;
       bubbleEl.style.height = `${full}px`;
+      contentEl.style.setProperty("--content-max", `${full}px`);
     }
     glassEl.style.height = `${H.toFixed(2)}px`;
     const off = (full - H) * (stageEl.dataset.side === "below" ? -1 : 1);
