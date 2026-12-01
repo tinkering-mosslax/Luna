@@ -34,8 +34,9 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   it's a card in the chat: tap a choice, say yes or no, or type an answer.
 - **"Needs OK" on Luna** opens just what's waiting (approvals and questions); answer and it
   tucks back into her. Point at "Reply" and it shows the gist of the answer.
-- **Search all conversations** at the top of "Chat with": every agent, every project, by what
-  was said (Pi, Claude Code) or by title (agents you added). Pick one and it opens where it lives.
+- **Search all conversations** from the Conversation list in "Chat with": this folder's by title
+  or by what was said, then every other agent's and project's under "Elsewhere" (Pi's and Claude
+  Code's by what was said, agents you added by title). Pick one and it opens where it lives.
 - Drag her anywhere, on any monitor, or give her a flick and she glides to a soft stop.
   She glances toward the pointer when it comes near; wiggle it near her and she crouches,
   wiggles and pounces on it. Stroke the pointer back and forth over her and she purrs.

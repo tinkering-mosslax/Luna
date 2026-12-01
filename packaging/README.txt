@@ -35,7 +35,7 @@ USE
   - Paste a picture, or drop files on the chat or on Luna -> they go with
                             your next message
   - Keep typing while it works -> it goes when the agent can take it
-  - Search at the top of "Chat with" -> every conversation, every agent
+  - Search in the Conversation list -> every conversation, every agent
   - Pencil (top right)   -> new chat
   - Tray icon (near the clock): roam on/off, bring Luna back,
     start with Windows, quit.

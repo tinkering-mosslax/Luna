@@ -2527,12 +2527,17 @@ mod win {
             }
             if self.inputs.chat_open && !self.was_chat_open {
                 self.close_menu(now); // the chat just opened: the menu has done its job
+                // and the chat says it all now: whatever she was saying fades away
+                if let Some(b) = self.bubble.as_mut() {
+                    b.until = b.until.min(now);
+                }
             }
             self.was_chat_open = self.inputs.chat_open;
             if let Ok(sp) = self.shared.speech.lock() {
                 if sp.seq != self.speech_seq {
                     self.speech_seq = sp.seq;
-                    if !self.hidden {
+                    // never over her open chat (her goodbye as it closes is the one exception)
+                    if !self.hidden && (!self.inputs.chat_open || self.leaving.is_some()) {
                         self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur });
                     }
                 }

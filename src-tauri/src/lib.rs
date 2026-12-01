@@ -961,8 +961,8 @@ fn quit_app(app: AppHandle) {
     close_chat_window(&app);
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
-        n.say(farewell_line(), Duration::from_millis(2600));
         n.farewell();
+        n.say(farewell_line(), Duration::from_millis(2600));
         std::thread::spawn(move || {
             // wait for her to finish leaving (never longer than a few seconds)
             for _ in 0..90 {

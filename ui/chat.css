@@ -173,7 +173,10 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop { animation: morph-in 0.5s var(--apple) both, fade-in 0.14s var(--enter) both; }
 /* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */
-.bubble.pop .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-in 0.5s var(--move) both; }
+/* (the chat only while no panel is over it, and never held on afterwards: a panel that opens
+   mid-pop hides it at once) */
+.bubble.pop .clip-inner > :is(.sheet.open, #settings:not([hidden]), .fit:not([hidden])),
+.bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in 0.5s var(--move) backwards; }
 /* the words leave first (0.1 s); only then does the empty glass go back into her */
 .bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.1s var(--move) both; }
 @keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
@@ -665,21 +668,11 @@ select option { color: #1d1d22; }
 .list-search { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: 8px; margin: -4px -4px 4px; padding: 0 11px; background: var(--list-solid); box-shadow: inset 0 -1px 0 var(--hair); }
 .list-search svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
 .list-search input { flex: 1; background: transparent; box-shadow: none; padding: 9px 0; border-radius: 0; outline: none !important; }
-/* searching every conversation, at the top of "Chat with": its results take the panel */
-.conv-search { flex: none; display: flex; align-items: center; gap: 8px; margin: 4px 0 2px; padding: 0 11px; border-radius: 11px; background: var(--well); box-shadow: inset 0 0 0 1px var(--hair); }
-.conv-search:focus-within { box-shadow: inset 0 0 0 1px var(--focus); }
-.conv-search svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
-.conv-search input { flex: 1; background: transparent; box-shadow: none; padding: 8px 0; border-radius: 0; outline: none !important; }
-.picker.searching > :not(.conv-search, .found, .note-line) { display: none; }
-.found { flex: none; display: flex; flex-direction: column; gap: 1px; margin-top: 6px; }
-.found[hidden] { display: none; }
-.found-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 0; border-radius: 11px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.found-row:hover, .found-row:focus-visible { background: var(--well); outline: none; }
-.found-row b { font-weight: 600; font-size: var(--fs-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.found-row .found-where { font-size: var(--fs-label); color: var(--muted); }
-.found-row .found-said { font-size: var(--fs-small); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.found-row mark { background: none; color: var(--text); font-weight: 600; }
-.found .note { padding: 8px 10px; color: var(--muted); font-size: var(--fs-small); }
+/* a find in the Conversation list: what was said, up to two lines (never squeezed away) */
+.select-list .opt-text > small.said { flex: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+/* the highlighted words inside a find wrap with their line */
+.select-list .opt-text :is(span, small) > span { white-space: inherit; overflow: visible; }
+.select-list mark { background: none; color: var(--text); font-weight: 600; }
 .list-none { color: var(--muted); font-size: var(--fs-small); padding: 8px 9px; }
 .list-none[hidden] { display: none; }
 /* delete, on the row under the pointer; then "Delete this one?" in the row itself */

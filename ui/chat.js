@@ -658,12 +658,10 @@
     renderConversations();
     await applySelection();
   });
-  // ---------- searching every conversation ----------
-  // At the top of "Chat with": every agent, every project. Pi's and Claude Code's by what was
-  // said; the agents you added by their titles. Picking one opens it, where it lives.
-  const searchBox = $("conv-search");
-  const foundEl = $("found");
-  let searchTimer = 0, searchSeq = 0;
+  // ---------- every conversation, from the Conversation list ----------
+  // Its search looks everywhere as you type: this folder's by title or by what was said, and
+  // every other agent's and project's below (Pi's and Claude Code's by what was said, the
+  // agents you added by title). Picking one opens it where it lives.
   // the words you looked for, picked out (safely: everything else is plain text)
   function marked(text, words) {
     const span = document.createElement("span");
@@ -680,61 +678,6 @@
   }
   // a path's last part: a file's name, a folder's name
   const lastPart = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
-  function foundNote(text) {
-    foundEl.replaceChildren(Object.assign(document.createElement("div"), { className: "note", textContent: text }));
-  }
-  async function runSearch() {
-    const q = searchBox.value.trim();
-    const words = q.split(/\s+/).filter(Boolean);
-    $("picker").classList.toggle("searching", !!q);
-    foundEl.hidden = !q;
-    retarget();
-    if (!q) return;
-    const seq = ++searchSeq;
-    if (!foundEl.firstChild) foundNote("Searching…");
-    let list = [];
-    try {
-      list = await invoke("search_conversations", { query: q });
-    } catch (e) {
-      return seq === searchSeq && foundNote(String(e));
-    }
-    if (seq !== searchSeq) return; // you've typed on since
-    if (!list.length) return foundNote("Nothing matches");
-    foundEl.replaceChildren(
-      ...list.map((f) => {
-        const b = document.createElement("button");
-        b.className = "found-row";
-        const t = document.createElement("b");
-        t.append(marked(f.title, words));
-        const where = document.createElement("span");
-        where.className = "found-where";
-        where.textContent = [agentName(f.agent), lastPart(f.cwd), rel(f.updatedMs)].filter(Boolean).join(" · ");
-        b.append(t, where);
-        if (f.snippet) {
-          const said = document.createElement("span");
-          said.className = "found-said";
-          said.append(marked(f.snippet, words));
-          b.append(said);
-        }
-        b.title = f.cwd;
-        b.addEventListener("click", () => openFound(f));
-        return b;
-      })
-    );
-    retarget();
-  }
-  searchBox.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(runSearch, searchBox.value.trim() ? 220 : 0);
-  });
-  searchBox.addEventListener("keydown", (e) => {
-    // Esc clears the search first, then (next time) goes back
-    if (e.key === "Escape" && searchBox.value) {
-      e.stopPropagation();
-      searchBox.value = "";
-      runSearch();
-    }
-  });
   const samePath = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
   // open a result: its agent, the project it's in (or its folder), its worktree, itself
   async function openFound(f) {
@@ -757,10 +700,23 @@
     els.worktree.value = sel.worktree;
     await loadConversations();
     await applySelection();
-    searchBox.value = "";
-    runSearch();
-    setPicker(false);
-    els.input.focus({ preventScroll: true });
+  }
+
+  // the Conversation list's finds from everywhere: matches here (by what was said), and the rest
+  async function findEverywhere(q) {
+    const list = await invoke("search_conversations", { query: q });
+    const words = q.split(/\s+/).filter(Boolean);
+    const here = (f) => f.agent === sel.agent && samePath(f.cwd, sel.worktree || "");
+    return {
+      also: list.filter(here).map((f) => ({ value: f.id, said: f.snippet ? marked(f.snippet, words) : null })),
+      rows: list.filter((f) => !here(f)).map((f) => ({
+        label: marked(f.title, words),
+        detail: [agentName(f.agent), lastPart(f.cwd), rel(f.updatedMs)].filter(Boolean).join(" · "),
+        said: f.snippet ? marked(f.snippet, words) : null,
+        title: f.cwd,
+        pick: () => openFound(f),
+      })),
+    };
   }
 
   // The picker opens the same way however it's asked for (its chip, Send with no
@@ -1664,7 +1620,7 @@
       const list = document.createElement("div");
       list.className = "select-list";
       list.setAttribute("role", "listbox");
-      const opts = [];
+      let opts = [];
       for (const node of sel.children) {
         const group = node.tagName === "OPTGROUP";
         if (group) {
@@ -1679,6 +1635,7 @@
           d.setAttribute("role", "option");
           d.innerHTML = `${TICK}<span class="opt-text"><span></span><small></small></span>`;
           d.querySelector(".opt-text > span").textContent = o.textContent;
+          d.dataset.label = o.textContent;
           const small = d.querySelector("small");
           if (o.dataset.path) small.classList.add("path");
           if (o.dataset.detail) {
@@ -1706,9 +1663,11 @@
           list.append(d);
         }
       }
-      // many choices: a search at the top (every word you type has to appear)
+      // a search at the top (every word you type has to appear); `extra.more(q)` looks further
+      // afield as you type, and what it finds joins the list: matches among these, and rows
+      // of its own under "Elsewhere" ({label, detail, said?, title?, pick})
       let query = null;
-      if (extra.search && opts.length > extra.search) {
+      if (extra.search !== undefined && opts.length > extra.search) {
         const box = document.createElement("label");
         box.className = "list-search";
         box.innerHTML = `<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input type="text" autocomplete="off" spellcheck="false" />`;
@@ -1718,14 +1677,77 @@
         none.className = "list-none";
         none.textContent = "Nothing matches";
         none.hidden = true;
+        const more = document.createElement("div");
+        let moreTimer = 0, moreSeq = 0;
+        // the line that matched, under a find
+        const said = (words) => {
+          const sm = document.createElement("small");
+          sm.className = "said";
+          sm.append(words);
+          return sm;
+        };
+        const shown = () => opts.some((d) => !d.hidden);
         query.addEventListener("input", () => {
-          const words = query.value.toLowerCase().split(/\s+/).filter(Boolean);
-          for (const d of opts) d.hidden = !!words.length && !words.every((w) => d.textContent.toLowerCase().includes(w));
-          none.hidden = opts.some((d) => !d.hidden);
+          const q = query.value.trim();
+          const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+          // what was found for earlier words goes
+          opts = opts.filter((d) => !d._pick);
+          more.replaceChildren();
+          for (const said of list.querySelectorAll(".opt .said")) said.remove();
+          for (const d of opts) {
+            const label = d.querySelector(".opt-text > span");
+            d.hidden = !!words.length && !words.every((w) => d.textContent.toLowerCase().includes(w));
+            // the words you looked for stand out, here as everywhere
+            if (label) label.replaceChildren(marked(d.dataset.label, words));
+          }
+          const looking = !!extra.more && !!words.length;
+          // while it looks further, a quiet line says so (under whatever is here already)
+          if (looking) more.append(Object.assign(document.createElement("div"), { className: "list-none", textContent: "Looking everywhere…" }));
+          none.hidden = looking || shown();
           setActive(opts.findIndex((d) => !d.hidden));
+          clearTimeout(moreTimer);
+          if (!looking) return;
+          const seq = ++moreSeq;
+          moreTimer = setTimeout(async () => {
+            const found = await extra.more(q).catch(() => null);
+            if (seq !== moreSeq || !openList || openList.list !== list) return; // typed on, or closed
+            more.replaceChildren();
+            if (found) {
+              // matches here by what was said: shown, with the line that matched
+              for (const m of found.also) {
+                const d = opts.find((x) => x.dataset.value === m.value);
+                if (!d) continue;
+                d.hidden = false;
+                if (m.said) d.querySelector(".opt-text").append(said(m.said));
+              }
+              if (found.rows.length) {
+                const g = document.createElement("div");
+                g.className = "grp";
+                g.textContent = "Elsewhere";
+                more.append(g);
+              }
+              for (const r of found.rows) {
+                const d = document.createElement("div");
+                d.className = "opt found-opt";
+                d.setAttribute("role", "option");
+                d.innerHTML = `${TICK}<span class="opt-text"><span></span><small></small></span>`;
+                d.querySelector(".opt-text > span").append(r.label);
+                d.querySelector("small").textContent = r.detail;
+                if (r.said) d.querySelector(".opt-text").append(said(r.said));
+                if (r.title) d.title = r.title;
+                d._pick = r.pick;
+                d.addEventListener("pointermove", () => setActive(opts.indexOf(d)));
+                d.addEventListener("click", () => choose(d));
+                opts.push(d);
+                more.append(d);
+              }
+            }
+            none.hidden = shown();
+            if (!opts[active] || opts[active].hidden) setActive(opts.findIndex((d) => !d.hidden));
+          }, 220);
         });
         list.prepend(box);
-        list.append(none);
+        list.append(none, more);
       }
       // "Delete?" right in the row: Keep puts it back, Delete removes it
       function askDelete(d, o) {
@@ -1790,6 +1812,10 @@
       opts[active] && opts[active].scrollIntoView({ block: "nearest" });
       function choose(d) {
         if (d.getAttribute("aria-disabled") === "true" || d.classList.contains("asking")) return;
+        if (d._pick) {
+          closeList(true);
+          return d._pick();
+        }
         const changed = sel.value !== d.dataset.value;
         sel.value = d.dataset.value;
         closeList(true);
@@ -1825,7 +1851,7 @@
   }, true);
   for (const id of ["sel-project", "sel-worktree"]) enhanceSelect($(id));
   // conversations: the same dropdown, with a search once there are many, and delete
-  enhanceSelect(els.conversation, { search: 6, placeholder: "Search conversations", onDelete: deleteConversation });
+  enhanceSelect(els.conversation, { search: 0, placeholder: "Search all conversations", onDelete: deleteConversation, more: findEverywhere });
 
   // ---------- widgets: the bubbles you added ----------
   // Each one is built from what it points at, never from which app it is: a site shows what
