@@ -29,6 +29,16 @@ small, .small { font-size: var(--fs-small, 12.5px); }
 .icon-btn:hover { background: var(--well); color: var(--text); }
 .icon-btn:active { transform: scale(0.88); transition-duration: 0.08s; }
 
+.btn.small { padding: 3px 9px; font-size: var(--fs-small, 12.5px); }
+
+/* tabs: a row of pills, the one you're on raised (like her size chips); it scrolls
+   sideways when there are many */
+.tabs { display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--hair); overflow-x: auto; scrollbar-width: none; }
+.tabs > button { flex: none; display: inline-flex; align-items: baseline; gap: 6px; border: 0; border-radius: 8px; padding: 4px 11px; background: none; color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; transition: background 0.2s var(--move), color 0.2s var(--move), box-shadow 0.2s var(--move); }
+.tabs > button:hover { color: var(--text); }
+.tabs > button[aria-selected="true"] { background: var(--well-strong); color: var(--text); box-shadow: var(--shadow); }
+.tabs .count { font-weight: 500; font-size: var(--fs-small, 12.5px); color: var(--muted); }
+
 /* where you type */
 .field { width: 100%; border: 0; outline: 0; border-radius: 8px; padding: 7px 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-soft); color: var(--text); }
 .field::placeholder { color: var(--muted); }

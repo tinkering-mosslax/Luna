@@ -17,7 +17,8 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   drag it to rearrange them; the order is kept.
 - A bubble can also be a **kind** (Settings → Kinds of bubble): a to-do list comes with
   Luna, and each kind keeps a plain file of its own (the to-do list is a Markdown checklist,
-  so you, an editor and the agents can all change it; Luna's list follows along). Tick one
+  so you, an editor and the agents can all change it; Luna's list follows along). Its
+  `## headings` are tabs, and a tab whose heading ends "(every day)" starts afresh daily. Tick one
   off and she knocks it off the list with a paw; the last one, she hops. **Make your own**
   asks an agent to make a new kind: each one is a small folder in `%APPDATA%\luna\kinds`,
   sealed off from everything but its own file (see `ui/kinds/README.md`).

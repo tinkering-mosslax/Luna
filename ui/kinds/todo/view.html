@@ -3,14 +3,31 @@
 <head>
 <title>To-do list</title>
 <!--
-  A to-do list, kept as a Markdown checklist ("- [ ] something", "- [x] done"), so you, an
-  editor and the agents can all read and change it. Only those lines are touched: anything
-  else in the file (headings, notes) stays as it is.
+  A to-do list, kept as a Markdown checklist, so you, an editor and the agents can all read
+  and change it. Only its own lines are touched: anything else in the file stays as it is.
+
+    ## Daily (every day)          each "## heading" is a tab
+    - [ ] Stretch                 a to-do; "- [x]" when it's done
+    (reset 2026-12-01)            Luna's note, in an HTML comment, of the day it started afresh
+
+    ## Work
+    - [ ] Reply to Sam
+
+  No headings: just the list. A tab whose heading ends "(every day)" starts afresh each day:
+  its to-dos are unticked the first time the list is looked at on a new day.
   Ticking one off: it's struck through, then Luna knocks it off the list with a paw. The
-  last one: she hops, and says so.
+  last one in a tab: she hops, and says so.
 -->
 <style>
   body { display: flex; flex-direction: column; gap: 8px; }
+  .tabs { margin: 2px 0 0; }
+  .tabs svg { width: 12px; height: 12px; align-self: center; margin-right: -2px; }
+  .tabs .new { color: var(--muted); padding: 4px 9px; }
+  .tabs .field { width: 120px; padding: 3px 9px; flex: none; }
+  .tab-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px; }
+  .tab-options label { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; color: var(--muted); font-size: var(--fs-small); cursor: pointer; }
+  .tab-options label:has(:checked) { color: var(--text); }
+
   .rows > li { position: relative; overflow: hidden; }
   .rows > li > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; cursor: pointer; }
   .rows .text { flex: 1; min-width: 0; overflow-wrap: anywhere; transition: color 0.2s var(--move); }
@@ -36,11 +53,17 @@
 
   .done-toggle { align-self: flex-start; border: 0; background: none; padding: 2px 8px; color: var(--muted); font-size: var(--fs-small); cursor: pointer; border-radius: 7px; }
   .done-toggle:hover { color: var(--text); background: var(--well); }
-  .add { margin-top: 2px; }
   #empty { padding: 4px 8px 0; }
+  .add { margin-top: 2px; }
 </style>
 </head>
 <body>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Tabs"></nav>
+  <div class="tab-options" id="tab-options" hidden>
+    <label><input type="checkbox" class="check" id="every-day" />Every day</label>
+    <button class="btn small" id="rename">Rename</button>
+    <button class="btn small" id="remove">Remove</button>
+  </div>
   <ul class="rows" id="open"></ul>
   <p class="empty" id="empty" hidden>Nothing to do.</p>
   <button class="done-toggle" id="done-toggle" hidden></button>
@@ -50,21 +73,142 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const TASK = /^(\s*[-*+] \[)([ xX])(\] ?)(.*)$/;
+  const HEADING = /^##\s+(.+?)\s*$/;
+  const EVERY_DAY = /\s*\(every day\)$/i;
+  const RESET = /^<!-- reset (\d{4}-\d{2}-\d{2}) -->$/;
+  const LOOSE = "To-do"; // the to-dos above any heading, once there are tabs
+  const ICON_DAY = '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>';
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, your day
   let lines = [];
-  let showDone = false;
+  let current = null; // the tab you're on: its title ("" for the to-dos above any heading)
+  let showDone = false, options = false;
+  let editing = null; // a tab's name being typed: "new", or the title of the one renamed
 
-  // the file's lines, and which of them are to-dos
-  const tasks = () => lines.flatMap((line, at) => {
-    const m = TASK.exec(line);
-    return m ? [{ at, done: m[2] !== " ", text: m[4] }] : [];
-  });
+  // ---------- the file: tabs and their to-dos ----------
+
+  // The tabs, in the file's order: each "## heading" and the lines under it, and the
+  // to-dos above the first heading (when there are any, or when there's no heading).
+  function tabs() {
+    const out = [{ title: "", at: -1, everyDay: false, resetAt: -1, reset: "", tasks: [] }];
+    lines.forEach((line, at) => {
+      const h = HEADING.exec(line), t = TASK.exec(line), r = RESET.exec(line.trim());
+      const tab = out[out.length - 1];
+      if (h) out.push({ title: h[1].replace(EVERY_DAY, ""), at, everyDay: EVERY_DAY.test(h[1]), resetAt: -1, reset: "", tasks: [] });
+      else if (t) tab.tasks.push({ at, done: t[2] !== " ", text: t[4] });
+      else if (r) Object.assign(tab, { resetAt: at, reset: r[1] });
+    });
+    out.forEach((tab, i) => (tab.end = i + 1 < out.length ? out[i + 1].at : lines.length));
+    return out.filter((tab, i) => i > 0 || tab.tasks.length || out.length === 1);
+  }
+  const named = (title, all = tabs()) => all.find((t) => t.title.toLowerCase() === title.toLowerCase());
+  // the tab you're on (or the first)
+  const here = (all = tabs()) => named(current || "", all) || all[0];
+  const headingFor = (title, everyDay) => `## ${title}${everyDay ? " (every day)" : ""}`;
   const setDone = (at, done) => (lines[at] = lines[at].replace(TASK, (_, a, _x, b, t) => `${a}${done ? "x" : " "}${b}${t}`));
   const save = () => luna.write(lines.length ? lines.join("\n") + "\n" : "").catch((e) => luna.say(e.message));
-  const load = (text) => {
+
+  // The to-dos above any heading become a tab of their own (a heading goes above them).
+  function giveHeading(tab) {
+    if (tab.at >= 0) return tab;
+    lines.splice(tab.tasks.length ? tab.tasks[0].at : lines.length, 0, headingFor(LOOSE, false));
+    current = LOOSE;
+    return here();
+  }
+
+  // A tab that repeats every day starts afresh on a new day: its to-dos are unticked, and
+  // Luna notes the day under its heading. True when anything changed.
+  function startTheDay() {
+    const day = today();
+    let changed = false;
+    for (const tab of tabs().reverse()) {
+      if (!tab.everyDay || tab.reset === day) continue;
+      for (const t of tab.tasks) if (t.done) setDone(t.at, false);
+      const note = `<!-- reset ${day} -->`;
+      if (tab.resetAt >= 0) lines[tab.resetAt] = note;
+      else lines.splice(tab.at + 1, 0, note);
+      changed = true;
+    }
+    return changed;
+  }
+  function load(text) {
     lines = text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
+    if (startTheDay()) save();
     render();
-  };
+  }
+
+  // ---------- what you see ----------
+
+  function render() {
+    const all = tabs(), tab = here(all);
+    current = tab.title;
+    $("tabs").replaceChildren(...all.map((t) => (editing === t.title ? nameField(t.title, (name) => rename(t, name)) : pill(t, t === tab))), editing === "new" ? nameField("", addTab) : newPill());
+    const field = $("tabs").querySelector(".field");
+    if (field) field.focus();
+
+    $("tab-options").hidden = !options;
+    $("every-day").checked = tab.everyDay;
+    $("remove").textContent = "Remove";
+
+    const open = tab.tasks.filter((t) => !t.done), done = tab.tasks.filter((t) => t.done);
+    $("open").replaceChildren(...open.map(row));
+    $("empty").hidden = open.length > 0;
+    $("done-toggle").hidden = !done.length;
+    $("done-toggle").textContent = showDone ? "Hide done" : `${done.length} done`;
+    $("done").hidden = !showDone || !done.length;
+    $("done").replaceChildren(...(showDone ? done.map(row) : []));
+  }
+
+  // a tab: its name, and how many are left; the one you're on again shows its options
+  function pill(t, on) {
+    const b = document.createElement("button");
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(on));
+    b.innerHTML = `${t.everyDay ? ICON_DAY : ""}<span class="name"></span><span class="count"></span>`;
+    b.querySelector(".name").textContent = t.title || LOOSE;
+    b.querySelector(".count").textContent = t.tasks.filter((x) => !x.done).length || "";
+    if (t.everyDay) b.title = "Every day";
+    b.addEventListener("click", () => {
+      if (on) options = !options;
+      else [current, options, showDone] = [t.title, false, false];
+      render();
+    });
+    return b;
+  }
+  function newPill() {
+    const b = document.createElement("button");
+    b.className = "new";
+    b.title = "Add a tab";
+    b.setAttribute("aria-label", "Add a tab");
+    b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+    b.addEventListener("click", () => {
+      [editing, options] = ["new", false];
+      render();
+    });
+    return b;
+  }
+  // where a tab's name is typed: Enter keeps it; Esc (or looking away) leaves things be
+  function nameField(value, keep) {
+    const f = document.createElement("input");
+    f.className = "field";
+    f.value = value;
+    f.placeholder = "Name";
+    f.setAttribute("aria-label", "Tab name");
+    const stop = () => {
+      editing = null;
+      render();
+    };
+    f.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") return e.preventDefault(), stop();
+      if (e.key !== "Enter") return;
+      const name = f.value.trim().replace(/^#+\s*/, "").replace(EVERY_DAY, "");
+      editing = null;
+      if (name) keep(name);
+      else render();
+    });
+    f.addEventListener("blur", () => editing !== null && stop());
+    return f;
+  }
 
   function row(t) {
     const li = document.createElement("li");
@@ -82,22 +226,13 @@
     return li;
   }
 
-  function render() {
-    const all = tasks();
-    const open = all.filter((t) => !t.done), done = all.filter((t) => t.done);
-    $("open").replaceChildren(...open.map(row));
-    $("empty").hidden = open.length > 0;
-    $("done-toggle").hidden = !done.length;
-    $("done-toggle").textContent = showDone ? "Hide done" : `${done.length} done`;
-    $("done").hidden = !showDone || !done.length;
-    $("done").replaceChildren(...(showDone ? done.map(row) : []));
-  }
+  // ---------- doing things ----------
 
   // ticked off: struck through, a beat, then the paw knocks it off and the list closes up
   function tickOff(t, li) {
     setDone(t.at, true);
     save();
-    const left = tasks().filter((x) => !x.done).length;
+    const tab = here(), left = tab.tasks.filter((x) => !x.done).length;
     li.classList.add("ticked");
     if (reduced.matches) return finish();
     setTimeout(() => {
@@ -108,7 +243,7 @@
       render();
       if (!left) {
         luna.hop();
-        luna.say("All done.");
+        luna.say(tab.everyDay ? "Done for today." : "All done.");
       }
     }
   }
@@ -128,24 +263,79 @@
     setTimeout(done, 240);
   }
 
-  $("done-toggle").addEventListener("click", () => {
-    showDone = !showDone;
-    render();
-  });
+  // a new to-do, in the tab you're on: under its last one still to do (or its last one at
+  // all, or right under its heading)
   $("add").addEventListener("keydown", (e) => {
     const text = e.target.value.trim();
     if (e.key !== "Enter" || !text) return;
-    // under the last one still to do (or the last one at all, or at the end)
-    const all = tasks();
-    const last = all.filter((t) => !t.done).pop() || all.pop();
-    lines.splice(last ? last.at + 1 : lines.length, 0, `- [ ] ${text}`);
+    const tab = here();
+    const last = tab.tasks.filter((t) => !t.done).pop() || tab.tasks[tab.tasks.length - 1];
+    const under = tab.at < 0 ? lines.length : Math.max(tab.at, tab.resetAt) + 1;
+    lines.splice(last ? last.at + 1 : under, 0, `- [ ] ${text}`);
     e.target.value = "";
     save();
     render();
   });
 
+  // a new tab, at the end (the to-dos above any heading become a tab of their own first);
+  // one by that name already: that one
+  function addTab(name) {
+    const there = named(name);
+    if (there) {
+      current = there.title;
+      return render();
+    }
+    const loose = tabs()[0];
+    if (loose.at < 0 && loose.tasks.length) giveHeading(loose);
+    if (lines.length && lines[lines.length - 1].trim()) lines.push("");
+    lines.push(headingFor(name, false));
+    current = name;
+    save();
+    render();
+    $("add").focus();
+  }
+  function rename(tab, name) {
+    tab = giveHeading(tab);
+    lines[tab.at] = headingFor(name, tab.everyDay);
+    current = name;
+    save();
+    render();
+  }
+  $("rename").addEventListener("click", () => {
+    editing = here().title;
+    render();
+  });
+  $("every-day").addEventListener("change", (e) => {
+    const tab = giveHeading(here());
+    lines[tab.at] = headingFor(tab.title, e.target.checked);
+    // from now on: it starts afresh tomorrow (what's ticked today stays ticked)
+    if (e.target.checked && tab.resetAt < 0) lines.splice(tab.at + 1, 0, `<!-- reset ${today()} -->`);
+    if (!e.target.checked && tab.resetAt >= 0) lines.splice(tab.resetAt, 1);
+    save();
+    render();
+  });
+  // a tab with to-dos in it asks once more before it goes
+  $("remove").addEventListener("click", (e) => {
+    const tab = here(), n = tab.tasks.length;
+    if (n && e.target.textContent === "Remove") return (e.target.textContent = `Remove ${n} to-do${n > 1 ? "s" : ""}?`);
+    const from = tab.at >= 0 ? tab.at : 0;
+    const to = tab.at >= 0 ? tab.end : tab.tasks[n - 1].at + 1;
+    lines.splice(from, to - from);
+    // (no empty line left doubled where it was)
+    while (from > 0 && !(lines[from - 1] || "").trim() && from < lines.length && !lines[from].trim()) lines.splice(from, 1);
+    [options, current] = [false, null];
+    save();
+    render();
+  });
+  $("done-toggle").addEventListener("click", () => {
+    showDone = !showDone;
+    render();
+  });
+
   luna.changed(load);
   luna.read().then(load, (e) => luna.say(e.message));
+  // a new day while you're looking: the everyday tabs start afresh
+  setInterval(() => startTheDay() && (save(), render()), 60 * 1000);
   $("add").focus();
 })();
 </script>

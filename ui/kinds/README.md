@@ -38,8 +38,9 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
 A normal web page, shown in Luna's bubble. Before your page runs, Luna puts in her kit:
 
 - her look: her font and colours (light and dark), and ready-made pieces: `.rows` (a list),
-  `.check` (her on/off light), `.field` (a text box), `.btn` and `.btn.primary`,
-  `.icon-btn`, `.muted`, `.empty`. Or style your own on her colours: `var(--text)`,
+  `.tabs` (a row of pill tabs: buttons with `aria-selected="true"` on the one you're on),
+  `.check` (her on/off light), `.field` (a text box), `.btn`, `.btn.small` and
+  `.btn.primary`, `.icon-btn`, `.muted`, `.empty`. Or style your own on her colours: `var(--text)`,
   `var(--muted)`, `var(--hair)`, `var(--well)`, `var(--accent)`.
 - `luna`, the one way the page talks to her:
 

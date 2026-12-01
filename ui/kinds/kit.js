@@ -52,7 +52,8 @@
     if (h !== lastH) post({ op: "size", data: (lastH = h) });
   };
   new ResizeObserver(size).observe(document.documentElement);
-  // Esc goes back to Luna, as it does everywhere in her bubble
-  addEventListener("keydown", (e) => e.key === "Escape" && post({ op: "key", data: "Escape" }));
+  // Esc goes back to Luna, as it does everywhere in her bubble (unless the page used it:
+  // to cancel something, say)
+  addEventListener("keydown", (e) => e.key === "Escape" && !e.defaultPrevented && post({ op: "key", data: "Escape" }));
   post({ op: "hello" });
 })();
