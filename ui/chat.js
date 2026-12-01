@@ -1130,7 +1130,8 @@
   const TAIL = 11, GAP = 12, TOP = 20, EDGE = 20;
   // The bubble's size is yours: drag its far edge or its sides (double-click one for its own
   // size again). The chat, Settings and every bubble's page are that size (as much of it as the screen has room for on her side:
-  // `room`); only a question to approve is as big as what it shows. The
+  // `room`); a site's player keeps a size of its own (see `useSize`), and a question to
+  // approve is as big as what it shows. The
   // window around it is a see-through stage for any size.
   const SIZE = { w: 340, h: 488 }, MIN = { w: 300, h: 260 };
   let size = { ...SIZE }, anchor = { side: "above", tail: 0, room: Infinity }, sizing = false, stretch = { w: 0, h: 0 };
@@ -1138,11 +1139,23 @@
   const limitH = () => Math.min(window.innerHeight - GAP - TOP, (anchor.room || Infinity) - GAP - 8);
   const maxH = () => Math.max(120, Math.min(size.h, limitH()) + stretch.h);
   const wantW = () => Math.min(size.w, limitW()) + stretch.w;
+  // A site's player keeps a size of its own: as big as the player until you size it (then
+  // the size you made it, kept apart from the others'); every other bubble shares one.
+  const SAVED = { bubble: ["chatWidth", "chatHeight"], player: ["playerWidth", "playerHeight"] };
+  let sizeOf = "bubble";
+  const playerSized = () => sizeOf === "player" && (settings.playerHeight || 0) > 0;
   function takeSize() {
-    const w = settings.chatWidth || SIZE.w, h = settings.chatHeight || SIZE.h;
+    const [kw, kh] = SAVED[sizeOf];
+    const w = settings[kw] || SIZE.w, h = settings[kh] || SIZE.h;
     if (sizing || (w === size.w && h === size.h)) return;
     size = { w, h };
     retarget();
+  }
+  // which size the bubble is showing: the player's, or the one the others share
+  function useSize(which) {
+    sizeOf = which;
+    els.widget.classList.toggle("fills", which !== "player" || playerSized());
+    takeSize();
   }
 
   // The bubble's height follows its content with a spring (interruptible: a new target
@@ -1151,8 +1164,8 @@
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
   let W = 0, VW = 0;
   function want() {
-    // a question to approve is as tall as what it shows; the chat, Settings, the picker and
-    // every bubble (a site's player, a page) take your size
+    // a question to approve, and a site's player until you size it, are as tall as what
+    // they show; the chat, Settings, the picker and every bubble's page take your size
     const fit = [els.widget, els.approve].find((x) => !x.hidden && !x.classList.contains("fills"));
     if (fit) return Math.min(maxH(), fit.offsetHeight);
     return Math.min(maxH(), sheetOpen() || !els.widget.hidden ? maxH() : contentEl.offsetHeight);
@@ -1313,7 +1326,8 @@
       lastRegion = "";
       scheduleRegion();
       const edges = g.dataset.edge, x0 = e.clientX, y0 = e.clientY;
-      const from = { w: Math.min(size.w, limitW()), h: Math.min(size.h, limitH()) };
+      // (from where it is: a player as big as what it shows, too)
+      const from = { w: Math.min(size.w, limitW()), h: Math.min(target, limitH()) };
       const stick = nearBottom();
       // only a drag sizes it: a click (or the first of a double-click) leaves it as it is
       let moved = false, at = null, queued = 0;
@@ -1344,6 +1358,7 @@
           moved = true;
           sizing = true;
           bubbleEl.classList.add("sizing");
+          els.widget.classList.add("fills"); // (a player you size takes the size you give it)
         }
         at = [ev.clientX, ev.clientY];
         if (!queued) queued = requestAnimationFrame(apply);
@@ -1387,13 +1402,17 @@
   function ownSize() {
     lastTap = 0;
     size = { ...SIZE };
+    if (sizeOf === "player") els.widget.classList.remove("fills"); // as big as the player again
     retarget();
     keepSize();
   }
+  // (kept as 0 when it's its own size: the player's own height is the player's)
   function keepSize() {
-    const w = size.w === SIZE.w ? 0 : size.w, h = size.h === SIZE.h ? 0 : size.h;
-    if (w === (settings.chatWidth || 0) && h === (settings.chatHeight || 0)) return;
-    saveSettings({ chatWidth: w, chatHeight: h });
+    const [kw, kh] = SAVED[sizeOf];
+    const fitted = sizeOf === "player" && !els.widget.classList.contains("fills");
+    const w = size.w === SIZE.w ? 0 : size.w, h = fitted || (sizeOf !== "player" && size.h === SIZE.h) ? 0 : size.h;
+    if (w === (settings[kw] || 0) && h === (settings[kh] || 0)) return;
+    saveSettings({ [kw]: w, [kh]: h });
   }
 
   function nudge() {
@@ -2376,7 +2395,7 @@
     widgetPoll = widgetTick = 0;
     widget = null;
     els.widget.hidden = true;
-    els.widget.classList.remove("fills");
+    useSize("bubble");
   }
   async function openWidget(index, justSignedIn = false) {
     closeWidget();
@@ -2391,7 +2410,7 @@
     $("btn-widget-open").hidden = info.widget.kind === "missing";
     $("btn-widget-volume").hidden = info.widget.kind !== "web";
     $("btn-widget-account").hidden = true;
-    els.widget.classList.add("fills"); // it takes the bubble's size (yours to change)
+    useSize(info.widget.kind === "web" ? "player" : "bubble");
     els.widget.hidden = false;
     widgetBody.textContent = "";
     if (info.widget.kind === "web") {

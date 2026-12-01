@@ -7,9 +7,9 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
   chosen agent), **Orca** (opens Orca on the same worktree) and **Settings**. Click her again
   or anywhere else to tuck them away. **Ctrl+Alt+L** goes straight to the chat.
 - Every bubble is the size you make it, the same size for all of them (the chat, Settings,
-  a site's player, a to-do list or any kind's page): drag its far edge or its sides;
-  double-click an edge for its own size again. Only a question to approve is just as big
-  as what it asks.
+  a to-do list or any kind's page): drag its far edge or its sides; double-click an edge
+  for its own size again. A site's player starts as big as the player and keeps a size of
+  its own once you size it. A question to approve is just as big as what it asks.
 - Monochrome, light or dark (Settings → Luna → Appearance: System, Light or Dark; Luna, her
   bubbles and their pages all follow it). The one colour is red, for deleting.
 - Right-click a to-do list's tab or a to-do to rename or delete it (or "⋯" by the tabs).

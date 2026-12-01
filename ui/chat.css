@@ -139,7 +139,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .grip[data-edge="ne"] { right: -7px; cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="n"] { top: auto; bottom: -7px; }
 /* nothing to size on a question to approve (it's as tall as what it shows) */
-.bubble:has(.fit:not([hidden]):not(.fills)) .grip { display: none; }
+.bubble:has(#approve:not([hidden])) .grip { display: none; }
 [data-side="below"] .grip:is([data-edge="nw"], [data-edge="ne"]) { top: auto; bottom: -7px; }
 [data-side="below"] .grip[data-edge="nw"] { cursor: nesw-resize; }
 [data-side="below"] .grip[data-edge="ne"] { cursor: nwse-resize; }
@@ -631,8 +631,8 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 /* a widget is as tall as what it shows, against Luna's side like the chat */
 .fit { top: auto; bottom: 0; max-height: 100%; }
 [data-side="below"] .fit { top: 0; bottom: auto; }
-/* ...and a bubble (a site's player, a page) takes the bubble's size, what it shows in the
-   middle of it */
+/* ...and a bubble's page (or a player you've sized) takes the bubble's size, what it shows
+   in the middle of it */
 .fit.fills { top: 0; bottom: 0; }
 .fit.fills > .widget-body { flex: 1; justify-content: center; }
 /* sheet header: "‹ Back" on the left, the title centred (the same "back" everywhere) */

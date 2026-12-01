@@ -68,6 +68,9 @@ pub struct Config {
     /// The chat's size, as you dragged it (logical px; 0 = its own size).
     pub chat_width: f64,
     pub chat_height: f64,
+    /// A site's player's own size, once you've sized it (0: as big as the player).
+    pub player_width: f64,
+    pub player_height: f64,
     /// Extra project folders added by hand (on top of Orca's list).
     pub extra_projects: Vec<String>,
     /// Optional full paths to the agent programs.
@@ -166,6 +169,8 @@ impl Default for Config {
             theme: "system".into(),
             chat_width: 0.0,
             chat_height: 0.0,
+            player_width: 0.0,
+            player_height: 0.0,
             extra_projects: vec![],
             claude_path: String::new(),
             pi_path: String::new(),
