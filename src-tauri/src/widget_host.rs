@@ -532,7 +532,10 @@ pub(crate) fn widget_read(app: AppHandle, index: usize) -> R<kinds::Kept> {
 /// ...saving it (its new stamp).
 #[tauri::command]
 pub(crate) fn widget_write(app: AppHandle, index: usize, text: String) -> R<u64> {
-    kinds::keep(&kept_file(&app, index)?, &text)
+    let stamp = kinds::keep(&kept_file(&app, index)?, &text)?;
+    // ticked off, or given a time: Luna's reminders know at once
+    std::thread::spawn(move || reminders::check(&app));
+    Ok(stamp)
 }
 
 /// ...and whether it has changed elsewhere since (its stamp now).

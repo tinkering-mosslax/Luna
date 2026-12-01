@@ -4,6 +4,7 @@ mod companion;
 mod cat_native;
 mod config;
 mod kinds;
+mod reminders;
 mod projects;
 mod sessions;
 mod talk;
@@ -75,6 +76,7 @@ fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
         busy: false,
         unread: false,
         waiting: false,
+        due: false,
         chat_open: false,
         wander: cfg.wander,
         perch: cfg.perch,
@@ -1137,6 +1139,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let cfg = config::load();
             kinds::install();
+            reminders::start(&handle);
             // checking/updating "start with Windows" can take a moment: never make her wait
             std::thread::spawn(|| config::ensure_autostart(&mut config::load()));
             let slot: Arc<OnceLock<NativeCat>> = Arc::new(OnceLock::new());
@@ -1219,8 +1222,11 @@ pub fn run() {
                     on_menu: Box::new(move |i| menu_action(&h3, i)),
                     on_reorder: Box::new(move |order: Vec<usize>| save_menu_order(&h4, &order)),
                     // "Needs OK": straight to what it's asking; anything else: the chat
-                    on_status: Box::new(move |needs_you| {
-                        let _ = open_bubble(&h5, if needs_you { "approve" } else { "chat" });
+                    // each status bubble opens what it's about
+                    on_status: Box::new(move |status| match status {
+                        cat_native::Status::Ask => drop(open_bubble(&h5, "approve")),
+                        cat_native::Status::Due => reminders::open_due(&h5),
+                        _ => drop(open_bubble(&h5, "chat")),
                     }),
                     on_files: Box::new(move |paths| files_dropped(&h6, paths)),
                 };

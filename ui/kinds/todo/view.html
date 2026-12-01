@@ -15,6 +15,9 @@
 
   No headings: just the list. A tab whose heading ends "(every day)" starts afresh each day:
   its to-dos are unticked the first time the list is looked at on a new day.
+  A to-do can have a time: "(by 2026-12-05 17:00)", "(by 2026-12-05)" or "(by 17:00)" at
+  its end (see when.js); typed as you'd say it ("by friday 5pm"), it's written that way.
+  Luna minds those times even while the list is closed (see reminders.rs).
   Ticking one off: it's struck through, then Luna knocks it off the list with a paw. The
   last one in a tab: she hops, and says so.
 -->
@@ -29,8 +32,15 @@
   .tab-options label:has(:checked) { color: var(--text); }
 
   .rows > li { position: relative; overflow: hidden; }
-  .rows > li > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; cursor: pointer; }
-  .rows .text { flex: 1; min-width: 0; overflow-wrap: anywhere; transition: color 0.2s var(--move); }
+  /* the tick: its own target, a little bigger than the light */
+  .rows .tick { display: grid; place-items: center; width: 22px; height: 22px; margin: -4px -4px -4px -6px; cursor: pointer; }
+  .rows .text { flex: 1; min-width: 0; overflow-wrap: anywhere; transition: color 0.2s var(--move); cursor: text; }
+  .rows .text.field { padding: 3px 8px; margin: -3px -8px; }
+  /* its time, on the right: quiet, darker as it nears, and a solid chip once it's late */
+  .due { flex: none; padding: 1px 7px; border-radius: 6px; font-size: var(--fs-small); color: var(--muted); white-space: nowrap; transition: color 0.2s var(--move), background 0.2s var(--move); }
+  .due.soon { color: var(--text); font-weight: 600; }
+  .due.late { color: var(--accent-ink); background: var(--accent); font-weight: 600; }
+  .done-list .due { display: none; }
   .rows .rm { opacity: 0; width: 24px; height: 24px; }
   .rows .rm svg { width: 13px; height: 13px; }
   .rows > li:hover .rm, .rows .rm:focus-visible { opacity: 1; }
@@ -46,15 +56,22 @@
       radial-gradient(circle at 86% 40%, var(--text) 0 2.6px, transparent 3px);
     transform: rotate(90deg); }
   .knocked .paw { animation: paw 0.52s var(--move) forwards; }
-  .knocked > label { animation: knocked 0.52s var(--exit) forwards; }
+  .knocked > :not(.paw) { animation: knocked 0.52s var(--exit) forwards; }
   @keyframes paw { 0% { left: -26px; } 40% { left: 4px; } 55% { left: 10px; } 100% { left: -26px; } }
   @keyframes knocked { 0%, 40% { transform: none; opacity: 1; } 100% { transform: translateX(110%) rotate(4deg); opacity: 0; } }
   .folding { transition: height 0.24s var(--move), min-height 0.24s var(--move), padding 0.24s var(--move), margin 0.24s var(--move); }
 
-  .done-toggle { align-self: flex-start; border: 0; background: none; padding: 2px 8px; color: var(--muted); font-size: var(--fs-small); cursor: pointer; border-radius: 7px; }
-  .done-toggle:hover { color: var(--text); background: var(--well); }
+  .done-toggle, .new-tab { border: 0; background: none; padding: 2px 8px; color: var(--muted); font-size: var(--fs-small); cursor: pointer; border-radius: 7px; }
+  .done-toggle:hover, .new-tab:hover { color: var(--text); background: var(--well); }
+  .new-tab { margin-left: auto; }
   #empty { padding: 4px 8px 0; }
+
+  /* the foot: what's done, and a new tab (only once you need it) */
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .foot:not(:has(> :not([hidden]))) { display: none; }
+  /* adding one: the box; the time it understood from what you typed, under it */
   .add { margin-top: 2px; }
+  .when-line { padding: 0 2px; font-size: var(--fs-small); color: var(--text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -66,9 +83,14 @@
   </div>
   <ul class="rows" id="open"></ul>
   <p class="empty" id="empty" hidden>Nothing to do.</p>
-  <button class="done-toggle" id="done-toggle" hidden></button>
   <ul class="rows done-list" id="done" hidden></ul>
-  <input class="field add" id="add" placeholder="Add a to-do" aria-label="Add a to-do" />
+  <div class="foot">
+    <button class="done-toggle" id="done-toggle" hidden></button>
+    <button class="new-tab" id="new-tab" hidden>New tab</button>
+  </div>
+  <input class="field add" id="add" placeholder="Add a to-do · by 5pm for a time" aria-label="Add a to-do" />
+  <div class="when-line" id="when-line" hidden></div>
+<script src="when.js"></script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -84,6 +106,9 @@
   let current = null; // the tab you're on: its title ("" for the to-dos above any heading)
   let showDone = false, options = false;
   let editing = null; // a tab's name being typed: "new", or the title of the one renamed
+  let editingRow = false; // a to-do being changed (nothing redraws under it meanwhile)
+  // a new list starts with a note of how it's written, for anyone (or any agent) reading it
+  const ABOUT = '<!-- Luna\'s to-do list. "- [ ] something" is a to-do, "- [x]" when done; "(by 2026-12-05 17:00)", "(by 2026-12-05)" or "(by 17:00)" at its end gives it a time. Each "## heading" is a tab; one ending "(every day)" starts afresh each day. -->';
 
   // ---------- the file: tabs and their to-dos ----------
 
@@ -132,7 +157,7 @@
     return changed;
   }
   function load(text) {
-    lines = text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
+    lines = text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [ABOUT];
     if (startTheDay()) save();
     render();
   }
@@ -140,9 +165,14 @@
   // ---------- what you see ----------
 
   function render() {
+    if (editingRow) return;
     const all = tabs(), tab = here(all);
     current = tab.title;
-    $("tabs").replaceChildren(...all.map((t) => (editing === t.title ? nameField(t.title, (name) => rename(t, name)) : pill(t, t === tab))), editing === "new" ? nameField("", addTab) : newPill());
+    // the tabs, once there are any (a plain list is just the list; "New tab" is at its foot)
+    const tabbed = all.some((t) => t.at >= 0) || editing !== null;
+    $("tabs").hidden = !tabbed;
+    $("tabs").replaceChildren(...(tabbed ? all.map((t) => (editing === t.title ? nameField(t.title, (name) => rename(t, name)) : pill(t, t === tab))) : []), ...(tabbed ? [editing === "new" ? nameField("", addTab) : newPill()] : []));
+    $("new-tab").hidden = tabbed;
     const field = $("tabs").querySelector(".field");
     if (field) field.focus();
 
@@ -210,11 +240,21 @@
     return f;
   }
 
+  // a to-do: its tick, its words (double-click to change them, time and all), its time
   function row(t) {
     const li = document.createElement("li");
-    li.innerHTML = `<i class="paw"></i><label><input type="checkbox" class="check"><span class="text"></span></label>
+    li.innerHTML = `<i class="paw"></i><label class="tick"><input type="checkbox" class="check" aria-label="Done"></label><span class="text"></span><span class="due" hidden></span>
       <button class="icon-btn rm" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
-    li.querySelector(".text").textContent = t.text;
+    const { words, when } = When.split(t.text);
+    li.querySelector(".text").textContent = words;
+    if (when) {
+      const due = li.querySelector(".due");
+      due.hidden = false;
+      due.textContent = When.label(when);
+      due.className = `due ${When.near(when)}`;
+      due.title = when.at.toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: when.allDay ? undefined : "numeric", minute: when.allDay ? undefined : "2-digit" });
+    }
+    li.querySelector(".text").addEventListener("dblclick", () => changeRow(t, li));
     const box = li.querySelector("input");
     box.checked = t.done;
     box.addEventListener("change", () => (t.done ? reopen(t) : tickOff(t, li)));
@@ -265,17 +305,57 @@
 
   // a new to-do, in the tab you're on: under its last one still to do (or its last one at
   // all, or right under its heading)
+  // (its time: as you said it, "by friday 5pm", or from the clock)
   $("add").addEventListener("keydown", (e) => {
     const text = e.target.value.trim();
     if (e.key !== "Enter" || !text) return;
     const tab = here();
+    const said = When.understand(text, tab.everyDay);
     const last = tab.tasks.filter((t) => !t.done).pop() || tab.tasks[tab.tasks.length - 1];
     const under = tab.at < 0 ? lines.length : Math.max(tab.at, tab.resetAt) + 1;
-    lines.splice(last ? last.at + 1 : under, 0, `- [ ] ${text}`);
+    lines.splice(last ? last.at + 1 : under, 0, `- [ ] ${When.write(said.words, said.by)}`);
     e.target.value = "";
     save();
     render();
+    whenLine();
   });
+  $("add").addEventListener("input", whenLine);
+
+  // Under the box: the time it understood from what you're typing ("by friday 5pm").
+  function whenLine() {
+    const by = When.understand($("add").value.trim(), here().everyDay).by;
+    $("when-line").textContent = by ? `By ${When.label(When.read(by))}` : "";
+    $("when-line").hidden = !by;
+  }
+
+  // changing a to-do: its words, time and all ("by 6pm" understood here too); Enter keeps
+  // it, Esc leaves it as it was
+  function changeRow(t, li) {
+    const tab = here(), span = li.querySelector(".text");
+    const f = document.createElement("input");
+    f.className = "text field";
+    f.value = t.text;
+    f.setAttribute("aria-label", "To-do");
+    span.replaceWith(f);
+    li.querySelector(".due").hidden = true;
+    editingRow = true;
+    f.focus();
+    const done = (keep) => {
+      if (!editingRow) return;
+      editingRow = false;
+      const said = When.understand(f.value.trim(), tab.everyDay);
+      if (keep && said.words) {
+        lines[t.at] = lines[t.at].replace(TASK, (_, a, x, b) => `${a}${x}${b}${When.write(said.words, said.by)}`);
+        save();
+      }
+      render();
+    };
+    f.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") done(true);
+      if (e.key === "Escape") e.preventDefault(), done(false);
+    });
+    f.addEventListener("blur", () => done(true));
+  }
 
   // a new tab, at the end (the to-dos above any heading become a tab of their own first);
   // one by that name already: that one
@@ -297,7 +377,7 @@
   function rename(tab, name) {
     tab = giveHeading(tab);
     lines[tab.at] = headingFor(name, tab.everyDay);
-    current = name;
+    [current, options] = [name, false];
     save();
     render();
   }
@@ -327,6 +407,10 @@
     save();
     render();
   });
+  $("new-tab").addEventListener("click", () => {
+    [editing, options] = ["new", false];
+    render();
+  });
   $("done-toggle").addEventListener("click", () => {
     showDone = !showDone;
     render();
@@ -334,8 +418,12 @@
 
   luna.changed(load);
   luna.read().then(load, (e) => luna.say(e.message));
-  // a new day while you're looking: the everyday tabs start afresh
-  setInterval(() => startTheDay() && (save(), render()), 60 * 1000);
+  // every minute: times said afresh ("soon", "late"), and on a new day the everyday tabs
+  // start afresh
+  setInterval(() => {
+    if (startTheDay()) save();
+    render();
+  }, 60 * 1000);
   $("add").focus();
 })();
 </script>

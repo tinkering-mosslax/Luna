@@ -77,6 +77,28 @@ SLEEP = ["." * 19] + blink(SIT)[:8] + [
 SLEEP[7] = SLEEP[7][:12] + "B" + SLEEP[7][13:16] + "B" + SLEEP[7][17:]
 
 
+# Swatting (something's due and you haven't done it): ears laid back, eyes narrowed, and
+# a front paw raised and struck out at chin height. The two frames alternate quickly.
+def angry(rows):
+    out = blink(list(rows))
+    out[0] = "..................."
+    out[1] = ".........OO.....OO."
+    out[2] = ".........OBOOOOOBO."
+    return out
+
+
+SWAT_WIND = angry(SIT[:9]) + SIT[9:]
+SWAT_STRIKE = angry(SIT[:8]) + [
+    ".........ObBBCOOOOO",
+    ".......OObSBBBCOWWO",
+    "OO....OBSBSbbbbOWWO",
+    "OCOOOOOCBObbbbbbOOO",
+    ".OCSBSBSbbOOOCOO...",
+    "..OOOOObbCCCOCO....",
+    ".......OOOOOOOO....",
+]
+
+
 # ---------------------------------------------------------------- black cat
 # Same build, black coat, blue eyes.
 BLACK_PAL = {
@@ -139,7 +161,7 @@ def render(rows, scale, pal=None):
     return img
 
 
-FRAMES = [("sit", SIT), ("blink", blink(SIT)), ("walk 1", WALK1), ("walk 2", WALK2), ("sleep", SLEEP)]
+FRAMES = [("sit", SIT), ("blink", blink(SIT)), ("walk 1", WALK1), ("walk 2", WALK2), ("sleep", SLEEP), ("swat 1", SWAT_WIND), ("swat 2", SWAT_STRIKE)]
 
 
 def sheet(out):
@@ -178,6 +200,7 @@ def luna_frames():
         "WALK": [to_black(WALK1), to_black(WALK2)],
         "SLEEP": [to_black(SLEEP, eyes=False)],
         "HELD": [to_black(WALK2)],
+        "SWAT": [to_black(SWAT_WIND), to_black(SWAT_STRIKE)],
     }
 
 

@@ -33,6 +33,9 @@ pub struct Kind {
     pub file: String,
     /// Bumped when it changes, so a newer one that comes with Luna replaces the old copy.
     pub version: u32,
+    /// What Luna minds in its file for you: "checklist", a Markdown checklist whose to-dos
+    /// may have a time (see reminders.rs). Empty: nothing.
+    pub reminders: String,
 }
 
 /// A kind's files, by name.
@@ -44,6 +47,7 @@ const BUILT_IN: &[(&str, Files)] = &[(
     &[
         ("kind.json", include_bytes!("../../ui/kinds/todo/kind.json")),
         ("view.html", include_bytes!("../../ui/kinds/todo/view.html")),
+        ("when.js", include_bytes!("../../ui/kinds/todo/when.js")),
         ("icon.png", include_bytes!("../../ui/kinds/todo/icon.png")),
     ],
 )];

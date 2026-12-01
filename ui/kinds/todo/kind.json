@@ -1,6 +1,7 @@
 {
   "name": "To-do list",
-  "about": "Things to do, ticked off as you go",
+  "about": "Things to do, with tabs and reminders",
   "file": "To-do.md",
-  "version": 2
+  "reminders": "checklist",
+  "version": 3
 }

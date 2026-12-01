@@ -11,6 +11,7 @@ html:not([data-luna]) { visibility: hidden; }
 html { background: transparent; color: var(--text); font: 500 var(--fs-ui, 14px) / 1.45 "Manrope", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
 body { margin: 0; padding: 0 14px 14px; }
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; } /* hidden stays hidden, whatever it's laid out as */
 button, input, textarea, select { font: inherit; color: inherit; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 

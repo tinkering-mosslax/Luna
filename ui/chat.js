@@ -1445,76 +1445,73 @@
     }
     const full = shortcuts.length >= maxShortcuts();
     $("shortcut-form").classList.toggle("full", full);
-    $("kind-group").classList.toggle("full", full);
     $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${maxShortcuts()} of your own. Hold one by Luna to move it.`;
   }
-  $("btn-add-shortcut").addEventListener("click", () => {
-    const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
-    const name = $("new-shortcut-name").value.trim();
-    if (!target) return ($("shortcut-cap").textContent = "Add an app, folder or link");
-    if (shortcuts.length >= maxShortcuts()) return;
-    shortcuts.push({ name, target });
-    $("new-shortcut-target").value = "";
-    $("new-shortcut-name").value = "";
-    renderShortcuts();
-    saveShortcuts();
-  });
-  // Kinds of bubble (see ui/kinds/): each one can be added, keeping a file of its own
-  // (where it suggests, or wherever you say); or ask an agent to make a new kind.
+  // Adding a bubble: first what it is (a link: an app, a folder, a site; or one of the
+  // kinds of bubble: a to-do list…, see ui/kinds/), then what the fields under it ask for
+  // that. A new kind is made by asking an agent ("Make your own").
   let kindsHere = { kinds: [], folder: "" };
+  let adding = ""; // what's being added: "" a link, or a kind's id
+  const kindOf = (id) => kindsHere.kinds.find((k) => k.id === id);
   async function loadKinds() {
     try {
       kindsHere = (await invoke("list_kinds")) || kindsHere;
     } catch (_) {}
-    $("kind-list").replaceChildren(...kindsHere.kinds.map(kindRow));
+    chooseKind(kindOf(adding) ? adding : "");
   }
-  function kindRow(k) {
-    const li = document.createElement("li");
-    li.innerHTML = `<span class="bubble-name"><span></span><small></small></span><button class="btn tiny">Add</button>`;
-    li.querySelector(".bubble-name > span").textContent = k.name;
-    li.querySelector("small").textContent = k.about;
-    const btn = li.querySelector("button");
-    btn.setAttribute("aria-label", `Add a ${k.name}`);
-    btn.addEventListener("click", () => {
-      const open = li.nextElementSibling && li.nextElementSibling.classList.contains("kind-form");
-      for (const f of $("kind-list").querySelectorAll(".kind-form")) f.remove();
-      for (const b of $("kind-list").querySelectorAll("li > .btn")) b.textContent = "Add";
-      if (open) return;
-      btn.textContent = "Cancel";
-      li.after(kindForm(k));
-      li.nextElementSibling.querySelector("input").focus();
-    });
-    return li;
-  }
-  function kindForm(k) {
-    const form = document.createElement("li");
-    form.className = "item item-form kind-form";
-    form.innerHTML = `<input type="text" placeholder="Name" aria-label="Name" /><input type="text" placeholder="Where it keeps its file" aria-label="File" /><button class="btn">Add</button>`;
-    const [name, file] = form.querySelectorAll("input");
-    name.value = k.name;
-    file.value = k.file;
-    file.title = "Where it keeps its file";
-    const add = () => {
-      const target = file.value.trim().replace(/^"|"$/g, "");
-      if (!target || shortcuts.length >= maxShortcuts()) return;
-      shortcuts.push({ name: name.value.trim() || k.name, target, kind: k.id });
-      renderShortcuts();
-      saveShortcuts();
-      loadKinds();
+  function renderKindPills() {
+    const pill = (label, id) => {
+      const b = document.createElement("button");
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(adding === id));
+      b.textContent = label;
+      b.addEventListener("click", () => chooseKind(id));
+      return b;
     };
-    form.querySelector("button").addEventListener("click", add);
-    form.addEventListener("keydown", (e) => e.key === "Enter" && add());
-    return form;
+    const make = document.createElement("button");
+    make.className = "make";
+    make.title = "Ask an agent to make a new kind of bubble";
+    make.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Make your own';
+    make.addEventListener("click", makeKind);
+    $("kind-pills").replaceChildren(pill("Link", ""), ...kindsHere.kinds.map((k) => pill(k.name, k.id)), make);
   }
+  // The fields follow what it is: a link's name and where it goes, or a kind's name and the
+  // file it keeps (filled in with what it suggests, until you change them).
+  function chooseKind(id) {
+    const name = $("new-shortcut-name"), target = $("new-shortcut-target");
+    const was = kindOf(adding), k = kindOf(id);
+    if (was && name.value === was.name) name.value = "";
+    if (was && target.value === was.file) target.value = "";
+    adding = k ? id : "";
+    if (k) {
+      name.value = name.value || k.name;
+      target.value = target.value || k.file;
+    }
+    target.placeholder = target.title = k ? "Where it keeps its file" : "App, folder, link or app name";
+    renderKindPills();
+  }
+  $("btn-add-shortcut").addEventListener("click", () => {
+    const target = $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
+    const name = $("new-shortcut-name").value.trim();
+    const k = kindOf(adding);
+    if (!target) return ($("shortcut-cap").textContent = k ? "Say where it keeps its file" : "Add an app, folder or link");
+    if (shortcuts.length >= maxShortcuts()) return;
+    shortcuts.push(k ? { name: name || k.name, target, kind: k.id } : { name, target });
+    $("new-shortcut-target").value = "";
+    $("new-shortcut-name").value = "";
+    chooseKind("");
+    renderShortcuts();
+    saveShortcuts();
+  });
   // a new kind: the chat, with a start on asking for one (how they're made is beside them)
-  $("btn-make-kind").addEventListener("click", async () => {
+  async function makeKind() {
     const sep = kindsHere.folder.includes("\\") ? "\\" : "/";
     await present("chat");
     els.input.value = `Read ${kindsHere.folder}${sep}README.md, then make me a new kind of bubble for Luna: `;
     autosize();
     els.input.focus();
     els.input.setSelectionRange(els.input.value.length, els.input.value.length);
-  });
+  }
 
   async function setHidden(key, hide) {
     hiddenBubbles = hide ? [...new Set(hiddenBubbles.concat(key))] : hiddenBubbles.filter((k) => k !== key);

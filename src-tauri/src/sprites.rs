@@ -42,3 +42,10 @@ pub const HELD: Anim = Anim {
         include_bytes!("../sprites/held_0.png"),
     ],
 };
+
+pub const SWAT: Anim = Anim {
+    frames: &[
+        include_bytes!("../sprites/swat_0.png"),
+        include_bytes!("../sprites/swat_1.png"),
+    ],
+};

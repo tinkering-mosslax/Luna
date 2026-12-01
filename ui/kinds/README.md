@@ -22,6 +22,7 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
   "name": "Habit tracker",
   "about": "Days in a row, one tap a day",
   "file": "Habits.md",
+  "reminders": "checklist",
   "version": 1
 }
 ```
@@ -31,6 +32,12 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
 - `file`: the file a bubble of this kind keeps. A new bubble's file goes in Documents\Luna
   under this name, unless you choose another place. Plain text (Markdown, a list, JSON) is
   best: you, an editor and the agents can all read and change it.
+- `reminders` (optional): `"checklist"` if its file is a Markdown checklist whose to-dos may
+  have a time, written at their end: `(by 2026-12-05 17:00)`, `(by 2026-12-05)` or
+  `(by 17:00)` (today). Luna minds those times even while the bubble is closed: she says
+  so an hour before, swats at your pointer ten minutes before and when it's due, and
+  shows "Due" over her head until it's done. The to-do list's `when.js` understands times
+  as people say them ("by friday 5pm"); a kind can use it too.
 - `version`: raise it when you change the kind.
 
 ## view.html

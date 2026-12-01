@@ -18,7 +18,10 @@ with **Claude Code** or **Pi** in your **Orca** projects, even when Orca is clos
 - A bubble can also be a **kind** (Settings → Kinds of bubble): a to-do list comes with
   Luna, and each kind keeps a plain file of its own (the to-do list is a Markdown checklist,
   so you, an editor and the agents can all change it; Luna's list follows along). Its
-  `## headings` are tabs, and a tab whose heading ends "(every day)" starts afresh daily. Tick one
+  `## headings` are tabs, and a tab whose heading ends "(every day)" starts afresh daily.
+  Type "Call Sam by 5pm" and it has a time: Luna mentions it an hour before, swats at your
+  pointer (ears back) ten minutes before and when it's due, and shows "Due" until it's
+  done, whether the list is open or not. Tick one
   off and she knocks it off the list with a paw; the last one, she hops. **Make your own**
   asks an agent to make a new kind: each one is a small folder in `%APPDATA%\luna\kinds`,
   sealed off from everything but its own file (see `ui/kinds/README.md`).
@@ -130,6 +133,7 @@ src-tauri/src/
   widgets.rs        what a bubble is (site, folder, app, a kind), the page bridge, site icons
   widget_host.rs    widgets' windows and commands: playing, sign-in, sign-out, a kind's file
   kinds.rs          kinds of bubble: installing, listing, serving their sealed pages
+  reminders.rs      the times on your lists, and Luna minding them
   setup.rs          getting an agent you added installed and signed in
   text.rs           Luna's own text drawing (Manrope)
   util.rs           finding and opening programs, Orca, screens, the log
