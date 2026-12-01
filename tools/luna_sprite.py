@@ -77,10 +77,10 @@ SLEEP = ["." * 19] + blink(SIT)[:8] + [
 SLEEP[7] = SLEEP[7][:12] + "B" + SLEEP[7][13:16] + "B" + SLEEP[7][17:]
 
 
-# Swatting (something's due and you haven't done it): ears laid back, eyes narrowed, and
+# Swatting (something's due and you haven't done it): ears laid back, eyes wide open, and
 # a front paw raised and struck out at chin height. The two frames alternate quickly.
 def angry(rows):
-    out = blink(list(rows))
+    out = list(rows)
     out[0] = "..................."
     out[1] = ".........OO.....OO."
     out[2] = ".........OBOOOOOBO."
@@ -100,9 +100,9 @@ SWAT_STRIKE = angry(SIT[:8]) + [
 
 
 # Held up by the scruff (dragged about): hanging below her head, legs dangling and tail down,
-# eyes half shut, limp and content. Swinging, her legs and tail trail behind the way she's
-# moved (moved right, they trail left).
-_HANGING = blink(SIT[:9])
+# ears up and eyes open, calm about it. Swinging, her legs and tail trail behind the way
+# she's moved (moved right, they trail left).
+_HANGING = SIT[:9]
 SCRUFF = _HANGING + [
     "...........ObBbO...",
     "..........OBBWBBO..",

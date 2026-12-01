@@ -186,9 +186,9 @@ const LAND_SETTLE: Duration = Duration::from_millis(110);
 /// settle there from wherever you took hold of her.
 const SCRUFF: (f64, f64) = (13.5, 0.5);
 const HOLD_SETTLE: f64 = 0.18;
-/// A flurry of swats between frantic leaps: three swipes, a wind-up and a strike each.
-const SWAT_LEN: Duration = Duration::from_millis(660);
-const SWAT_FRAME_MS: u128 = 110;
+/// A flurry of swats between frantic leaps: two quick swipes, a wind-up and a strike each.
+const SWAT_LEN: Duration = Duration::from_millis(340);
+const SWAT_FRAME_MS: u128 = 85;
 const HEART_LEN: f64 = 1.4;
 const DUST_LEN: f64 = 0.45;
 const AWAY_SECS: f64 = 300.0;
@@ -4481,9 +4481,9 @@ mod tests {
                 }
             }
         }
-        assert!(leaps >= 3, "leap after leap: {leaps}");
+        assert!(leaps >= 5, "leap after leap: {leaps}");
         assert!(sides.windows(2).skip(1).all(|p| p[0] != p[1]), "from one side of the pointer to the other: {sides:?}");
-        assert!(swats > 60 && lunges > 20, "a flurry of swats between leaps: {swats} frames, {lunges} lunging");
+        assert!(swats > 40 && lunges > 15, "a flurry of swats between leaps: {swats} frames, {lunges} lunging");
         assert!(facing, "she swats at it, facing it");
         // it's time: she stops
         for _ in 0..80 {
