@@ -1307,6 +1307,36 @@ pub fn menu_left_count(n: usize, cat: (f64, f64), area: (f64, f64), d: f64, gap:
     left
 }
 
+/// Which side of her the menu's row is on: under or over her, or either side of her (this
+/// many on her left).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuSide {
+    pub above: bool,
+    pub beside: Option<usize>,
+}
+
+/// Her menu turning to her other side: how long each bubble takes, and how far behind the
+/// one before it each starts.
+const TURN_LEN: f64 = 0.38;
+const TURN_STAGGER: f64 = 0.03;
+
+/// A bubble going round `about` from `from` to `to` (`k`: 0 to 1), the way a wheel turns,
+/// on its own side of her: one on her left goes round her left, one on her right round
+/// her right, so the row keeps its order.
+pub fn orbit(from: (f64, f64), to: (f64, f64), about: (f64, f64), k: f64) -> (f64, f64) {
+    use std::f64::consts::{PI, TAU};
+    let polar = |p: (f64, f64)| ((p.1 - about.1).atan2(p.0 - about.0), (p.0 - about.0).hypot(p.1 - about.1));
+    let ((a0, r0), (a1, r1)) = (polar(from), polar(to));
+    let left = to.0 < about.0;
+    // the shorter way round, unless that's round her other side
+    let mut turn = (a1 - a0 + PI).rem_euclid(TAU) - PI;
+    if ((a0 + turn / 2.0).cos() < 0.0) != left {
+        turn -= turn.signum() * TAU;
+    }
+    let (a, r) = (a0 + turn * k, r0 + (r1 - r0) * k);
+    (about.0 + r * a.cos(), about.1 + r * a.sin())
+}
+
 /// Where place `s` (fractional while one slides) goes when her menu is either side of her
 /// (`cat`: her x and width).
 pub fn beside_x(s: f64, left: usize, cat: (f64, f64), d: f64, gap: f64) -> f64 {
@@ -2149,11 +2179,11 @@ mod win {
         hover: Option<(usize, Instant)>,
         pressed: Option<usize>,
         last_active: Instant,
-        /// Shown above her instead of below (no room under her).
-        above: bool,
-        /// Shown either side of her instead (with this many on her left): her chat is on one
-        /// side of her and there's no room on the other.
-        beside: Option<usize>,
+        /// Which side of her the row is on.
+        side: MenuSide,
+        /// Moving to that side from another (it was there, since then): each bubble goes round
+        /// her, on its own side of her, to its new place (see `orbit`).
+        turning: Option<(MenuSide, Instant)>,
         /// How "hovered" each bubble is, 0..1, eased toward the pointer's closeness.
         hov: Vec<f64>,
         /// The extra bubbles shown this time (fixed while the menu is out).
@@ -2658,22 +2688,28 @@ mod win {
             now - self.fade_from.1 < Duration::from_millis(if self.leaving.is_some() { 720 } else { 320 })
         }
 
-        fn open_menu(&mut self, now: Instant) {
-            if self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false) {
-                return;
-            }
+        /// Which side of her the menu's row goes on: the other side of her from her open chat
+        /// (or a site's page), never over it, or either side of her when there's no room
+        /// there; otherwise under her, or over her when there's no room under her.
+        fn menu_side(&self, shown: usize) -> MenuSide {
             let (cx, cy, cw, ch) = self.cat_box;
             let (ui, a) = (self.ui(), self.area);
             let d = MENU_D * ui;
             let room_below = (cy + ch) as f64 + 10.0 * ui + d + 20.0 * ui <= a.y + a.h;
             let room_above = cy as f64 - 8.0 * ui - d - 20.0 * ui >= a.y;
-            // the other side of her from her open chat (or a site's page), never over it;
-            // either side of her when there's no room there
             let (above, beside_her) = match self.carried_above.filter(|_| self.inputs.chat_open) {
                 Some(true) => (false, !room_below),
                 Some(false) => (true, !room_above),
                 None => (!room_below, false),
             };
+            let beside = beside_her.then(|| menu_left_count(shown, (cx as f64, cw as f64), (a.x, a.w), d, 10.0 * ui));
+            MenuSide { above, beside }
+        }
+
+        fn open_menu(&mut self, now: Instant) {
+            if self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false) {
+                return;
+            }
             if self.orca_icon.is_none() {
                 let exe = self.shared.orca_exe.lock().ok().and_then(|o| o.clone());
                 self.orca_icon = Some(exe.and_then(|e| app_icon(&e)));
@@ -2698,15 +2734,15 @@ mod win {
             for (place, &item) in order.iter().enumerate() {
                 slot[item] = place as f64;
             }
-            let beside = beside_her.then(|| menu_left_count(order.len(), (cx as f64, cw as f64), (a.x, a.w), d, 10.0 * ui));
+            let side = self.menu_side(order.len());
             self.menu = Some(Menu {
                 since: now,
                 closing: None,
                 hover: None,
                 pressed: None,
                 last_active: now,
-                above,
-                beside,
+                side,
+                turning: None,
                 hov: vec![0.0; n],
                 extra,
                 hov_at: now,
@@ -3220,13 +3256,21 @@ mod win {
                 Some(Over::Pill { text, .. }) => text.to_string(),
                 None => String::new(),
             };
+            // the row's side follows her chat opening or closing: it turns round her to it
+            if let Some(shown) = self.menu.as_ref().filter(|m| m.closing.is_none() && m.drag.is_none()).map(|m| m.order.len()) {
+                let want = self.menu_side(shown);
+                if let Some(m) = self.menu.as_mut().filter(|m| m.side != want) {
+                    m.turning = Some((m.side, now));
+                    m.side = want;
+                }
+            }
             let menu_sig = self.menu.as_ref().map(|m| {
                 format!(
                     "{}|{:?}|{:?}|{:?}|{}",
                     ((now - m.since).as_secs_f64() * 120.0).min(200.0) as i32,
                     m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                     m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
-                    (m.pressed, m.hov.iter().chain(&m.slot).map(|h| (h * 200.0) as i32).collect::<Vec<_>>(), m.drag.as_ref().map(|g| (g.at.0 as i32, g.at.1 as i32))),
+                    (m.pressed, m.hov.iter().chain(&m.slot).map(|h| (h * 200.0) as i32).collect::<Vec<_>>(), m.drag.as_ref().map(|g| (g.at.0 as i32, g.at.1 as i32)), m.side, m.turning.map(|(_, t)| ((now - t).as_secs_f64() * 120.0) as i32)),
                     self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
                 )
             });
@@ -3348,13 +3392,26 @@ mod win {
                 let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + half + 8.0 * dpi, (a.x + a.w - half - 8.0 * dpi).max(a.x));
                 let c = (shown as f64 - 1.0) / 2.0;
                 m.places = (0..shown)
-                    .map(|p| match m.beside {
+                    .map(|p| match m.side.beside {
                         Some(left) => beside_x(p as f64, left, (cx as f64, cw as f64), d, gap),
                         None => mid + (p as f64 - c) * (d + gap),
                     })
                     .collect();
-                let row_y = if m.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
+                // where place `s` is with the row on `side`: under or over her in a gentle arc
+                // (the middle bubbles a little further out), or either side of her, level
+                let home_on = |side: MenuSide, s: f64| {
+                    let u_ = if c > 0.0 { (s - c) / c } else { 0.0 };
+                    let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
+                    let row_y = if side.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
+                    match side.beside {
+                        Some(left) => (beside_x(s, left, (cx as f64, cw as f64), d, gap), cy as f64 + ch as f64 * 0.55),
+                        None => (mid + (s - c) * (d + gap), row_y + if side.above { -out } else { out }),
+                    }
+                };
                 let origin = (cx as f64 + cw as f64 / 2.0, cy as f64 + ch as f64 / 2.0);
+                if m.turning.is_some_and(|(_, t)| reduced || (now - t).as_secs_f64() > TURN_LEN + TURN_STAGGER * shown as f64) {
+                    m.turning = None;
+                }
                 for i in 0..n {
                     // its place in the row (sliding, if the row is being rearranged)
                     let s = m.slot[i];
@@ -3363,14 +3420,12 @@ mod win {
                         btns.push(Btn { cx: -1e9, cy: -1e9, r: 0.0, scale: 0.0, opacity: 0.0, hov: 0.0 });
                         continue;
                     };
-                    // a gentle arc around her: the middle bubbles sit a little further out
-                    let u_ = if c > 0.0 { (s - c) / c } else { 0.0 };
-                    let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
-                    let home = match m.beside {
-                        // either side of her, level with her
-                        Some(left) => (beside_x(s, left, (cx as f64, cw as f64), d, gap), cy as f64 + ch as f64 * 0.55),
-                        None => (mid + (s - c) * (d + gap), row_y + if m.above { -out } else { out }),
-                    };
+                    let mut home = home_on(m.side, s);
+                    // turning to her other side: round her, one after another
+                    if let Some((from, since)) = m.turning {
+                        let t = ((now - since).as_secs_f64() - place as f64 * TURN_STAGGER) / TURN_LEN;
+                        home = orbit(home_on(from, s), home, origin, smoothstep(t.clamp(0.0, 1.0)));
+                    }
                     // pop out of her one after another (left to right), tuck back in reverse
                     let (mut p, mut op) = if reduced {
                         (1.0, 1.0)
@@ -5005,6 +5060,28 @@ mod menu_order_tests {
         assert_eq!(nearest_place(&row, 100.0 + 61.0), 3);
         assert_eq!(nearest_place(&row, -500.0), 0);
         assert_eq!(nearest_place(&row, 101.0), 2);
+    }
+
+    #[test]
+    fn turning_to_her_other_side_each_bubble_goes_round_her_on_its_own_side() {
+        let her = (500.0, 400.0);
+        let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
+        // under her, left of her, to over her: round her left
+        let (from, to) = ((440.0, 450.0), (440.0, 350.0));
+        assert!(close(orbit(from, to, her, 0.0), from) && close(orbit(from, to, her, 1.0), to));
+        let halfway = orbit(from, to, her, 0.5);
+        assert!(halfway.0 < 440.0 && (halfway.1 - 400.0).abs() < 1.0, "out to her left: {halfway:?}");
+        // right of her: round her right
+        let halfway = orbit((560.0, 450.0), (560.0, 350.0), her, 0.5);
+        assert!(halfway.0 > 560.0, "out to her right: {halfway:?}");
+        // and back again the same way round
+        let back = orbit((440.0, 350.0), (440.0, 450.0), her, 0.5);
+        assert!(back.0 < 440.0, "{back:?}");
+        // always out round her, never through her
+        for k in 0..=20 {
+            let p = orbit(from, to, her, k as f64 / 20.0);
+            assert!((p.0 - her.0).hypot(p.1 - her.1) >= 70.0 - 1e-6, "{p:?}");
+        }
     }
 
     #[test]
