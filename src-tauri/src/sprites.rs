@@ -40,6 +40,8 @@ pub const SLEEP: Anim = Anim {
 pub const HELD: Anim = Anim {
     frames: &[
         include_bytes!("../sprites/held_0.png"),
+        include_bytes!("../sprites/held_1.png"),
+        include_bytes!("../sprites/held_2.png"),
     ],
 };
 

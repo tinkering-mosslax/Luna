@@ -113,6 +113,15 @@ impl World {
     }
 }
 
+/// Held up: where she was taken hold of (the pointer, from her top-left), since when, and
+/// where the pointer is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hold {
+    grab: (f64, f64),
+    since: Instant,
+    at: (f64, f64),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Jump {
     from: (f64, f64),
@@ -173,6 +182,10 @@ const EAR_LEN: Duration = Duration::from_millis(260);
 const HOP_LEN: f64 = 0.5;
 /// How long the one-pixel settle after a landing lasts.
 const LAND_SETTLE: Duration = Duration::from_millis(110);
+/// Held up: where her scruff is (sprite pixels, facing right), and how long she takes to
+/// settle there from wherever you took hold of her.
+const SCRUFF: (f64, f64) = (13.5, 0.5);
+const HOLD_SETTLE: f64 = 0.18;
 /// A flurry of swats between frantic leaps: three swipes, a wind-up and a strike each.
 const SWAT_LEN: Duration = Duration::from_millis(660);
 const SWAT_FRAME_MS: u128 = 110;
@@ -221,6 +234,10 @@ pub struct Brain {
     frantic_side: f64,
     /// ...and between leaps, a flurry of swats at it, starting then.
     swat_since: Option<Instant>,
+    /// Held up by the scruff: see `hold`.
+    hold: Option<Hold>,
+    /// How fast she's being swung sideways while held (smoothed): her legs trail behind.
+    swing: f64,
     /// Petting: strokes back and forth over her, and when she was last stroked.
     strokes: u32,
     stroke_dir: f64,
@@ -299,6 +316,8 @@ impl Brain {
             frantic_until: None,
             frantic_side: 1.0,
             swat_since: None,
+            hold: None,
+            swing: 0.0,
             strokes: 0,
             stroke_dir: 0.0,
             stroke_travel: 0.0,
@@ -454,6 +473,14 @@ impl Brain {
         matches!(self.motion, Motion::Held)
     }
 
+    /// Held: hanging still (0), or swung so her legs trail left (1) or right (2), on screen
+    /// (the frames are drawn facing right; she may be facing left).
+    fn swing_frame(&self, w: &World) -> usize {
+        let fast = 120.0 * w.dpi;
+        let trail_left = if self.swing > fast { true } else if self.swing < -fast { false } else { return 0 };
+        if trail_left != self.left { 1 } else { 2 }
+    }
+
     /// Something's nearly due: she leaps at the pointer and swats at it for `secs` (or
     /// until you click her, open her chat, or pick her up).
     pub fn frantic(&mut self, now: Instant, secs: f64) {
@@ -496,6 +523,14 @@ impl Brain {
         Some(Moment::PickedUp)
     }
 
+    /// Being carried: the pointer is at `at`. She hangs from it by her scruff (the back of
+    /// her neck), easing there from wherever you took hold of her.
+    pub fn hold(&mut self, now: Instant, at: (f64, f64)) {
+        let grab = (at.0 - self.pos.0, at.1 - self.pos.1);
+        let h = self.hold.get_or_insert(Hold { grab, since: now, at });
+        h.at = at;
+    }
+
     pub fn drop_at(&mut self, now: Instant, w: &World) {
         // Let go right above a window's top edge → she sits on it.
         // Anywhere else she simply stays where you put her.
@@ -518,6 +553,8 @@ impl Brain {
 
     /// Let go while moving: a quick flick sends her gliding; a gentle release just drops her.
     pub fn release(&mut self, now: Instant, w: &World, velocity: (f64, f64)) {
+        self.hold = None;
+        self.swing = 0.0;
         let speed = velocity.0.hypot(velocity.1);
         if speed > 450.0 * w.dpi {
             let cap = 2600.0 * w.dpi;
@@ -991,6 +1028,19 @@ impl Brain {
             Motion::Held | Motion::Still => {}
         }
 
+        // Held up by the scruff: under the pointer, and swinging as she's carried.
+        if let (Motion::Held, Some(h)) = (self.motion, self.hold) {
+            let px = w.size.0 / SPRITE_W as f64;
+            let scruff = ((if self.left { SPRITE_W as f64 - SCRUFF.0 } else { SCRUFF.0 }) * px, SCRUFF.1 * px);
+            let k = smoothstep((now - h.since).as_secs_f64() / HOLD_SETTLE);
+            let off = (h.grab.0 + (scruff.0 - h.grab.0) * k, h.grab.1 + (scruff.1 - h.grab.1) * k);
+            let was = self.pos.0;
+            self.pos = (h.at.0 - off.0, h.at.1 - off.1);
+            if dt > 0.0 {
+                self.swing += ((self.pos.0 - was) / dt - self.swing) * (dt * 10.0).min(1.0);
+            }
+        }
+
         // Frantic: something's nearly due. She leaps to the pointer, swats at it angrily, a
         // flurry, then leaps to its other side and swats again, until it's time (pointing at
         // her, she waits to be clicked).
@@ -1056,7 +1106,8 @@ impl Brain {
         let swat = self.swat_since.filter(|t| matches!(self.motion, Motion::Still) && now - *t < SWAT_LEN).map(|t| ((now - t).as_millis() / SWAT_FRAME_MS) as usize % 2);
         let (anim_id, index, mut dy) = match self.motion {
             _ if swat.is_some() => (AnimId::Swat, swat.unwrap_or(0), 0.0),
-            Motion::Held | Motion::Glide { .. } => (AnimId::Held, 0, 0.0),
+            Motion::Held => (AnimId::Held, self.swing_frame(w), 0.0),
+            Motion::Glide { .. } => (AnimId::Held, 0, 0.0),
             Motion::Crouch { .. } => (AnimId::Sit, 0, px),
             Motion::Jump(_) => (AnimId::Walk, 0, 0.0),
             Motion::Walk { .. } => (AnimId::Walk, ((self.walked / (3.0 * px)) as usize) % anim(AnimId::Walk).frames.len().max(1), 0.0),
@@ -1134,8 +1185,8 @@ impl Brain {
         if self.status(i).is_some() {
             return ms(110);
         }
-        if self.frantic_until.is_some() {
-            return ms(16); // leaping and swatting: every frame
+        if self.frantic_until.is_some() || self.is_held() {
+            return ms(16); // leaping and swatting, or swinging from your pointer: every frame
         }
         let mut next = self.next_decision.min(self.next_blink).min(self.next_ear);
         for t in [self.blink_until, self.ear_until].into_iter().flatten() {
@@ -3597,7 +3648,7 @@ mod win {
                             return false;
                         }
                     }
-                    if let Some((p0, w0)) = s.pressed {
+                    if let Some((p0, _)) = s.pressed {
                         let (dx, dy) = ((pt.x - p0.x) as f64, (pt.y - p0.y) as f64);
                         if !s.dragging && dx.hypot(dy) >= 8.0 {
                             s.dragging = true;
@@ -3606,8 +3657,8 @@ mod win {
                             }
                         }
                         if s.dragging {
-                            // 1:1 from where you grabbed her
-                            s.brain.pos = (w0.0 + dx, w0.1 + dy);
+                            // she hangs from the pointer by her scruff
+                            s.brain.hold(now, (pt.x as f64, pt.y as f64));
                             s.drag_trail.push((now, pt.x as f64, pt.y as f64));
                             let cutoff = now - Duration::from_millis(120);
                             s.drag_trail.retain(|(t, _, _)| *t >= cutoff);
@@ -4444,6 +4495,57 @@ mod tests {
         b.frantic(now, 6.0);
         b.tick(now + Duration::from_millis(16), &Inputs { chat_open: true, ..i }, &w);
         assert!(!b.is_frantic());
+    }
+
+    #[test]
+    fn carried_she_hangs_by_her_scruff_and_swings_as_you_move() {
+        let t0 = Instant::now();
+        let i = inputs();
+        let w = world(None, None);
+        let px = w.size.0 / SPRITE_W as f64;
+        let mut b = Brain::new((800.0, 500.0), t0, 2);
+        b.left = false;
+        // taken hold of by her bottom-left: she eases round until her scruff is under it
+        b.start_drag(t0);
+        let grab = (810.0, 550.0);
+        b.hold(t0, grab);
+        let mut now = t0 + Duration::from_millis(16);
+        b.tick(now, &i, &w);
+        assert!((b.pos.0 - 800.0).abs() < 8.0, "no jump at first: {:?}", b.pos);
+        for _ in 0..20 {
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &w);
+        }
+        let scruff = (b.pos.0 + SCRUFF.0 * px, b.pos.1 + SCRUFF.1 * px);
+        assert!((scruff.0 - grab.0).abs() < 0.5 && (scruff.1 - grab.1).abs() < 0.5, "her scruff under the pointer: {scruff:?}");
+        let v = b.view(now, &i, &w);
+        assert_eq!((v.anim, v.index), (AnimId::Held, 0), "hanging still");
+        // carried quickly to the right: her legs trail left
+        let mut x = grab.0;
+        for _ in 0..8 {
+            now += Duration::from_millis(16);
+            x += 12.0;
+            b.hold(now, (x, grab.1));
+            b.tick(now, &i, &w);
+        }
+        assert_eq!(b.view(now, &i, &w).index, 1, "legs trailing behind");
+        // ...to the left: the other way
+        for _ in 0..12 {
+            now += Duration::from_millis(16);
+            x -= 12.0;
+            b.hold(now, (x, grab.1));
+            b.tick(now, &i, &w);
+        }
+        assert_eq!(b.view(now, &i, &w).index, 2);
+        // still again: she settles
+        for _ in 0..30 {
+            now += Duration::from_millis(16);
+            b.tick(now, &i, &w);
+        }
+        assert_eq!(b.view(now, &i, &w).index, 0, "hanging still again");
+        // let go: no longer held
+        b.release(now, &w, (0.0, 0.0));
+        assert!(b.hold.is_none() && !b.is_held());
     }
 
     #[test]

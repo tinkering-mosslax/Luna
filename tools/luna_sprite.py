@@ -99,6 +99,36 @@ SWAT_STRIKE = angry(SIT[:8]) + [
 ]
 
 
+# Held up by the scruff (dragged about): hanging below her head, legs dangling and tail down,
+# eyes half shut, limp and content. Swinging, her legs and tail trail behind the way she's
+# moved (moved right, they trail left).
+_HANGING = blink(SIT[:9])
+SCRUFF = _HANGING + [
+    "...........ObBbO...",
+    "..........OBBWBBO..",
+    "..........ObBWBbO..",
+    "........OOOBBBBBO..",
+    "........OSOCO.OCO..",
+    ".........OOOO.OO...",
+]
+SCRUFF_TRAIL_LEFT = _HANGING + [
+    "...........ObBbO...",
+    "..........OBBWBBO..",
+    ".........ObBWBbO...",
+    ".......OOOBBBBBO...",
+    ".......OSOCO.OCO...",
+    "........OOOO.OO....",
+]
+SCRUFF_TRAIL_RIGHT = _HANGING + [
+    "...........ObBbO...",
+    "..........OBBWBBO..",
+    "...........ObBWBbO.",
+    ".........OOOBBBBBO.",
+    ".........OSOCO.OCO.",
+    "..........OOOO.OO..",
+]
+
+
 # ---------------------------------------------------------------- black cat
 # Same build, black coat, blue eyes.
 BLACK_PAL = {
@@ -161,7 +191,7 @@ def render(rows, scale, pal=None):
     return img
 
 
-FRAMES = [("sit", SIT), ("blink", blink(SIT)), ("walk 1", WALK1), ("walk 2", WALK2), ("sleep", SLEEP), ("swat 1", SWAT_WIND), ("swat 2", SWAT_STRIKE)]
+FRAMES = [("sit", SIT), ("blink", blink(SIT)), ("walk 1", WALK1), ("walk 2", WALK2), ("sleep", SLEEP), ("swat 1", SWAT_WIND), ("swat 2", SWAT_STRIKE), ("held", SCRUFF)]
 
 
 def sheet(out):
@@ -199,7 +229,7 @@ def luna_frames():
         "EAR": [to_black(ear_twitch(SIT))],
         "WALK": [to_black(WALK1), to_black(WALK2)],
         "SLEEP": [to_black(SLEEP, eyes=False)],
-        "HELD": [to_black(WALK2)],
+        "HELD": [to_black(SCRUFF), to_black(SCRUFF_TRAIL_LEFT), to_black(SCRUFF_TRAIL_RIGHT)],
         "SWAT": [to_black(SWAT_WIND), to_black(SWAT_STRIKE)],
     }
 
