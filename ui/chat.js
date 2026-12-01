@@ -1397,139 +1397,306 @@
     li.querySelector("button").onclick = onRemove;
     ul.append(li);
   }
-  // Every bubble in her menu, in her order: Chat and Orca can be taken out (and put back),
-  // yours removed; Settings always stays, so you can get back here.
+  // ---------- her bubbles ----------
+  // Settings shows her menu as it is: her bubbles in her order, with the same pictures
+  // (bubble_looks: hers, or a site's, an app's or a kind's own, in her line style), the ones
+  // taken out faded, and + at the end. Drag one to move it. Tap one to see what it is (and
+  // take it out, or remove it). + is a gallery of what a bubble can be (a website, an app, a
+  // folder, a to-do list, any kind you made); each then asks just the one thing it needs.
   let hiddenBubbles = [];
-  function renderShortcuts() {
-    const ul = $("shortcut-list");
-    ul.innerHTML = "";
-    const builtIn = [
-      { key: "chat", name: "Chat" },
-      { key: "orca", name: "Orca" },
-      { key: "settings", name: "Settings", fixed: true },
-    ];
-    // (a kind: what it is, and where its file is, in short; a link: where it goes)
-    const sub = (sc) => (sc.kind ? [kindOf(sc.kind) && kindOf(sc.kind).name, shortPath(sc.target)].filter(Boolean).join(" · ") : sc.name ? sc.target : "");
-    const all = builtIn.concat(shortcuts.map((sc) => ({ key: sc.target, name: sc.name || sc.target, sub: sub(sc), sc })));
-    const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
-    const ordered = order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
-    for (const b of ordered) {
-      const out = !b.sc && hiddenBubbles.includes(b.key);
-      const li = document.createElement("li");
-      li.className = "bubble-row" + (out ? " out" : "");
-      li.innerHTML = `<span class="bubble-name"><span></span><small></small></span>`;
-      li.querySelector(".bubble-name > span").textContent = b.name;
-      const small = li.querySelector("small");
-      small.textContent = out ? "Not in her menu" : b.sub || "";
-      small.hidden = !small.textContent;
-      li.title = b.sub || b.name;
-      if (out) {
-        const add = document.createElement("button");
-        add.className = "btn tiny";
-        add.textContent = "Add back";
-        add.addEventListener("click", () => setHidden(b.key, false));
-        li.append(add);
-      } else if (!b.fixed) {
-        const rm = document.createElement("button");
-        rm.className = "icon-btn";
-        rm.setAttribute("aria-label", `Remove ${b.name}`);
-        rm.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-        rm.addEventListener("click", () => {
-          if (b.sc) {
-            shortcuts = shortcuts.filter((x) => x !== b.sc);
-            renderShortcuts();
-            saveShortcuts();
-          } else setHidden(b.key, true);
-        });
-        li.append(rm);
-      }
-      ul.append(li);
-    }
-    const full = shortcuts.length >= maxShortcuts();
-    $("shortcut-form").classList.toggle("full", full);
-    $("shortcut-cap").textContent = full ? "That's the most she can hold" : `Up to ${maxShortcuts()} of your own. Hold one by Luna to move it.`;
-  }
-  // Adding a bubble: first what it is (a link: an app, a folder, a site; or one of the
-  // kinds of bubble: a to-do list…, see ui/kinds/), then what the fields under it ask for
-  // that. A new kind is made by asking an agent ("Make your own").
-  let kindsHere = { kinds: [], folder: "" };
-  let adding = ""; // what's being added: "" a link, or a kind's id
+  let looks = { yours: [], orca: null };
+  let kindsHere = { kinds: [], keepIn: "", folder: "" };
+  let keepIn = ""; // where a new kind of bubble keeps its file ("": Luna's usual folder)
+  let showing = null; // in the card: a bubble's key, "add" (the gallery), or "add:<what>"
   const kindOf = (id) => kindsHere.kinds.find((k) => k.id === id);
-  async function loadKinds() {
-    try {
-      kindsHere = (await invoke("list_kinds")) || kindsHere;
-    } catch (_) {}
-    chooseKind(kindOf(adding) ? adding : "");
-    renderShortcuts();
-  }
-  function renderKindPills() {
-    const pill = (label, id) => {
-      const b = document.createElement("button");
-      b.setAttribute("role", "radio");
-      b.setAttribute("aria-checked", String(adding === id));
-      b.textContent = label;
-      b.addEventListener("click", () => chooseKind(id));
-      return b;
-    };
-    const make = document.createElement("button");
-    make.className = "make";
-    make.title = "Ask an agent to make a new kind of bubble";
-    make.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Make your own';
-    make.addEventListener("click", makeKind);
-    $("kind-pills").replaceChildren(pill("Link", ""), ...kindsHere.kinds.map((k) => pill(k.name, k.id)), make);
-  }
-  // The fields follow what it is. A link: its name, and where it goes. A kind: just its
-  // name; its file is named after it, kept in Documents › Luna (or wherever you choose).
-  let keepIn = ""; // the folder a new kind of bubble's file goes in ("": Luna's usual one)
   const sepOf = (p) => (p.includes("\\") ? "\\" : "/");
   // "C:\Users\me\Documents\Luna" -> "Documents › Luna"
   const shortPath = (p) => String(p || "").split(/[\\/]/).filter(Boolean).slice(-2).join(" › ");
-  function chooseKind(id) {
-    const name = $("new-shortcut-name"), target = $("new-shortcut-target");
-    const was = kindOf(adding), k = kindOf(id);
-    if (was && name.value === was.name) name.value = "";
-    adding = k ? id : "";
-    if (k && !name.value) name.value = k.name;
-    target.hidden = !!k;
-    const dir = keepIn || kindsHere.keepIn || "";
-    $("keep-line").hidden = !k || !dir;
-    $("keep-line").querySelector("span").textContent = `Kept in ${shortPath(dir)}`;
-    $("keep-line").title = dir;
-    renderKindPills();
+  const BUBBLE_ICON = {
+    chat: '<svg viewBox="0 0 24 24"><path d="M5 7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6a2.5 2.5 0 0 1-2.5 2.5H11l-4 3.5v-3.5h.5A2.5 2.5 0 0 1 5 13Z"/><path d="M9 10h.01M12 10h.01M15 10h.01"/></svg>',
+    orca: '<svg viewBox="0 0 24 24"><path d="M3.5 15.5c3.5.5 6-1.5 7.5-6.5 1 3.5 3 6 9.5 6.5"/><path d="M3.5 15.5c4 2.5 12 2.5 17 0"/></svg>',
+    settings: '<svg viewBox="0 0 24 24"><path d="M5 8h14M5 16h14"/><circle cx="9" cy="8" r="2.2"/><circle cx="15" cy="16" r="2.2"/></svg>',
+    globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16"/></svg>',
+    folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg>',
+    open: '<svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="3.5"/><path d="M10 14l4-4M10.5 10H14v3.5"/></svg>',
+    add: '<svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg>',
+  };
+  // a bubble's face: her line-style picture of it, or one of hers
+  const face = (glyph, icon) => (glyph ? `<i class="glyph" style="--g:url('${glyph}')"></i>` : BUBBLE_ICON[icon] || BUBBLE_ICON.open);
+
+  // what a bubble of yours is, in words: "Website · music.youtube.com", "To-do list · Luna › Groceries.md"
+  function whatItIs(sc, look) {
+    if (sc.kind) return [kindOf(sc.kind) ? kindOf(sc.kind).name : "", shortPath(sc.target)].filter(Boolean).join(" · ");
+    const t = sc.target.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const kind = look && look.icon === "globe" ? "Website" : look && look.icon === "folder" ? "Folder" : "App";
+    return `${kind} · ${kind === "Folder" ? shortPath(sc.target) : t}`;
   }
-  // its file: named after it (made safe for a file name), and not one another bubble keeps
-  function fileFor(k, name) {
-    const dir = keepIn || kindsHere.keepIn, sep = sepOf(dir);
-    const base = (name || k.name).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() || k.name;
-    for (let n = 1; ; n++) {
-      const path = `${dir}${sep}${n > 1 ? `${base} ${n}` : base}${k.ext}`;
-      if (!shortcuts.some((s) => s.target.toLowerCase() === path.toLowerCase())) return path;
+  const nameOf = (sc) => sc.name || (sc.kind ? kindOf(sc.kind) && kindOf(sc.kind).name : "") || sc.target.replace(/^https?:\/\/(www\.)?/, "").split(/[\\/]/).filter(Boolean).pop() || sc.target;
+
+  // every bubble, in her order: Chat, Orca and Settings, and yours
+  function bubbles() {
+    const all = [
+      { key: "chat", name: "Chat", icon: "chat", about: "The chat with your agents" },
+      { key: "orca", name: "Orca", icon: "orca", glyph: looks.orca, about: "Opens Orca on the worktree you're in" },
+      { key: "settings", name: "Settings", icon: "settings", fixed: true, about: "Always in her menu, so you can get back here" },
+    ].concat(shortcuts.map((sc, i) => ({ key: sc.target, name: nameOf(sc), sc, icon: (looks.yours[i] || {}).icon || "open", glyph: (looks.yours[i] || {}).glyph, about: whatItIs(sc, looks.yours[i]) })));
+    const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
+    return order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
+  }
+  const full = () => shortcuts.length >= maxShortcuts();
+
+  function renderShortcuts() {
+    const row = $("menu-row");
+    const items = bubbles().map((b) => {
+      const li = document.createElement("li");
+      li.className = "mb" + (!b.sc && hiddenBubbles.includes(b.key) ? " out" : "");
+      li.dataset.key = b.key;
+      li.innerHTML = `<button class="mb-face" aria-pressed="${showing === b.key}">${face(b.glyph, b.icon)}</button><span class="mb-name"></span>`;
+      li.querySelector(".mb-name").textContent = b.name;
+      li.querySelector("button").setAttribute("aria-label", b.name);
+      li.querySelector("button").title = b.name;
+      holdToMove(li, () => show(showing === b.key ? null : b.key));
+      return li;
+    });
+    if (!full()) {
+      const add = document.createElement("li");
+      add.className = "mb add";
+      add.innerHTML = `<button class="mb-face" aria-label="Add a bubble" title="Add a bubble" aria-pressed="${String(showing || "").startsWith("add")}">${BUBBLE_ICON.add}</button><span class="mb-name">Add</span>`;
+      add.querySelector("button").addEventListener("click", () => show(String(showing || "").startsWith("add") ? null : "add"));
+      items.push(add);
     }
+    row.replaceChildren(...items);
+    $("shortcut-cap").textContent = full() ? "That's the most she can hold. Remove one to add another." : "Drag one to move it. Tap one to see it.";
+    renderCard();
   }
-  $("keep-change").addEventListener("click", async () => {
+  function show(what) {
+    showing = what;
+    renderShortcuts();
+    const card = $("bubble-card"), first = card.querySelector("input");
+    if (first) first.focus({ preventScroll: true });
+    if (what) card.scrollIntoView({ block: "nearest", behavior: reduced.matches ? "auto" : "smooth" });
+  }
+
+  // ---------- the card: one bubble, or adding one ----------
+  function renderCard() {
+    const card = $("bubble-card");
+    const b = showing && !showing.startsWith("add") && bubbles().find((x) => x.key === showing);
+    if (showing && !showing.startsWith("add") && !b) showing = null;
+    card.hidden = !showing;
+    if (!showing) return card.replaceChildren();
+    card.classList.remove("in");
+    void card.offsetWidth;
+    card.classList.add("in");
+    if (b) return card.replaceChildren(...bubbleCard(b));
+    if (showing === "add") return card.replaceChildren(...gallery());
+    card.replaceChildren(...addStep(showing.slice(4)));
+  }
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  function button(text, cls, act) {
+    const e = el("button", cls, text);
+    e.addEventListener("click", act);
+    return e;
+  }
+  // a bubble: its name, what it is, and what can be done with it
+  function bubbleCard(b) {
+    const out = !b.sc && hiddenBubbles.includes(b.key);
+    const head = el("div", "card-head");
+    head.append(el("strong", "", b.name), el("small", "", out ? "Not in her menu" : b.about));
+    const acts = el("div", "card-acts");
+    if (b.sc) {
+      acts.append(button("Remove", "btn tiny", () => {
+        shortcuts = shortcuts.filter((x) => x !== b.sc);
+        showing = null;
+        renderShortcuts();
+        saveShortcuts();
+      }));
+    } else if (!b.fixed) acts.append(button(out ? "Put back" : "Take out", "btn tiny", () => setHidden(b.key, !out)));
+    return [head, acts];
+  }
+  // + : what a bubble can be
+  function gallery() {
+    const tiles = [
+      { what: "web", name: "Website", about: "A site, working inside Luna", icon: "globe" },
+      { what: "app", name: "App", about: "Opens a program", icon: "open" },
+      { what: "folder", name: "Folder", about: "What's in it, newest first", icon: "folder" },
+      ...kindsHere.kinds.map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: "open" })),
+    ];
+    const grid = el("div", "tiles");
+    for (const t of tiles) {
+      const b = el("button", "tile");
+      b.innerHTML = `<span class="tile-face">${face(t.glyph, t.icon)}</span><span class="tile-text"><strong></strong><small></small></span>`;
+      b.querySelector("strong").textContent = t.name;
+      b.querySelector("small").textContent = t.about;
+      b.addEventListener("click", () => (t.what === "folder" ? addFolderBubble() : show(`add:${t.what}`)));
+      grid.append(b);
+    }
+    const make = el("button", "tile make");
+    make.innerHTML = `<span class="tile-face">${BUBBLE_ICON.add}</span><span class="tile-text"><strong>Make your own</strong><small>Ask an agent for a new kind</small></span>`;
+    make.addEventListener("click", makeKind);
+    grid.append(make);
+    return [el("div", "card-head", "Add a bubble"), grid];
+  }
+  // the one thing each needs: a website's address, an app's name, a kind's name
+  function addStep(what) {
+    const k = what.startsWith("kind:") ? kindOf(what.slice(5)) : null;
+    const back = button("", "back-link", () => show("add"));
+    back.innerHTML = '<svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>';
+    back.setAttribute("aria-label", "Back");
+    const title = el("strong", "", k ? k.name : what === "web" ? "Website" : "App");
+    const head = el("div", "card-head row");
+    head.append(back, title);
+    const field = el("input", "field");
+    field.type = "text";
+    field.placeholder = k ? "Name" : what === "web" ? "Its address, like music.youtube.com" : "Its name, like Spotify, or where it is";
+    if (k) field.value = k.name;
+    field.setAttribute("aria-label", field.placeholder);
+    const add = button("Add", "btn primary", () => addBubble(what, k, field.value.trim()));
+    field.addEventListener("keydown", (e) => e.key === "Enter" && add.click());
+    const row = el("div", "card-form");
+    row.append(field, add);
+    const parts = [head, row];
+    if (k) {
+      // where its file is kept, quietly; Change: Windows' folder picker
+      const dir = keepIn || kindsHere.keepIn;
+      const line = el("p", "keep-line");
+      line.title = dir;
+      line.append(`Kept in ${shortPath(dir)} · `, button("Change", "link-btn", changeKeep));
+      parts.push(line);
+    }
+    return parts;
+  }
+  async function changeKeep() {
     let dir = null;
     try {
       dir = await invoke("pick_folder", { title: "Where it keeps its file" });
     } catch (_) {}
     if (dir) keepIn = dir;
-    chooseKind(adding);
-  });
-  $("btn-add-shortcut").addEventListener("click", () => {
-    const name = $("new-shortcut-name").value.trim();
-    const k = kindOf(adding);
-    const target = k ? fileFor(k, name) : $("new-shortcut-target").value.trim().replace(/^"|"$/g, "");
-    if (!target) return ($("shortcut-cap").textContent = "Add an app, folder or link");
-    if (shortcuts.length >= maxShortcuts()) return;
-    shortcuts.push(k ? { name: name || k.name, target, kind: k.id } : { name, target });
-    $("new-shortcut-target").value = "";
-    $("new-shortcut-name").value = "";
-    chooseKind("");
+    renderCard();
+  }
+  // a kind's file: named after it (made safe for a file name), not one another bubble keeps
+  function fileFor(k, name) {
+    const dir = keepIn || kindsHere.keepIn, sep = sepOf(dir);
+    const base = name.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() || k.name;
+    for (let n = 1; ; n++) {
+      const path = `${dir}${sep}${n > 1 ? `${base} ${n}` : base}${k.ext}`;
+      if (!shortcuts.some((s) => s.target.toLowerCase() === path.toLowerCase())) return path;
+    }
+  }
+  function addBubble(what, k, value) {
+    if (full() || (!k && !value)) return;
+    const target = value.replace(/^"|"$/g, "");
+    // (a website's address in full: "github.com" is https://github.com)
+    const address = what === "web" && !/^https?:\/\//i.test(target) ? `https://${target}` : target;
+    const sc = k ? { name: value || k.name, target: fileFor(k, value), kind: k.id } : { name: "", target: address };
+    shortcuts.push(sc);
+    showing = sc.target; // the card shows it: added
     renderShortcuts();
     saveShortcuts();
-  });
+  }
+  async function addFolderBubble() {
+    let dir = null;
+    try {
+      dir = await invoke("pick_folder", { title: "A folder for her bubble" });
+    } catch (_) {}
+    if (dir) addBubble("folder", null, dir);
+  }
+  async function loadKinds() {
+    try {
+      kindsHere = (await invoke("list_kinds")) || kindsHere;
+    } catch (_) {}
+    renderShortcuts();
+  }
+  async function loadLooks() {
+    try {
+      looks = (await invoke("bubble_looks")) || looks;
+    } catch (_) {}
+    renderShortcuts();
+  }
+
+  // Drag one along to move it (the others make room); a tap is a tap.
+  function holdToMove(li, tap) {
+    const btn = li.querySelector("button");
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const row = $("menu-row"), x0 = e.clientX, y0 = e.clientY;
+      let moving = false, grab = [0, 0];
+      btn.setPointerCapture(e.pointerId);
+      // where it sits (its own place in the row, without the drag's offset)
+      const middle = () => {
+        li.style.transform = "";
+        const r = li.getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      };
+      const move = (ev) => {
+        if (!moving && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+        if (!moving) {
+          const [mx, my] = middle();
+          grab = [x0 - mx, y0 - my];
+          li.classList.add("moving");
+        }
+        moving = true;
+        // the place it's over: before the bubble whose middle it's passed (where each one
+        // sits, not where it's drawn while it slides out of the way)
+        const box = row.getBoundingClientRect();
+        const others = [...row.querySelectorAll(".mb:not(.add)")].filter((x) => x !== li);
+        const before = others.find((o) => {
+          const left = box.left + o.offsetLeft - row.offsetLeft, top = box.top + o.offsetTop - row.offsetTop;
+          return ev.clientY < top + o.offsetHeight && (ev.clientY < top || ev.clientX < left + o.offsetWidth / 2);
+        });
+        const anchor = before || row.querySelector(".mb.add");
+        if (li.nextElementSibling !== anchor) slide(row, () => placeBefore(row, li, anchor));
+        // it follows the pointer, held where you took hold of it
+        const [mx, my] = middle();
+        li.style.transform = `translate(${ev.clientX - grab[0] - mx}px, ${ev.clientY - grab[1] - my}px)`;
+      };
+      let over = false;
+      const done = (ev) => {
+        if (over) return;
+        over = true;
+        btn.removeEventListener("pointermove", move);
+        btn.removeEventListener("pointerup", done);
+        btn.removeEventListener("pointercancel", done);
+        btn.removeEventListener("lostpointercapture", done);
+        if (!moving) return ev.type === "pointerup" && tap();
+        li.classList.remove("moving");
+        li.style.transform = "";
+        const order = [...row.querySelectorAll(".mb:not(.add)")].map((x) => x.dataset.key);
+        settings.menuOrder = order;
+        saveSettings({ menuOrder: order });
+      };
+      btn.addEventListener("pointermove", move);
+      btn.addEventListener("pointerup", done);
+      btn.addEventListener("pointercancel", done);
+      btn.addEventListener("lostpointercapture", done);
+    });
+  }
+  // `li` just before `anchor`: by moving the others round it, never it (moving the one held
+  // would let go of the pointer)
+  function placeBefore(row, li, anchor) {
+    const items = [...row.children], from = items.indexOf(li), to = anchor ? items.indexOf(anchor) : items.length;
+    if (to > from + 1) li.before(...items.slice(from + 1, to));
+    else if (to < from) li.after(...items.slice(to, from));
+  }
+  // the others slide to their new places (the one being moved follows the pointer)
+  function slide(row, change) {
+    const items = [...row.children].filter((x) => !x.classList.contains("moving"));
+    const was = new Map(items.map((x) => [x, x.getBoundingClientRect()]));
+    change();
+    for (const x of items) {
+      const a = was.get(x), b = x.getBoundingClientRect();
+      if (!a || (a.left === b.left && a.top === b.top)) continue;
+      x.animate([{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px)` }, { transform: "none" }], { duration: reduced.matches ? 0 : 180, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+    }
+  }
+
   // a new kind: the chat, with a start on asking for one (how they're made is beside them)
   async function makeKind() {
-    const sep = kindsHere.folder.includes("\\") ? "\\" : "/";
+    const sep = sepOf(kindsHere.folder);
     await present("chat");
     els.input.value = `Read ${kindsHere.folder}${sep}README.md, then make me a new kind of bubble for Luna: `;
     autosize();
@@ -1547,7 +1714,8 @@
   }
   // bubbles apply straight away: add one and it's on Luna the next time you click her
   async function saveShortcuts() {
-    if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) return;
+    // (then their pictures, as her menu has them now)
+    if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) return loadLooks();
     shortcuts = (settings.shortcuts || []).map((x) => ({ ...x }));
     renderShortcuts();
   }
@@ -1725,6 +1893,7 @@
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
     renderShortcuts();
     loadKinds();
+    loadLooks();
     renderCustomAgents();
     agentNote("Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.");
     els.settings.hidden = false;

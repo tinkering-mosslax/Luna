@@ -790,12 +790,52 @@ select option { color: #1d1d22; }
 .agent-pills button:disabled { opacity: 0.4; cursor: not-allowed; }
 .preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .btn.tiny { padding: 3px 9px; font-size: var(--fs-small); }
-#shortcut-form.full { display: none; }
-/* what a new bubble is: chips like the agents', over the fields for it */
-.item-form .kind-pills { flex: 1 1 100%; }
-.kind-pills .make { color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--hair); } /* an action, not a choice */
-.kind-pills .make svg { width: 12px; height: 12px; margin: 0 4px -1px -2px; }
-.keep-line { flex: 1 1 100%; margin: -2px 2px 0; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ---------- her bubbles (Settings): her menu as it is, and a card for the one you tapped ---------- */
+.group.bubbles { padding: 12px 8px 10px; }
+.menu-row { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 10px 2px; }
+.mb { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; touch-action: none; }
+/* her bubbles' faces: round, her line-style pictures in the text colour */
+.mb-face { width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; color: var(--text); background: var(--well); box-shadow: inset 0 0 0 1px var(--hair); cursor: pointer; transition: box-shadow 0.18s var(--move), transform 0.16s var(--move), opacity 0.2s var(--move); }
+.mb-face svg { width: 19px; height: 19px; }
+.mb-face:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+.mb-face:active { transform: scale(0.92); }
+.mb-face[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--text); }
+.glyph { width: 22px; height: 22px; background: currentColor; -webkit-mask: var(--g) center / contain no-repeat; mask: var(--g) center / contain no-repeat; }
+.mb-name { max-width: 100%; font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb.out .mb-face { opacity: 0.38; }
+.mb.add .mb-face { background: none; box-shadow: inset 0 0 0 1px var(--hair); color: var(--muted); border: 1px dashed var(--hair); }
+.mb.add .mb-face:hover { color: var(--text); }
+/* moving one: it lifts and follows the pointer; the others make room */
+.mb.moving { position: relative; z-index: 2; }
+.mb.moving .mb-face { transform: scale(1.1); box-shadow: inset 0 0 0 1.5px var(--text), var(--shadow); }
+.mb.moving .mb-name { opacity: 0; }
+
+.bubble-card { margin: 12px 2px 0; padding: 10px 10px; border-radius: 12px; background: var(--well); display: flex; flex-direction: column; gap: 9px; }
+.bubble-card.in { animation: card-in 0.22s var(--enter); }
+@keyframes card-in { from { opacity: 0; transform: translateY(-4px); } }
+.card-head { display: flex; flex-direction: column; gap: 1px; font-weight: 600; }
+.card-head small { font-weight: 500; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-head.row { flex-direction: row; align-items: center; gap: 4px; }
+.card-acts { display: flex; gap: 6px; }
+.card-form { display: flex; gap: 6px; align-items: center; }
+.card-form .field { flex: 1; min-width: 0; background: var(--surface); }
+.back-link { display: grid; place-items: center; width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.back-link:hover { color: var(--text); background: var(--hair); }
+.back-link svg { width: 14px; height: 14px; }
+/* adding one: what a bubble can be, as tiles */
+.tiles { display: grid; grid-template-columns: 1fr; gap: 4px; }
+.tile { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px 7px 7px; border: 0; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hair); color: var(--text); text-align: left; cursor: pointer; transition: box-shadow 0.18s var(--move), transform 0.16s var(--move); }
+.tile:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+.tile:active { transform: scale(0.97); }
+.tile-face { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--well); }
+.tile-face svg { width: 16px; height: 16px; }
+.tile-face .glyph { width: 18px; height: 18px; }
+.tile-text { min-width: 0; display: flex; flex-direction: column; }
+.tile-text strong { font-size: var(--fs-small); font-weight: 600; }
+.tile-text small { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile.make { background: none; box-shadow: inset 0 0 0 1px var(--hair); }
+.tile.make .tile-face { background: none; color: var(--muted); }
+.keep-line { margin: -3px 2px 0; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair); text-underline-offset: 2px; }
 .link-btn:hover { text-decoration-color: currentColor; }
 .group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */

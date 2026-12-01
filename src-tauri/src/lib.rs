@@ -1327,6 +1327,7 @@ pub fn run() {
             widget_host::widget_open_item,
             widget_host::widget_launch,
             widget_host::list_kinds,
+            widget_host::bubble_looks,
             widget_host::widget_read,
             widget_host::widget_write,
             widget_host::widget_stamp,

@@ -6,37 +6,100 @@
 use super::*;
 use widgets::{resolve_shortcut, widget_of, TargetKind};
 
+/// How a bubble you added looks in her menu: its own picture (a site's icon, an app's, a
+/// kind's), or one of hers (a globe, a folder, "open") until it has one.
+#[cfg(windows)]
+fn bubble_look(app: &AppHandle, s: &config::Shortcut) -> cat_native::ShortcutBubble {
+    use cat_native::{Icon, ShortcutBubble};
+    // a kind: its icon.png (see kinds.rs)
+    if !s.kind.is_empty() {
+        return ShortcutBubble { icon: Icon::Open, picture: kinds::icon(&s.kind), ..Default::default() };
+    }
+    match resolve_shortcut(s) {
+        // programs and installed apps show their own icon (in her line style)
+        TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
+        TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
+        // a site: its own icon (fetched the first time), a globe until it arrives
+        TargetKind::Web(url) => {
+            let picture = widgets::icon_path(&url).filter(|p| p.is_file());
+            if picture.is_none() {
+                fetch_icon_later(app, &url);
+            }
+            ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
+        }
+        TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
+    }
+}
+
 /// Hand Luna the bubbles you added (and the apps whose icons to show on them).
 #[allow(unused_variables)]
 pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     let list = &cfg.shortcuts;
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
-        use cat_native::{Icon, ShortcutBubble};
-        let look = |s: &config::Shortcut| {
-            // a kind: its own picture (its icon.png: see kinds.rs)
-            if !s.kind.is_empty() {
-                return ShortcutBubble { icon: Icon::Open, picture: kinds::icon(&s.kind), ..Default::default() };
-            }
-            match resolve_shortcut(s) {
-                // programs and installed apps show their own icon (in her line style)
-                TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
-                TargetKind::Folder => ShortcutBubble { icon: Icon::Folder, ..Default::default() },
-                // a site: its own icon (fetched the first time), a globe until it arrives
-                TargetKind::Web(url) => {
-                    let picture = widgets::icon_path(&url).filter(|p| p.is_file());
-                    if picture.is_none() {
-                        fetch_icon_later(app, &url);
-                    }
-                    ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
-                }
-                TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
-            }
-        };
-        n.set_shortcuts(list.iter().map(look).collect());
+        n.set_shortcuts(list.iter().map(|s| bubble_look(app, s)).collect());
         n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
         n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
     }
+}
+
+/// Her bubbles as Settings shows them, looking as they do in her menu: for each of yours,
+/// its glyph (her line-style picture of it, a PNG) or, until it has one, which of hers it
+/// shows ("globe", "folder", "open"); and Orca's glyph, from its own icon.
+#[tauri::command]
+pub(crate) fn bubble_looks(app: AppHandle) -> serde_json::Value {
+    let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+    #[cfg(windows)]
+    {
+        use cat_native::Icon;
+        let glyph = |b: &cat_native::ShortcutBubble| cat_native::glyph_of(b).and_then(|(px, w, h)| png_data_url(&px, w, h));
+        let yours: Vec<serde_json::Value> = cfg
+            .shortcuts
+            .iter()
+            .map(|s| {
+                let look = bubble_look(&app, s);
+                let icon = match look.icon {
+                    Icon::Globe => "globe",
+                    Icon::Folder => "folder",
+                    _ => "open",
+                };
+                json!({ "icon": icon, "glyph": glyph(&look) })
+            })
+            .collect();
+        let orca = util::find_orca(&cfg.orca_path).0.and_then(|exe| glyph(&cat_native::ShortcutBubble { exe: Some(exe), ..Default::default() }));
+        json!({ "yours": yours, "orca": orca })
+    }
+    #[cfg(not(windows))]
+    {
+        let yours: Vec<serde_json::Value> = cfg
+            .shortcuts
+            .iter()
+            .map(|s| {
+                let icon = match resolve_shortcut(s) {
+                    TargetKind::Web(_) => "globe",
+                    TargetKind::Folder => "folder",
+                    _ => "open",
+                };
+                json!({ "icon": if s.kind.is_empty() { icon } else { "open" }, "glyph": null })
+            })
+            .collect();
+        json!({ "yours": yours, "orca": null })
+    }
+}
+
+/// A glyph (white marks on clear) as a picture the page can show.
+#[cfg(windows)]
+fn png_data_url(px: &[[u8; 4]], w: usize, h: usize) -> Option<String> {
+    use base64::Engine;
+    let mut out = vec![];
+    {
+        let mut e = png::Encoder::new(&mut out, w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let flat: Vec<u8> = px.iter().flatten().copied().collect();
+        e.write_header().ok()?.write_image_data(&flat).ok()?;
+    }
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
 }
 
 /// Fetch a site's own icon in the background (once per site while Luna runs), then redraw
@@ -510,9 +573,23 @@ pub(crate) fn widget_open_item(app: AppHandle, index: usize, path: String) -> R<
 pub(crate) fn list_kinds() -> serde_json::Value {
     let kinds: Vec<serde_json::Value> = kinds::list()
         .into_iter()
-        .map(|k| json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k) }))
+        .map(|k| json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id) }))
         .collect();
     json!({ "kinds": kinds, "keepIn": kinds::keep_dir(), "folder": kinds::dir() })
+}
+
+/// A kind's picture in her line style (as on its bubble), for the gallery in Settings.
+fn kind_glyph(id: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let look = cat_native::ShortcutBubble { picture: kinds::icon(id), ..Default::default() };
+        cat_native::glyph_of(&look).and_then(|(px, w, h)| png_data_url(&px, w, h))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        None
+    }
 }
 
 /// The file bubble `index` keeps (it must be a kind: a link's target is never read here).

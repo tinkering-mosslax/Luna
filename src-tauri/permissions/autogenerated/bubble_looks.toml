@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bubble-looks"
+description = "Enables the bubble_looks command without any pre-configured scope."
+commands.allow = ["bubble_looks"]
+
+[[permission]]
+identifier = "deny-bubble-looks"
+description = "Denies the bubble_looks command without any pre-configured scope."
+commands.deny = ["bubble_looks"]

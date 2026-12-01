@@ -1855,7 +1855,7 @@ pub const Z_GLYPH_FULL: [&str; 4] = ["####", "..#.", ".#..", "####"];
 pub const HEART: [&str; 4] = [".#.#.", "#####", ".###.", "..#.."];
 
 #[cfg(windows)]
-pub use win::{quiet_mode, start, user_idle_secs, Handlers, Shared, ShortcutBubble};
+pub use win::{glyph_of, quiet_mode, start, user_idle_secs, Handlers, Shared, ShortcutBubble};
 
 #[cfg(windows)]
 mod win {
@@ -2315,6 +2315,17 @@ mod win {
         unsafe { AddFontMemResourceEx(MANROPE.as_ptr() as *const _, MANROPE.len() as u32, std::ptr::null(), &n) };
     }
 
+    /// A bubble's own icon (its site's, its app's, its kind's), redrawn in her line style:
+    /// white marks on clear. The same in her menu and in Settings.
+    pub fn glyph_of(b: &ShortcutBubble) -> Option<Image> {
+        let (px, w, h) = match (&b.picture, &b.exe) {
+            (Some(pic), _) => std::fs::read(pic).ok().and_then(|bytes| decode_rgba(&bytes))?,
+            (None, Some(exe)) => app_icon(exe)?,
+            _ => return None,
+        };
+        Some((themed_glyph(&px, w, h), w, h))
+    }
+
     /// The icon Windows shows for a program, as straight RGBA (64 px).
     fn app_icon(exe: &std::path::Path) -> Option<Image> {
         use windows_sys::Win32::Graphics::Gdi::{GetDIBits, GetObjectW, BITMAP};
@@ -2672,16 +2683,9 @@ mod win {
             let extra = self.shared.shortcuts.lock().map(|s| s.clone()).unwrap_or_default();
             // your apps and sites show their own icons, drawn in her line style
             for e in &extra {
-                if let Some(pic) = &e.picture {
-                    if !self.app_icons.iter().any(|(p, _)| p == pic) {
-                        let glyph = std::fs::read(pic).ok().and_then(|b| decode_rgba(&b)).map(|(px, w, h)| (themed_glyph(&px, w, h), w, h));
-                        self.app_icons.push((pic.clone(), glyph));
-                    }
-                }
-                if let Some(exe) = &e.exe {
-                    if !self.app_icons.iter().any(|(p, _)| p == exe) {
-                        let glyph = app_icon(exe).map(|(px, w, h)| (themed_glyph(&px, w, h), w, h));
-                        self.app_icons.push((exe.clone(), glyph));
+                for path in [&e.picture, &e.exe].into_iter().flatten() {
+                    if !self.app_icons.iter().any(|(p, _)| p == path) {
+                        self.app_icons.push((path.clone(), glyph_of(e)));
                     }
                 }
             }

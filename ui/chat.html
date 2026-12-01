@@ -111,18 +111,10 @@
       </div>
 
       <p class="group-title">Bubbles</p>
-      <div class="group">
-        <ul class="folder-list" id="shortcut-list"></ul>
-        <div class="item item-form" id="shortcut-form">
-          <!-- what it is: a link (an app, a folder, a site), or one of the kinds (a to-do
-               list…); the fields under it are for that -->
-          <div class="agent-pills kind-pills" id="kind-pills" role="radiogroup" aria-label="What it is"></div>
-          <input type="text" id="new-shortcut-name" placeholder="Name" />
-          <input type="text" id="new-shortcut-target" placeholder="App, folder, link or app name" />
-          <!-- a kind: where its file is kept, quietly (Change: Windows' folder picker) -->
-          <p class="keep-line" id="keep-line" hidden><span></span> · <button class="link-btn" id="keep-change">Change</button></p>
-          <button class="btn" id="btn-add-shortcut">Add</button>
-        </div>
+      <!-- her menu, as it is: drag one to move it, tap one to see it, + to add one -->
+      <div class="group bubbles">
+        <ul class="menu-row" id="menu-row" aria-label="Her bubbles"></ul>
+        <div class="bubble-card" id="bubble-card" hidden></div>
       </div>
       <p class="group-note" id="shortcut-cap"></p>
 
