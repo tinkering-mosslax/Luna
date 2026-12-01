@@ -80,7 +80,7 @@ pub struct Config {
     /// The order of the bubbles in her menu, left to right, as you arranged them:
     /// "chat", "orca", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
-    /// Bubbles taken out of her menu: "chat" and/or "orca" (Settings always stays, so you
+    /// Bubbles removed from her menu: "chat" and/or "orca" (Settings always stays, so you
     /// can get back to it).
     pub hidden_bubbles: Vec<String>,
     /// Where each site widget's sign-in goes (its page label -> e.g. "accounts.google.com"),

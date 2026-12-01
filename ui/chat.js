@@ -1400,8 +1400,8 @@
   // ---------- her bubbles ----------
   // Settings shows her menu as it is: her bubbles in her order, with the same pictures
   // (bubble_looks: hers, or a site's, an app's or a kind's own, in her line style), the ones
-  // taken out faded, and + at the end. Drag one to move it. Tap one to see what it is (and
-  // take it out, or remove it). + is a gallery of what a bubble can be (a website, an app, a
+  // removed faded, and + at the end. Drag one to move it. Tap one to see what it is (and
+  // remove it, or add it back). + is a gallery of what a bubble can be (a website, an app, a
   // folder, a to-do list, any kind you made); each then asks just the one thing it needs.
   let hiddenBubbles = [];
   let looks = { yours: [], orca: null };
@@ -1436,9 +1436,9 @@
   // every bubble, in her order: Chat, Orca and Settings, and yours
   function bubbles() {
     const all = [
-      { key: "chat", name: "Chat", icon: "chat", about: "The chat with your agents" },
-      { key: "orca", name: "Orca", icon: "orca", glyph: looks.orca, about: "Opens Orca on the worktree you're in" },
-      { key: "settings", name: "Settings", icon: "settings", fixed: true, about: "Always in her menu, so you can get back here" },
+      { key: "chat", name: "Chat", icon: "chat", about: "Talk to your agents" },
+      { key: "orca", name: "Orca", icon: "orca", glyph: looks.orca, about: "Open Orca on the worktree you're in" },
+      { key: "settings", name: "Settings", icon: "settings", fixed: true, about: "Always in her menu, so you can find your way back" },
     ].concat(shortcuts.map((sc, i) => ({ key: sc.target, name: nameOf(sc), sc, icon: (looks.yours[i] || {}).icon || "open", glyph: (looks.yours[i] || {}).glyph, about: whatItIs(sc, looks.yours[i]) })));
     const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
     return order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
@@ -1515,15 +1515,15 @@
         renderShortcuts();
         saveShortcuts();
       }));
-    } else if (!b.fixed) acts.append(button(out ? "Put back" : "Take out", "btn tiny", () => setHidden(b.key, !out)));
+    } else if (!b.fixed) acts.append(button(out ? "Add back" : "Remove", "btn tiny", () => setHidden(b.key, !out)));
     return [head, acts];
   }
   // + : what a bubble can be
   function gallery() {
     const tiles = [
-      { what: "web", name: "Website", about: "A site, working inside Luna", icon: "globe" },
-      { what: "app", name: "App", about: "Opens a program", icon: "open" },
-      { what: "folder", name: "Folder", about: "What's in it, newest first", icon: "folder" },
+      { what: "web", name: "Website", about: "Use a site inside her bubble", icon: "globe" },
+      { what: "app", name: "App", about: "Open a program on your computer", icon: "open" },
+      { what: "folder", name: "Folder", about: "See its newest files at a glance", icon: "folder" },
       ...kindsHere.kinds.map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: "open" })),
     ];
     const grid = el("div", "tiles");
@@ -1536,7 +1536,7 @@
       grid.append(b);
     }
     const make = el("button", "tile make");
-    make.innerHTML = `<span class="tile-face">${BUBBLE_ICON.add}</span><span class="tile-text"><strong>Make your own</strong><small>Ask an agent for a new kind</small></span>`;
+    make.innerHTML = `<span class="tile-face">${BUBBLE_ICON.add}</span><span class="tile-text"><strong>Make your own</strong><small>Describe one, and an agent builds it</small></span>`;
     make.addEventListener("click", makeKind);
     grid.append(make);
     return [el("div", "card-head", "Add a bubble"), grid];

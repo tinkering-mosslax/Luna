@@ -890,7 +890,7 @@ select option { color: #1d1d22; }
 .group > .folder-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
 .group > .folder-list:empty { display: none; }
 .group > .folder-list > li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* the bubbles in her menu: a name, and what it opens (or that it's been taken out) */
+/* the bubbles in her menu: a name, and what it opens (or that it's been removed) */
 .bubble-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .bubble-name small { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bubble-name small[hidden] { display: none; }

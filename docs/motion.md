@@ -19,7 +19,7 @@ parts that work like it change with it.
 
 1. **No bounce unless you flung something.** Things that simply appear (menus, bubbles,
    panels, the chat growing) settle without overshoot: CSS `--enter` / `--move`, and
-   `settle()` in `cat_native.rs` (a critically damped spring). The flick-glide keeps its
+   `settle()` in `cat_native/paint.rs` (a critically damped spring). The flick-glide keeps its
    bounce off the screen edge, because your gesture gave it momentum.
 2. **Enter decelerates, exit accelerates and is quicker.** `--enter`
    `cubic-bezier(0.05, 0.7, 0.1, 1)`, `--exit` `cubic-bezier(0.3, 0, 0.8, 0.15)`, with exits at
