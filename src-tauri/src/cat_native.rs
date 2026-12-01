@@ -1788,6 +1788,8 @@ mod win {
         /// same frame, so it never lags behind while she's carried.
         bubble_hwnd: AtomicIsize,
         bubble_size: Mutex<(i32, i32, i32)>,
+        /// The window she carries is her chat (not a site's page).
+        chat_attached: std::sync::atomic::AtomicBool,
         /// Orca's program, whose own icon goes on the middle bubble.
         orca_exe: Mutex<Option<std::path::PathBuf>>,
     }
@@ -1822,8 +1824,10 @@ mod win {
             self.wake();
         }
         /// The chat bubble window to carry along with her (0 to stop).
+        /// Carry her chat's window (it's placed by `chat_spot`: see-through, for any size).
         pub fn attach_bubble(&self, hwnd: isize, size: (i32, i32)) {
             self.attach_window(hwnd, size, 0);
+            self.chat_attached.store(hwnd != 0, Ordering::SeqCst);
         }
         /// The window she's carrying (0: none).
         pub fn attached(&self) -> isize {
@@ -1832,6 +1836,7 @@ mod win {
         /// Carry a window with her, `gap` pixels clear of her (a site's page: it has no
         /// tail reaching down to her).
         pub fn attach_window(&self, hwnd: isize, size: (i32, i32), gap: i32) {
+            self.chat_attached.store(false, Ordering::SeqCst);
             if let Ok(mut s) = self.bubble_size.lock() {
                 *s = (size.0, size.1, gap);
             }
@@ -3316,7 +3321,14 @@ mod win {
                 let (bw_, bh_, gap) = self.shared.bubble_size.lock().map(|s| *s).unwrap_or((0, 0, 0));
                 if bw_ > 0 {
                     let a = self.area;
-                    let (x, y, above, _) = crate::util::bubble_spot((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32), self.dpi, bw_ as f64, bh_ as f64);
+                    let (cat, work) = ((base_x, base_y, cw, ch), (a.x as i32, a.y as i32, a.w as i32, a.h as i32));
+                    let (x, y, above) = if self.shared.chat_attached.load(Ordering::SeqCst) {
+                        let (x, y, above, _, _) = crate::util::chat_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64);
+                        (x, y, above)
+                    } else {
+                        let (x, y, above, _) = crate::util::bubble_spot(cat, work, self.dpi, bw_ as f64, bh_ as f64);
+                        (x, y, above)
+                    };
                     let y = if above { y - gap } else { y + gap };
                     if (x, y, bh) != self.bubble_last {
                         self.bubble_last = (x, y, bh);
@@ -3628,6 +3640,7 @@ mod win {
             menu_req: Mutex::new(false),
             bubble_hwnd: AtomicIsize::new(0),
             bubble_size: Mutex::new((0, 0, 0)),
+            chat_attached: std::sync::atomic::AtomicBool::new(false),
             orca_exe: Mutex::new(None),
         });
         let cb = Arc::new(handlers);

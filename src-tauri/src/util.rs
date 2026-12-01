@@ -495,6 +495,25 @@ pub fn bubble_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale:
 }
 
 
+/// Where the chat's window goes. It is a see-through stage for every size the chat can be
+/// (see `CHAT_W`, `CHAT_H` in lib.rs), so unlike `bubble_spot` it may reach past the screen
+/// on the far side; what matters is the room the chat itself has there. Returns its top-left
+/// (physical px), whether it's above her, where her head is in it and that room (logical px).
+pub fn chat_spot(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), scale: f64, bw: f64, bh: f64) -> (i32, i32, bool, f64, f64) {
+    let (cx, cy, cw, ch) = cat;
+    let (wx, wy, ww, wh) = work;
+    let head = cx as f64 + cw as f64 / 2.0;
+    let x = (head - bw / 2.0).clamp(wx as f64, ((wx + ww) as f64 - bw).max(wx as f64));
+    // the tail touches her ears above, or her paws below
+    let (ears, paws) = (cy as f64 + 2.0 * scale, (cy + ch) as f64 - 2.0 * scale);
+    let room_above = (ears - wy as f64) / scale;
+    let room_below = ((wy + wh) as f64 - paws) / scale;
+    // above her when it fits a good chat there, or has more room there than below
+    let up = room_above >= 320.0 || room_above >= room_below;
+    let y = if up { ears - bh } else { paws };
+    (x.round() as i32, y.round() as i32, up, (head - x) / scale, if up { room_above } else { room_below })
+}
+
 /// Your main display's scaling (125% = 1.25): the one scale Luna and her bubbles use on
 /// every screen, so they never change size when moving between screens.
 pub fn system_scale() -> f64 {
@@ -548,6 +567,25 @@ mod exe_in_tests {
         assert_eq!(plain_path(Path::new(r"\\?\C:\Users\me\.pi\a.jsonl")), Path::new(r"C:\Users\me\.pi\a.jsonl"));
         assert_eq!(plain_path(Path::new(r"\\?\UNC\nas\share\a.jsonl")), Path::new(r"\\nas\share\a.jsonl"));
         assert_eq!(plain_path(Path::new(r"C:\plain.jsonl")), Path::new(r"C:\plain.jsonl"));
+    }
+
+    #[test]
+    fn the_chat_has_the_room_on_its_side_of_luna() {
+        use crate::util::chat_spot;
+        let work = (0, 0, 1920, 1040);
+        // Luna on the taskbar: the chat goes above her, with the screen's height as its room
+        let (x, y, up, tail, room) = chat_spot((1700, 980, 100, 60), work, 1.0, 680.0, 900.0);
+        assert!(up);
+        assert_eq!((y, room.round()), (982 - 900, 982.0));
+        assert_eq!(x, 1920 - 680, "kept on the screen sideways");
+        assert_eq!(tail, 1750.0 - x as f64);
+        // up near the top: below her, its window reaching past the bottom if need be
+        let (_, y, up, _, room) = chat_spot((800, 60, 100, 60), work, 1.0, 680.0, 900.0);
+        assert!(!up);
+        assert_eq!((y, room.round()), (118, 922.0));
+        // at 150%, the room is in the page's own pixels
+        let (_, _, _, _, room) = chat_spot((1700, 980, 100, 60), work, 1.5, 1020.0, 1350.0);
+        assert_eq!(room.round(), (983.0f64 / 1.5).round());
     }
 
     #[test]

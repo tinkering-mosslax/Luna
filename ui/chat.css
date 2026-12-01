@@ -101,9 +101,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .bubble {
   position: absolute;
   left: 20px;
-  right: 20px;
+  width: 340px; /* its size and place are set in chat.js: around her head, as big as you made it */
   bottom: 12px;
-  height: 488px; /* the tallest it gets (set in chat.js); what shows is the glass's height */
+  height: 488px; /* the tallest it gets; what shows is the glass's height */
   pointer-events: none;
   /* no filter or will-change here: either makes Chromium draw the text into a texture
      first and then filter/scale it, which softens it. The shadow lives on the glass. */
@@ -127,6 +127,31 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: inset 0 1px 0 var(--rim), var(--glass-shadow);
 }
 [data-side="below"] .glass { bottom: auto; top: 0; }
+/* where you take hold of it to size it: its far edge, its sides and the corners between
+   (mostly just outside it, so the scrollbars stay yours); the far edge shows a small handle */
+.grip { position: absolute; z-index: 3; pointer-events: auto; }
+.grip[data-edge="n"] { left: 24px; right: 24px; top: -7px; height: 11px; cursor: ns-resize; }
+.grip[data-edge="w"], .grip[data-edge="e"] { top: 24px; bottom: 24px; width: 9px; cursor: ew-resize; }
+.grip[data-edge="w"] { left: -7px; }
+.grip[data-edge="e"] { right: -7px; }
+.grip[data-edge="nw"], .grip[data-edge="ne"] { top: -7px; width: 26px; height: 26px; }
+.grip[data-edge="nw"] { left: -7px; cursor: nwse-resize; }
+.grip[data-edge="ne"] { right: -7px; cursor: nesw-resize; }
+[data-side="below"] .grip[data-edge="n"] { top: auto; bottom: -7px; }
+[data-side="below"] .grip:is([data-edge="nw"], [data-edge="ne"]) { top: auto; bottom: -7px; }
+[data-side="below"] .grip[data-edge="nw"] { cursor: nesw-resize; }
+[data-side="below"] .grip[data-edge="ne"] { cursor: nwse-resize; }
+.grip[data-edge="n"]::after {
+  content: ""; position: absolute; left: 50%; top: 10px; width: 32px; height: 3px; margin-left: -16px;
+  border-radius: 2px; background: var(--muted); opacity: 0; transition: opacity 0.18s var(--move);
+}
+[data-side="below"] .grip[data-edge="n"]::after { top: auto; bottom: 10px; }
+.grip[data-edge="n"]:hover::after, .bubble.sizing .grip[data-edge="n"]::after { opacity: 0.55; transition-delay: 0.12s; }
+.bubble.sizing .grip[data-edge="n"]::after { transition-delay: 0s; }
+/* while you size it: no text gets selected, and the cursor stays what you took hold of */
+.bubble.sizing { user-select: none; }
+.bubble.sizing .clip { pointer-events: none; }
+.bubble.sizing .messages { scroll-behavior: auto; }
 /* The clip's edge follows the glass by moving (translate), and its contents move back by the
    same amount, so they stay exactly still: the GPU does it, nothing is relaid out. */
 .clip {
@@ -201,7 +226,6 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- messages ---------- */
 .messages {
-  max-height: 320px;
   overflow-y: auto;
   padding: 4px 12px 2px;
   display: flex;

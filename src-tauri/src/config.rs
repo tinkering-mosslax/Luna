@@ -59,6 +59,9 @@ pub struct Config {
     pub speed: f64,
     /// Cat size multiplier (0.75 – 1.5).
     pub cat_scale: f64,
+    /// The chat's size, as you dragged it (logical px; 0 = its own size).
+    pub chat_width: f64,
+    pub chat_height: f64,
     /// Extra project folders added by hand (on top of Orca's list).
     pub extra_projects: Vec<String>,
     /// Optional full paths to the agent programs.
@@ -144,6 +147,8 @@ impl Default for Config {
             stay_on_floor: true,
             speed: 1.0,
             cat_scale: 1.0,
+            chat_width: 0.0,
+            chat_height: 0.0,
             extra_projects: vec![],
             claude_path: String::new(),
             pi_path: String::new(),

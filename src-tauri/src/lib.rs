@@ -177,27 +177,36 @@ fn save_cat_xy(app: &AppHandle, x: i32, y: i32) {
     }
 }
 
-/// The chat bubble's window (logical pixels). It's a transparent stage a little larger
-/// than the bubble; only the bubble itself takes clicks (see `bubble_region`).
-const BUBBLE_W: f64 = 380.0;
-const BUBBLE_H: f64 = 520.0;
+/// The chat bubble's window (logical pixels): a see-through stage big enough for the largest
+/// chat you can drag it to. Only the bubble itself takes clicks (see `bubble_region`).
+const CHAT_W: f64 = 680.0;
+const CHAT_H: f64 = 900.0;
 
-/// Which side of Luna the bubble is on, and where her head is (x in the window, logical).
+/// Which side of Luna the bubble is on, where her head is (x in the window), and how much
+/// room the chat has on that side of her (logical px).
 #[derive(Clone, Copy, PartialEq, serde::Serialize)]
 struct Anchor {
     side: &'static str,
     tail: f64,
+    room: f64,
 }
 
-static LAST_ANCHOR: Mutex<Option<(&'static str, i64)>> = Mutex::new(None);
+impl Anchor {
+    /// What the page needs to hear about again (room in steps, not every pixel she moves).
+    fn key(&self) -> (&'static str, i64, i64) {
+        (self.side, (self.tail * 2.0).round() as i64, (self.room / 8.0).round() as i64)
+    }
+}
+
+static LAST_ANCHOR: Mutex<Option<(&'static str, i64, i64)>> = Mutex::new(None);
 
 /// Where the bubble window goes: its bottom edge on Luna's head so the tail touches her
 /// (or hanging below her if there's no room above), kept on her monitor.
 /// Returns the window's top-left in physical pixels (exact on any monitor, whatever its scaling).
 fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
     let (cx, cy, cw, ch, work, scale) = cat_geometry(app)?;
-    let (x, y, above, tail) = util::bubble_spot((cx, cy, cw, ch), work, scale, BUBBLE_W * scale, BUBBLE_H * scale);
-    Some((x, y, Anchor { side: if above { "above" } else { "below" }, tail }))
+    let (x, y, above, tail, room) = util::chat_spot((cx, cy, cw, ch), work, scale, CHAT_W * scale, CHAT_H * scale);
+    Some((x, y, Anchor { side: if above { "above" } else { "below" }, tail, room }))
 }
 
 /// Keep the chat bubble the same size on every screen, like Luna: Windows rescales a
@@ -207,7 +216,7 @@ fn fit_bubble_scale(w: &WebviewWindow) {
     let sys = util::system_scale();
     let s = w.scale_factor().unwrap_or(sys);
     let _ = w.set_zoom(sys / s);
-    let _ = w.set_size(tauri::Size::Physical(PhysicalSize::new((BUBBLE_W * sys).round() as u32, (BUBBLE_H * sys).round() as u32)));
+    let _ = w.set_size(tauri::Size::Physical(PhysicalSize::new((CHAT_W * sys).round() as u32, (CHAT_H * sys).round() as u32)));
 }
 
 /// The bubble's own rectangle inside its window (logical pixels), reported by the page.
@@ -223,7 +232,7 @@ fn follow_cat(app: &AppHandle) {
 /// Tell the page which side of Luna it's on and where her head is (when that changes).
 fn emit_anchor(app: &AppHandle) {
     let Some((_, _, a)) = bubble_placement(app) else { return };
-    let key = (a.side, (a.tail * 2.0).round() as i64);
+    let key = a.key();
     let mut last = LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
     if *last != Some(key) {
         *last = Some(key);
@@ -354,7 +363,7 @@ fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
             // the warmed-up bubble: put it on Luna, then let the page pop it in
             if let Some((x, y, a)) = bubble_placement(app) {
                 let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some((a.side, (a.tail * 2.0).round() as i64));
+                *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
                 let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": a, "mode": mode }));
             } else {
                 let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
@@ -407,8 +416,8 @@ fn free_unused_bubble_later(app: &AppHandle) {
 
 fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWindow, String> {
     let place = bubble_placement(app);
-    *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| (p.2.side, (p.2.tail * 2.0).round() as i64));
-    let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: BUBBLE_W / 2.0 });
+    *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| p.2.key());
+    let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: CHAT_W / 2.0, room: CHAT_H });
     let init = format!(
         "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_HIDDEN = {};",
         serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
@@ -419,7 +428,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
     // no frame, no title bar, no taskbar button.
     let mut b = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("chat.html".into()))
         .title("Luna")
-        .inner_size(BUBBLE_W, BUBBLE_H)
+        .inner_size(CHAT_W, CHAT_H)
         .decorations(false)
         .transparent(true)
         .shadow(false)

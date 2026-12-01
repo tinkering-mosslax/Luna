@@ -1047,6 +1047,7 @@
   listen("settings-changed", (e) => {
     settings = e.payload || settings;
     updateNote();
+    takeSize();
   });
   window.addEventListener("focus", () => invoke("mark_read").catch(() => {}));
 
@@ -1057,14 +1058,31 @@
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => pickerOpen() || !els.settings.hidden;
   const widgetBody = $("widget-body");
-  const TAIL = 11, GAP = 12, TOP = 20;
-  const maxH = () => window.innerHeight - GAP - TOP;
+  const TAIL = 11, GAP = 12, TOP = 20, EDGE = 20;
+  // The chat's size is yours: drag its far edge or its sides (double-click one for its own
+  // size again). It is the most the bubble gets; the window around it is a see-through stage
+  // for any size. `room` is how far the screen goes on Luna's side of her.
+  const SIZE = { w: 340, h: 488 }, MIN = { w: 300, h: 260 };
+  let size = { ...SIZE }, anchor = { side: "above", tail: 0, room: Infinity }, sizing = false, stretch = { w: 0, h: 0 };
+  const limitW = () => window.innerWidth - 2 * EDGE;
+  const limitH = () => Math.min(window.innerHeight - GAP - TOP, (anchor.room || Infinity) - GAP - 8);
+  const maxH = () => Math.max(120, Math.min(size.h, limitH()) + stretch.h);
+  const wantW = () => Math.min(size.w, limitW()) + stretch.w;
+  function takeSize() {
+    const w = settings.chatWidth || SIZE.w, h = settings.chatHeight || SIZE.h;
+    if (sizing || (w === size.w && h === size.h)) return;
+    size = { w, h };
+    retarget();
+  }
 
   // The bubble's height follows its content with a spring (interruptible: a new target
   // mid-flight just bends the motion). The content keeps its natural height and is
   // revealed from Luna's side, so it reads as the bubble growing out of her.
   let H = 0, V = 0, target = 0, raf = 0, lastT = 0;
+  let W = 0, VW = 0;
   function want() {
+    // while you drag it, it shows the size you're giving it
+    if (sizing) return maxH();
     // a widget is as tall as what it shows; Settings and the picker take the full height
     const fit = [els.widget, els.approve].find((x) => !x.hidden);
     if (fit) return Math.min(maxH(), fit.offsetHeight);
@@ -1077,13 +1095,17 @@
     target = want();
     H = target;
     V = 0;
+    W = wantW();
+    VW = 0;
     applyH();
   }
   function retarget() {
     target = want();
-    if (!H || reduced.matches) {
+    if (!H || !W || sizing || reduced.matches) {
       H = target;
       V = 0;
+      W = wantW();
+      VW = 0;
       applyH();
       return;
     }
@@ -1096,12 +1118,16 @@
     const dt = Math.min(0.032, Math.max(0.001, (t - lastT) / 1000));
     lastT = t;
     // critically damped: it settles quickly and never overshoots (nothing was flung)
-    const w = (2 * Math.PI) / 0.32, zeta = 1;
+    const w = (2 * Math.PI) / 0.32, zeta = 1, tw = wantW();
     V += (w * w * (target - H) - 2 * zeta * w * V) * dt;
     H += V * dt;
-    if (Math.abs(target - H) < 0.25 && Math.abs(V) < 4) {
+    VW += (w * w * (tw - W) - 2 * zeta * w * VW) * dt;
+    W += VW * dt;
+    if (Math.abs(target - H) < 0.25 && Math.abs(V) < 4 && Math.abs(tw - W) < 0.25 && Math.abs(VW) < 4) {
       H = target;
       V = 0;
+      W = tw;
+      VW = 0;
       raf = 0;
       applyH();
       return;
@@ -1112,9 +1138,20 @@
   // The glass takes the height; the clip's edge moves with it (a translate) and its contents
   // move back by the same amount, so they never move and are never laid out again.
   const glassEl = $("glass"), clipEl = $("clip"), innerEl = $("clip-inner");
-  let fullH = 0;
+  let fullH = 0, laidW = "";
   function applyH() {
-    const full = maxH();
+    // its width (around her head, kept in the window) and the tail's place on it
+    const bw = Math.round(W || wantW());
+    const left = Math.round(Math.max(4, Math.min(window.innerWidth - 4 - bw, (anchor.tail || window.innerWidth / 2) - bw / 2)));
+    const tx = Math.max(28, Math.min(bw - 28, (anchor.tail || window.innerWidth / 2) - left));
+    const laid = `${bw},${left},${tx}`;
+    if (laid !== laidW) {
+      laidW = laid;
+      bubbleEl.style.width = `${bw}px`;
+      bubbleEl.style.left = `${left}px`;
+      bubbleEl.style.setProperty("--tail-x", `${tx}px`);
+    }
+    const full = Math.max(maxH(), H);
     if (full !== fullH) {
       fullH = full;
       bubbleEl.style.height = `${full}px`;
@@ -1148,10 +1185,11 @@
       regionQueued = false;
       const below = stageEl.dataset.side === "below";
       const h = Math.max(H, target); // lead the growth so the new part is clickable at once
-      const x = bubbleEl.offsetLeft - 2;
-      const w = bubbleEl.offsetWidth + 4;
-      const y = below ? GAP - TAIL : window.innerHeight - GAP - h - 2;
-      const rh = h + TAIL + 2;
+      // (and its edges, a little outside it, where you take hold to size it)
+      const x = bubbleEl.offsetLeft - 8;
+      const w = bubbleEl.offsetWidth + 16;
+      const y = below ? GAP - TAIL : window.innerHeight - GAP - h - 8;
+      const rh = h + TAIL + 8;
       const key = [x, y, w, rh].map(Math.round).join(",");
       if (key === lastRegion) return;
       lastRegion = key;
@@ -1164,10 +1202,10 @@
     if (!a) return;
     const place = () => {
       stageEl.dataset.side = a.side;
+      anchor = { side: a.side, tail: a.tail, room: a.room ?? Infinity };
+      laidW = "";
+      retarget();
       applyH();
-      const bw = bubbleEl.offsetWidth || window.innerWidth - 40;
-      const tx = Math.max(28, Math.min(bw - 28, a.tail - bubbleEl.offsetLeft));
-      bubbleEl.style.setProperty("--tail-x", `${tx}px`);
       lastRegion = "";
       scheduleRegion();
     };
@@ -1181,6 +1219,56 @@
   }
   setAnchor(window.__LUNA_ANCHOR || { side: "above", tail: window.innerWidth / 2 });
   listen("bubble-anchor", (e) => setAnchor(e.payload));
+
+  // Sizing it: the edge you hold follows the pointer (the sides move together, so it stays
+  // around her), past its limits it gives a little and springs back, and the size is kept.
+  const rubber = (over) => Math.sign(over) * 14 * (1 - Math.exp(-Math.abs(over) / 60));
+  for (const g of glassEl.querySelectorAll(".grip")) {
+    g.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      g.setPointerCapture(e.pointerId);
+      const edges = g.dataset.edge, x0 = e.clientX, y0 = e.clientY;
+      const from = { w: Math.min(size.w, limitW()), h: Math.min(size.h, limitH()) };
+      const stick = nearBottom();
+      sizing = true;
+      bubbleEl.classList.add("sizing");
+      const move = (ev) => {
+        let w = from.w, h = from.h;
+        if (edges.includes("e")) w += 2 * (ev.clientX - x0);
+        if (edges.includes("w")) w -= 2 * (ev.clientX - x0);
+        if (edges.includes("n")) h += (stageEl.dataset.side === "below" ? 1 : -1) * (ev.clientY - y0);
+        const fw = Math.max(MIN.w, Math.min(limitW(), w)), fh = Math.max(MIN.h, Math.min(limitH(), h));
+        size = { w: Math.round(fw), h: Math.round(fh) };
+        stretch = { w: rubber(w - fw), h: rubber(h - fh) };
+        retarget();
+        if (stick) scrollDown(true);
+      };
+      const done = () => {
+        g.removeEventListener("pointermove", move);
+        g.removeEventListener("pointerup", done);
+        g.removeEventListener("pointercancel", done);
+        sizing = false;
+        stretch = { w: 0, h: 0 };
+        bubbleEl.classList.remove("sizing");
+        retarget();
+        keepSize();
+      };
+      g.addEventListener("pointermove", move);
+      g.addEventListener("pointerup", done);
+      g.addEventListener("pointercancel", done);
+    });
+    g.addEventListener("dblclick", () => {
+      size = { ...SIZE };
+      retarget();
+      keepSize();
+    });
+  }
+  function keepSize() {
+    const w = size.w === SIZE.w ? 0 : size.w, h = size.h === SIZE.h ? 0 : size.h;
+    if (w === (settings.chatWidth || 0) && h === (settings.chatHeight || 0)) return;
+    saveSettings({ chatWidth: w, chatHeight: h });
+  }
 
   function nudge() {
     if (reduced.matches) return;
@@ -2525,6 +2613,8 @@
   // ---------- start ----------
   (async () => {
     try { settings = await invoke("get_settings"); } catch (_) {}
+    takeSize();
+    snapHeight();
     try { agents = await invoke("get_agents"); } catch (_) {}
     await loadProjects();
     const snap = await invoke("get_snapshot");
