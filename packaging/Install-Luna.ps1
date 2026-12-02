@@ -29,7 +29,9 @@ $s.Save()
 
 # Start automatically when you sign in to Windows (turn off any time in the tray menu or Settings)
 $exe = Join-Path $dest 'Luna.exe'
-New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Luna' -Value "`"$exe`"" -PropertyType String -Force | Out-Null
+# (--autostart: started by Windows, she just greets you; Luna moves this to a quicker logon
+# task of her own the first time she runs)
+New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Luna' -Value "`"$exe`" --autostart" -PropertyType String -Force | Out-Null
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -Name 'Luna' -ErrorAction SilentlyContinue
 
 Start-Process $exe

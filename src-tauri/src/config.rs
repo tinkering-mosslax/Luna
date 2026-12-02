@@ -328,7 +328,8 @@ fn write_run_value() -> Result<(), String> {
     use winreg::RegKey;
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    key.set_value(RUN_VALUE, &format!("\"{}\"", exe.display())).map_err(|e| e.to_string())
+    // (started by Windows, not by you: she greets you instead of opening her chat)
+    key.set_value(RUN_VALUE, &format!("\"{}\" --autostart", exe.display())).map_err(|e| e.to_string())
 }
 
 /// The app used to be called Purrca; drop its start-up entry so only Luna starts.
@@ -464,8 +465,10 @@ pub fn ensure_autostart(cfg: &mut Config) {
         }
         let exe = std::env::current_exe().ok();
         match logon_task::command() {
+            // (a Run-key entry beside the logon task, as an installer may add, would start her
+            // twice at sign-in: set_autostart keeps just the task)
             Some(cmd) => {
-                if exe.as_ref().map(|e| e.to_string_lossy() != cmd.as_str()).unwrap_or(false) {
+                if exe.as_ref().map(|e| e.to_string_lossy() != cmd.as_str()).unwrap_or(false) || run_value_exists() {
                     let _ = set_autostart(true);
                 }
             }
