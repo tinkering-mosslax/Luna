@@ -226,6 +226,7 @@ tools/luna_sprite.py     the pixel art: edit the grids, run it to regenerate the
 docs/motion.md           the rules every animation follows
 docs/design-research.md  what other apps do well (notes in docs/research/)
 packaging/               the install and uninstall scripts
+tests/ui/                interface tests (see tests/ui/README.md)
 ```
 
 ### Adding to Luna
@@ -267,6 +268,16 @@ cargo build --release --target x86_64-pc-windows-gnu
 cd src-tauri
 cargo test                                   # fast
 cargo test -- --ignored --test-threads=1     # uses the real claude and pi
+```
+
+The interface tests (`tests/ui/`) open the bubble's pages in a real browser and use them the
+way you would:
+
+```bash
+cd tests/ui
+npm install
+npx playwright install chromium
+node run.js
 ```
 
 ## Credits

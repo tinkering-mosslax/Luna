@@ -1,0 +1,7 @@
+{
+  "name": "luna-ui-tests",
+  "private": true,
+  "description": "Luna's interface tests: her bubble's pages in a real browser, with Luna's side mocked (mock.js)",
+  "scripts": { "test": "node run.js" },
+  "devDependencies": { "playwright": "^1.49.0" }
+}
