@@ -2,7 +2,8 @@
 # throwaway folders with a stand-in Luna.exe (a copy of ping.exe).
 #   powershell -ExecutionPolicy Bypass -File tests\installer\Test-Installer.ps1
 # Your own Start menu shortcut, sign-in task and Run value are saved first and put back
-# afterwards. A running Luna is stopped by the installer runs and started again at the end.
+# afterwards. A running Luna is stopped first (so the installer can only ever find the
+# throwaway copies) and started again at the end.
 # Your data (%APPDATA%\luna, Documents\Luna) is only looked at, never written.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -41,6 +42,9 @@ function StopFakes { Get-Process Luna -ErrorAction SilentlyContinue | Where-Obje
 # Run a script in its own Windows PowerShell 5.1, the way "Run with PowerShell" does;
 # $local stands in for %LOCALAPPDATA% so a fresh install lands in the throwaway folder
 function Invoke([string]$script, [string[]]$arguments = @()) {
+    # only throwaway copies may be found: never run the installer while a real Luna is around
+    $real = @(Get-Process Luna -ErrorAction SilentlyContinue | Where-Object { $_.Path -notlike "$tmp\*" })
+    if ($real.Count) { throw "a Luna outside the test folders is running ($($real[0].Path)): stopping the test" }
     $ErrorActionPreference = 'Continue'   # (its error lines are output to look at, not to stop on)
     $env:LOCALAPPDATA = $local
     try { $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @arguments 2>&1 | Out-String }
@@ -81,6 +85,10 @@ $saved = @{
     Shortcut = $(if (Test-Path -LiteralPath $lnk) { $b = Join-Path $tmp 'Luna.lnk.saved'; Copy-Item -LiteralPath $lnk $b; $b })
     Luna = Get-Process Luna -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path
 }
+# stop your Luna, so the installer runs below can't find her (she's started again at the end)
+$mine = @(Get-Process Luna -ErrorAction SilentlyContinue)
+$mine | Stop-Process -Force
+$mine | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 $dataBefore = @((Join-Path $env:APPDATA 'luna'), (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Luna')) | ForEach-Object { "$_=$(Test-Path -LiteralPath $_)" }
 
 try {
@@ -93,7 +101,7 @@ try {
     $fresh = Join-Path $local 'Programs\Luna'
     Check 'fresh: goes to %LOCALAPPDATA%\Programs\Luna, and says why' ($r.Code -eq 0 -and $r.Out -match [regex]::Escape("Installing Luna in $fresh") -and $r.Out -match "isn't installed anywhere") $r.Out
     $shipped = @('Luna.exe', 'WebView2Loader.dll', 'README.txt', 'Manrope-OFL.txt', 'Install-Luna.ps1', 'Uninstall-Luna.ps1')
-    Check 'fresh: every shipped file is there' (@($shipped | Where-Object { -not (Test-Path (Join-Path $fresh $_)) }).Count -eq 0) (Get-ChildItem $fresh | ForEach-Object Name)
+    Check 'fresh: every shipped file is there' (@($shipped | Where-Object { -not (Test-Path (Join-Path $fresh $_)) }).Count -eq 0) (Get-ChildItem $fresh -ErrorAction SilentlyContinue | ForEach-Object Name)
     Check 'fresh: Start menu shortcut points there' ((ShortcutTarget) -ieq (Join-Path $fresh 'Luna.exe')) (ShortcutTarget)
     Check 'fresh: the Run value starts her (until she makes her task)' ((RunValue) -eq "`"$(Join-Path $fresh 'Luna.exe')`" --autostart") (RunValue)
     Check 'fresh: files are unblocked' (@($shipped | Where-Object { Get-Item -LiteralPath (Join-Path $fresh $_) -Stream Zone.Identifier -ErrorAction SilentlyContinue }).Count -eq 0) 'a Zone.Identifier is still there'
