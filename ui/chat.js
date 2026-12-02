@@ -1113,7 +1113,10 @@
     }
   });
   listen("settings-changed", (e) => {
+    const order = JSON.stringify(settings.menuOrder || []);
     settings = e.payload || settings;
+    // her bubbles rearranged around her: Settings' row shows the same order
+    if (JSON.stringify(settings.menuOrder || []) !== order) renderShortcuts();
     applyTheme(settings.theme);
     updateNote();
     takeSize();

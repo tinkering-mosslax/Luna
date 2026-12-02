@@ -280,11 +280,15 @@ fn warm_site_pages(app: &AppHandle) {
 
 /// You rearranged her bubbles: remember the order.
 #[cfg_attr(not(windows), allow(dead_code))]
+/// Her bubbles dragged into a new order around her: kept, and Settings shows it too.
 fn save_menu_order(app: &AppHandle, order: &[usize]) {
     let agent = app.state::<SharedAgent>();
-    let mut g = lock(&agent.inner);
-    g.cfg.menu_order = config::menu_order_keys(order, &g.cfg.shortcuts);
-    config::save(&g.cfg);
+    {
+        let mut g = lock(&agent.inner);
+        g.cfg.menu_order = config::menu_order_keys(order, &g.cfg.shortcuts);
+        config::save(&g.cfg);
+    }
+    let _ = app.emit_to("chat", "settings-changed", get_settings(agent));
 }
 
 /// Files dropped on Luna, waiting for the chat to pick them up (`take_dropped`).

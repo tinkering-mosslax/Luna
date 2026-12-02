@@ -1942,6 +1942,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         m.drag = None;
                         m.pressed = None;
                         m.last_active = now;
+                        // her order from now on: the next time her bubbles come out too
+                        // (the ones taken out of her menu keep their places after it)
+                        let mut order = m.order.clone();
+                        order.extend(s.shared.menu_order.lock().map(|o| o.clone()).unwrap_or_default().into_iter().filter(|i| !m.order.contains(i)));
+                        s.shared.set_menu_order(order);
                         reordered = Some((m.order.clone(), s.cb.clone()));
                         s.last_key = None;
                         return None;
