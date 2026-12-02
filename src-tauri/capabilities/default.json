@@ -31,6 +31,7 @@
     "allow-take-dropped",
     "allow-mark-read",
     "allow-get-settings",
+    "allow-update-info",
     "allow-save-settings",
     "allow-bring-cat-back",
     "allow-quit-app",

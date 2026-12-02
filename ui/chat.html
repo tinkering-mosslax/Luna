@@ -117,6 +117,13 @@
         <button class="item item-action" id="btn-home"><svg viewBox="0 0 24 24"><path d="M7 7l10 10"/><path d="M17 9v8H9"/></svg>Move her back to the corner</button>
       </div>
 
+      <p class="group-title">Chatter</p>
+      <div class="group">
+        <label class="item"><span class="item-label">Greetings</span><input type="checkbox" class="toggle" id="set-talk-greetings" /></label>
+        <label class="item"><span class="item-label">Agent updates</span><input type="checkbox" class="toggle" id="set-talk-agent" /></label>
+        <label class="item"><span class="item-label">Wellbeing nudges</span><input type="checkbox" class="toggle" id="set-talk-wellbeing" /></label>
+      </div>
+
       <p class="group-title">Bubbles</p>
       <!-- her menu, as it is: drag one to move it, tap one to see it, + to add one -->
       <div class="group bubbles">
@@ -152,6 +159,9 @@
       <p class="group-note" id="agent-note">Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.</p>
 
       <div class="group group-last">
+        <div class="item"><span class="item-label">Version</span><span class="item-value" id="version"></span></div>
+        <!-- only when her releases have a newer one -->
+        <button class="item item-action" id="btn-update" hidden><svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/></svg><span id="update-text"></span></button>
         <button class="item item-action" id="btn-quit"><svg viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7.5 6.8a7 7 0 1 0 9 0"/></svg>Quit Luna</button>
       </div>
     </div>

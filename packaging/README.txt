@@ -9,11 +9,20 @@ INSTALL
      start automatically every time you sign in to Windows. (Turn that off
      in the tray menu > "Start with Windows".)
 
-  No admin rights needed. It installs to %LOCALAPPDATA%\Programs\Luna
-  and adds a Start menu shortcut.
+  No admin rights needed. A new install goes to %LOCALAPPDATA%\Programs\Luna
+  and adds a Start menu shortcut. To put her in a folder of your own:
+    powershell -ExecutionPolicy Bypass -File .\Install-Luna.ps1 -InstallDir "D:\Apps\Luna"
 
   If Windows SmartScreen says "Windows protected your PC" the first time
   Luna starts: click "More info" > "Run anyway". (The app isn't code-signed.)
+
+UPDATE
+  Run Install-Luna.ps1 from the new release, the same way. It updates Luna
+  in place, in whichever folder she is already in (it says which, and why),
+  and replaces only the files that come in this zip. Your settings and
+  to-do lists stay as they are. You can also unzip the new release straight
+  over her folder and run Install-Luna.ps1 from there.
+  Settings > Version shows when a new version is out.
 
 USE
   - Hover over Luna      -> her bubbles pop out: Chat, Orca, Settings
@@ -49,9 +58,12 @@ USE
   Point at "Reply" for the gist of it; click it for the chat. "Needs OK"
   opens just what's waiting for your answer.
   She also greets you, tells you when your agent is done, and gently
-  reminds you to stretch now and then. She stays visible over full-screen
+  reminds you to stretch now and then (each can be switched off in
+  Settings > Chatter). She stays visible over full-screen
   videos and games, but keeps quiet then.
 
 UNINSTALL
-  Run %LOCALAPPDATA%\Programs\Luna\Uninstall-Luna.ps1
-  (add -RemoveSettings to also delete your settings)
+  Run Uninstall-Luna.ps1 in Luna's folder. It removes that folder, and her
+  Start menu shortcut and start-up entry if they point there.
+  (add -RemoveSettings to also delete your settings in %APPDATA%\luna;
+  your to-do lists in Documents\Luna are always kept)

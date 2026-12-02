@@ -1045,3 +1045,17 @@ for line in sys.stdin:
     std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
     std::env::remove_var("CLAUDE_CONFIG_DIR");
 }
+
+#[test]
+fn a_newer_release_is_only_a_higher_version() {
+    use crate::updates::is_newer;
+    assert!(is_newer("0.2.0", "0.1.0"));
+    assert!(is_newer("v1.0", "0.9.9"));
+    assert!(is_newer("0.1.10", "0.1.9"));
+    assert!(!is_newer("0.1.0", "0.1.0"));
+    assert!(!is_newer("v0.1.0-beta", "0.1.0"));
+    assert!(!is_newer("0.0.9", "0.1.0"));
+    // not a version at all: never offered
+    assert!(!is_newer("latest", "0.1.0"));
+    assert!(!is_newer("1.2.3.4", "0.1.0"));
+}

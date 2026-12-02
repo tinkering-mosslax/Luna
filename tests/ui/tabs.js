@@ -160,7 +160,8 @@ const KINDS = UI + '/kinds';
     await p.waitForTimeout(200);
     await p.screenshot({ path: OUT + `/menu-${scheme}.png` });
     await f.click('.menu button.danger');
-    await p.waitForTimeout(300);
+    // (it goes once its poof is done: wait for that, not a guess at how long it takes)
+    await p.waitForFunction(() => !window.__kept.text.includes('## Home'), null, { timeout: 2000 }).catch(() => {});
     check(`${scheme}: then it's gone, the rest as it was`, !(await file()).includes('Home') && (await file()).startsWith('## Daily\n') && (await file()).includes('## Work'), await file());
     check(`${scheme}: no errors`, !errs.length, errs);
     await ctx.close();

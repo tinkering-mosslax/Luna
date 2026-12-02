@@ -19,10 +19,23 @@ click away.
 
 ## Install
 
-Windows 10 or 11. Download `Luna-windows-x64.zip`, unzip it, then right-click
+Windows 10 or 11, no admin rights needed. Download `Luna-windows-x64.zip` from
+[Releases](https://github.com/tinkering-mosslax/Luna/releases), unzip it, then right-click
 `Install-Luna.ps1` → **Run with PowerShell**. Luna starts with Windows from then on (you
-can turn that off in the tray menu). `packaging/README.txt` covers the details and
-uninstalling.
+can turn that off in the tray menu).
+
+- **A new install** goes to `%LOCALAPPDATA%\Programs\Luna`. To put her somewhere else, run
+  `powershell -ExecutionPolicy Bypass -File .\Install-Luna.ps1 -InstallDir "D:\Apps\Luna"`.
+- **Updating.** Run `Install-Luna.ps1` from a new release: it updates Luna in place, in
+  whichever folder she's already in (found through her sign-in task, her Start menu
+  shortcut, or the copy that's running), and says which folder and why. Only the files the
+  release ships are replaced. You can also unzip a release straight over her folder and run
+  `Install-Luna.ps1` there. Settings → Version shows when a new release is out.
+- **Uninstalling.** Run `Uninstall-Luna.ps1` in her folder: it removes that folder, and her
+  shortcut and start-up entry if they point there. Add `-RemoveSettings` to also delete
+  `%APPDATA%\luna`. Your to-do lists in `Documents\Luna` are always kept.
+
+`packaging/README.txt` (in the zip) has the same in short.
 
 ## Getting started
 
@@ -46,8 +59,7 @@ uninstalling.
 - **She keeps you company.** She greets you by time of day, says something of her own
   when you rest the pointer on her, tells you when your agent is done or needs you, hops
   when a long task finishes, sums up the day in the evening, and now and then reminds you
-  to stretch or drink water. Each kind of chatter can be switched off in her settings file
-  (`talkGreetings`, `talkAgent`, `talkWellbeing` in `%APPDATA%\luna\config.json`).
+  to stretch or drink water. Each kind of chatter has its own switch in Settings.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
   "Reply" or "Needs OK" pill above her. Point at "Reply" for the gist of the answer; when a
   reply lands while the chat is closed, she says its first sentence.
@@ -140,10 +152,14 @@ your agents can all change it, and Luna's list follows along.
 - **Luna.** Roam, sit on windows, speed, size (small, medium, large), **Appearance**
   (System, Light or Dark: Luna, her bubbles and their pages all follow it), and moving her
   back to the corner.
+- **Chatter.** Greetings, agent updates and wellbeing nudges, each on or off.
 - **Bubbles.** Your bubbles, their order, and adding new ones.
 - **Agents.** How long an idle agent is kept running, and where `claude` and `pi` are (only
   shown if Luna can't find them).
 - **Your agents.** Adding Codex, Gemini CLI, OpenCode, Aider, or any other.
+- **Version.** The version you have. When a newer one is on her
+  [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, Luna says so once and
+  **Get version …** opens it. She looks once a day; nothing is downloaded by itself.
 
 The tray icon (near the clock) has the rest: open the chat, open Orca, roam, start with
 Windows, and quit.
@@ -227,6 +243,7 @@ docs/motion.md           the rules every animation follows
 docs/design-research.md  what other apps do well (notes in docs/research/)
 packaging/               the install and uninstall scripts
 tests/ui/                interface tests (see tests/ui/README.md)
+tests/installer/         the install and uninstall scripts' tests (Windows)
 ```
 
 ### Adding to Luna
@@ -278,6 +295,13 @@ cd tests/ui
 npm install
 npx playwright install chromium
 node run.js
+```
+
+The installer tests run on Windows, in throwaway folders; your own shortcut, sign-in task
+and Run value are put back afterwards:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\installer\Test-Installer.ps1
 ```
 
 ## Credits

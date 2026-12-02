@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "agent_status",
     "agent_setup",
     "widget_sign_out",
+    "update_info",
 ];
 
 fn main() {

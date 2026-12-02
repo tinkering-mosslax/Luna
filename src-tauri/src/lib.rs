@@ -13,6 +13,7 @@ mod talk;
 mod text;
 #[cfg(any(windows, test))]
 mod sprites;
+mod updates;
 mod util;
 mod setup;
 mod widget_host;
@@ -173,6 +174,12 @@ type R<T> = Result<T, String>;
 async fn list_commands(agent: State<'_, SharedAgent>) -> R<Vec<Value>> {
     let a = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || a.commands()).await.map_err(|e| e.to_string())?
+}
+
+/// The version running, and a newer one if her releases have it (Settings shows both).
+#[tauri::command]
+fn update_info() -> Value {
+    json!({ "current": updates::CURRENT, "newer": updates::newer() })
 }
 
 /// A link in a reply: it opens in your browser (web addresses only).
@@ -823,6 +830,18 @@ pub fn run() {
                 },
             );
             app.manage(CompanionState(companion.clone()));
+            // a new version: she says so once (per version), and Settings shows it
+            let (told_app, told_slot) = (handle.clone(), slot.clone());
+            updates::start(move |r| {
+                let _ = told_app.emit_to("chat", "update-available", r);
+                let Some(agent) = told_app.try_state::<SharedAgent>() else { return };
+                let mut g = lock(&agent.inner);
+                if g.cfg.update_told != r.version {
+                    g.cfg.update_told = r.version.clone();
+                    config::save(&g.cfg);
+                    say(&told_slot, "A new version of me is out. It's in Settings.".into(), Duration::from_secs(8));
+                }
+            });
 
             let emitter = handle.clone();
             #[cfg(windows)]
@@ -927,6 +946,7 @@ pub fn run() {
             bubble_region,
             list_commands,
             open_link,
+            update_info,
             back_to_menu,
             show_luna_menu,
             tuck_away,

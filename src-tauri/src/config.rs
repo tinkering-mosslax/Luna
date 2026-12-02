@@ -107,6 +107,8 @@ pub struct Config {
     pub talk_agent: bool,
     /// Stretch / water / late-night nudges (at most one per 45 minutes).
     pub talk_wellbeing: bool,
+    /// The newest version she has told you about (so she says it once).
+    pub update_told: String,
     /// Pi became the default agent; switch older settings over once.
     /// (Missing in older settings files → false, so they get switched.)
     #[serde(default)]
@@ -189,6 +191,7 @@ impl Default for Config {
             talk_agent: true,
             talk_wellbeing: true,
             pi_default_applied: true,
+            update_told: String::new(),
         }
     }
 }

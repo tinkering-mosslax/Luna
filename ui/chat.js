@@ -1970,11 +1970,28 @@
       });
     }
   }
+  // Settings' switches, and the setting each one is
+  const SWITCHES = [
+    ["set-wander", "wander"],
+    ["set-perch", "perch"],
+    ["set-talk-greetings", "talkGreetings"],
+    ["set-talk-agent", "talkAgent"],
+    ["set-talk-wellbeing", "talkWellbeing"],
+  ];
+  // The version she is, and a newer one when her releases have it (a tap opens its page)
+  let newer = null;
+  function showVersion(info) {
+    $("version").textContent = info.current;
+    newer = info.newer;
+    $("btn-update").hidden = !newer;
+    if (newer) $("update-text").textContent = `Get version ${newer.version}`;
+  }
+  $("btn-update").addEventListener("click", () => newer && invoke("open_link", { url: newer.url }));
+  listen("update-available", (e) => showVersion({ current: $("version").textContent, newer: e.payload }));
   // Settings' controls show what's saved (also after a save that didn't go through)
   function showSettings() {
     $("set-idle").value = settings.idleMinutes;
-    $("set-wander").checked = settings.wander;
-    $("set-perch").checked = settings.perch;
+    for (const [id, key] of SWITCHES) $(id).checked = settings[key];
     $("set-speed").value = settings.speed;
     fill($("set-speed"));
     setSize(settings.catScale);
@@ -1990,6 +2007,7 @@
   async function openSettings() {
     settings = await invoke("get_settings");
     showSettings();
+    invoke("update_info").then(showVersion, () => {});
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts()).map((x) => ({ ...x }));
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
@@ -2076,8 +2094,7 @@
   // choices save on the tap; typed values when you leave the box or press Enter. If a save
   // doesn't go through, the control goes back to what's saved (and the note says why).
   const saveSetting = async (patch) => (await saveSettings(patch)) || (showSettings(), false);
-  $("set-wander").addEventListener("change", (e) => saveSetting({ wander: e.target.checked }));
-  $("set-perch").addEventListener("change", (e) => saveSetting({ perch: e.target.checked }));
+  for (const [id, key] of SWITCHES) $(id).addEventListener("change", (e) => saveSetting({ [key]: e.target.checked }));
   $("set-speed").addEventListener("input", (e) => fill(e.target));
   $("set-speed").addEventListener("change", (e) => saveSetting({ speed: parseFloat(e.target.value) }));
   $("set-idle").addEventListener("change", (e) => {
