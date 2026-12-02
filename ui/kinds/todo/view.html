@@ -252,7 +252,7 @@
       if (name) keep(name);
       else render();
     });
-    f.addEventListener("blur", () => editing !== null && stop());
+    f.addEventListener("blur", () => editing !== null && document.hasFocus() && stop());
     return f;
   }
 
@@ -439,7 +439,9 @@
       if (e.key === "Enter") done(true);
       if (e.key === "Escape") e.preventDefault(), done(false);
     });
-    f.addEventListener("blur", () => done(true));
+    // looking away within the list keeps it; the page losing focus (another window, or
+    // Luna's own bubble around it) leaves you mid-edit, as you were
+    f.addEventListener("blur", () => document.hasFocus() && done(true));
   }
 
   // a new tab, at the end (the to-dos above any heading become a tab of their own first);

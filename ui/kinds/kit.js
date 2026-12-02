@@ -86,7 +86,6 @@
   // (scrolling you do puts it away; the page's own glides, a tab brought into view, don't)
   addEventListener("wheel", closeMenu, { capture: true, passive: true });
   addEventListener("touchmove", closeMenu, { capture: true, passive: true });
-  addEventListener("blur", closeMenu);
   // (Esc puts the menu away first; only then does it go back to Luna)
   addEventListener("keydown", (e) => e.key === "Escape" && shownMenu && (e.preventDefault(), closeMenu()), true);
 
