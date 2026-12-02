@@ -1195,7 +1195,8 @@ impl Brain {
     /// When the next thing happens if nothing is animating.
     pub fn next_event(&self, now: Instant, i: &Inputs) -> Duration {
         let ms = Duration::from_millis;
-        if (self.frantic && !i.chat_open) || self.is_held() {
+        // (frantic but waiting, your pointer on her: no need for every frame)
+        if (self.frantic && !i.chat_open && !self.hovering) || self.is_held() {
             return ms(16); // leaping and swatting, or swinging from your pointer: every frame
         }
         if self.rest == Rest::Sleep {

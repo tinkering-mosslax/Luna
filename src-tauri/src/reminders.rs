@@ -149,11 +149,20 @@ impl Repeat {
     }
     /// The next time round after `day`: the next day, the next weekday, a week or a month on.
     pub fn after(self, day: NaiveDate) -> NaiveDate {
+        self.nth(day, 1, None)
+    }
+    /// Its `n`th time round after `from`; a month on, on day `on_day` of it (its last day
+    /// in a shorter month), or else on `from`'s day.
+    fn nth(self, from: NaiveDate, n: u32, on_day: Option<u32>) -> NaiveDate {
         match self {
-            Repeat::Day => day + Span::days(1),
-            Repeat::Weekday => (1..=3).map(|n| day + Span::days(n)).find(|d| is_weekday(*d)).unwrap_or(day + Span::days(1)),
-            Repeat::Week => day + Span::days(7),
-            Repeat::Month => day.checked_add_months(chrono::Months::new(1)).unwrap_or(day + Span::days(30)),
+            Repeat::Day => from + Span::days(n as i64),
+            Repeat::Weekday => (0..n).fold(from, |d, _| (1..=3).map(|k| d + Span::days(k)).find(|d| is_weekday(*d)).unwrap_or(d + Span::days(1))),
+            Repeat::Week => from + Span::days(7 * n as i64),
+            Repeat::Month => {
+                let first = from.with_day(1).and_then(|f| f.checked_add_months(chrono::Months::new(n))).unwrap_or(from);
+                let last = first.checked_add_months(chrono::Months::new(1)).map(|d| d - Span::days(1)).unwrap_or(first);
+                first.with_day(on_day.unwrap_or(from.day()).min(last.day())).unwrap_or(last)
+            }
         }
     }
 }
@@ -172,7 +181,22 @@ pub struct Todo<'a> {
     pub repeat: Option<Repeat>,
     /// The day it was last ticked, when it repeats.
     pub done_on: Option<NaiveDate>,
+    /// A monthly one dated after the 28th: the day of the month it's on, kept in its words
+    /// ("(every month on the 31st)"), so a shorter month in between doesn't move it for good.
+    pub on_day: Option<u32>,
     pub by: Option<&'a str>,
+}
+
+/// "31" -> "31st".
+fn ordinal(n: u32) -> String {
+    let end = match (n % 10, n % 100) {
+        (1, 11) | (2, 12) | (3, 13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{end}")
 }
 
 /// A line of a checklist as a to-do (None: it's something else, kept as it is).
@@ -191,18 +215,24 @@ pub fn todo(line: &str) -> Option<Todo<'_>> {
         Some((w, b)) => (w, Some(b)),
         None => (text.trim_end(), None),
     };
-    let (mut repeat, mut done_on) = (None, None);
+    let (mut repeat, mut done_on, mut on_day) = (None, None, None);
     if let Some(open) = words.rfind(" (every ").filter(|_| words.ends_with(')')) {
         let inner = &words[open + 2..words.len() - 1];
         let (every, on) = match inner.split_once(", done ") {
             Some((e, d)) => (e, NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok()),
             None => (inner, None),
         };
-        if let Some(r) = Repeat::of(every.trim()) {
+        // "every month on the 31st"
+        let (every, day) = match every.trim().split_once(" on the ") {
+            Some((e, d)) => (e, d.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok().filter(|d| (1..=31).contains(d))),
+            None => (every.trim(), None),
+        };
+        if let Some(r) = Repeat::of(every) {
             (repeat, done_on, words) = (Some(r), on, words[..open].trim_end());
+            on_day = day.filter(|_| r == Repeat::Month);
         }
     }
-    Some(Todo { lead: &line[..indent + 2], done, words, repeat, done_on, by })
+    Some(Todo { lead: &line[..indent + 2], done, words, repeat, done_on, on_day, by })
 }
 
 impl Todo<'_> {
@@ -210,9 +240,10 @@ impl Todo<'_> {
     pub fn line(&self, by: Option<&str>) -> String {
         let mut s = format!("{}[{}] {}", self.lead, if self.done { 'x' } else { ' ' }, self.words);
         if let Some(r) = self.repeat {
+            let on = self.on_day.map(|d| format!(" on the {}", ordinal(d))).unwrap_or_default();
             match self.done_on.filter(|_| self.done) {
-                Some(d) => s += &format!(" ({}, done {d})", r.words()),
-                None => s += &format!(" ({})", r.words()),
+                Some(d) => s += &format!(" ({}{on}, done {d})", r.words()),
+                None => s += &format!(" ({}{on})", r.words()),
             }
         }
         if let Some(b) = by {
@@ -240,10 +271,14 @@ pub fn start_afresh(list: &str, today: NaiveDate) -> Option<String> {
                     t.done_on = None;
                     // a date moves on with it, to its first time from today
                     if let Some((d, time)) = t.by.and_then(|b| b.split_once(' ').map(|(d, t)| (d, Some(t))).or(Some((b, None)))).and_then(|(d, time)| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok().map(|d| (d, time))) {
-                        let mut next = d;
+                        // (a month's date after the 28th keeps its day: noted in its words)
+                        let on_day = t.on_day.or(Some(d.day()).filter(|&n| r == Repeat::Month && n > 28));
+                        let (mut next, mut n) = (d, 0);
                         while next < today {
-                            next = r.after(next);
+                            n += 1;
+                            next = r.nth(d, n, on_day);
                         }
+                        t.on_day = on_day;
                         by = Some(time.map(|t| format!("{next} {t}")).unwrap_or_else(|| next.to_string()));
                     }
                 }
@@ -556,6 +591,15 @@ mod tests {
         // a list from when a whole tab repeated: each of its to-dos repeats instead
         let old = start_afresh("## Daily (every day)\n<!-- reset 2026-12-01 -->\n- [ ] Stretch\n- [x] Read (by 21:00)\n## Work\n- [ ] Call\n", day(1)).unwrap();
         assert_eq!(old, "## Daily\n- [ ] Stretch (every day)\n- [x] Read (every day, done 2026-12-01) (by 21:00)\n## Work\n- [ ] Call\n");
+        // a date on the 31st stays the 31st (not the 28th from February on)
+        let on = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let rent = "- [x] Rent (every month, done 2027-01-20) (by 2027-01-31)\n";
+        let feb = start_afresh(rent, on(2027, 2, 21)).unwrap();
+        assert_eq!(feb, "- [ ] Rent (every month on the 31st) (by 2027-02-28)\n", "February: its last day, the 31st remembered");
+        let ticked = feb.replace("- [ ]", "- [x]").replace("31st)", "31st, done 2027-02-25)");
+        let mar = start_afresh(&ticked, on(2027, 3, 26)).unwrap();
+        assert_eq!(mar, "- [ ] Rent (every month on the 31st) (by 2027-03-31)\n", "and back on the 31st in March");
+        assert_eq!(todo("- [ ] Rent (every month on the 31st) (by 2027-03-31)").map(|t| (t.words, t.on_day)), Some(("Rent", Some(31))));
         // its words and time, read the same everywhere
         let t = todo("  - [x] Water the plants (every week, done 2026-12-01) (by 18:00)").unwrap();
         assert_eq!((t.words, t.repeat, t.done_on, t.by), ("Water the plants", Some(Repeat::Week), Some(day(1)), Some("18:00")));

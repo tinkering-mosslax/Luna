@@ -175,6 +175,27 @@ docs/               motion.md (the rules every animation follows), design-resear
                     (what other apps do well, with its notes in research/)
 ```
 
+## Adding to Luna
+
+- **A new kind of bubble** (a habit tracker, notes, a timer…): no code in Luna at all. Add a
+  folder to `%APPDATA%\luna\kinds` (or, to ship it with Luna, to `ui/kinds/` and the
+  `BUILT_IN` list in `kinds.rs`) with a `kind.json` and a `view.html`; it's in **Add a
+  bubble** the next time Settings opens. `ui/kinds/README.md` says how; `ui/kinds/todo/`
+  is a full example. Its page gets Luna's look and tools from the kit (`kit.css`,
+  `kit.js`): her tabs, rows, menus, the poof for deleting, reading and writing its file.
+  **Make your own** in Settings asks an agent to do all this for you.
+- **A new type of link bubble** (beside Website and App): what it is (`Widget` in
+  `widgets.rs`, from what it points at), its picture in her menu (`bubble_look` in
+  `widget_host.rs`), its tile in the gallery (`gallery` in `chat.js`) and what it shows
+  (`openWidget` in `chat.js`).
+- **Something Luna says or does**: what she says is in `talk.rs` and `companion.rs`; how she
+  moves is `cat_native/brain.rs` (tested without Windows), and how she's drawn
+  `cat_native/paint.rs`.
+- **A setting**: a field in `Config` (`config.rs`, saved as JSON), its control in Settings
+  (`chat.html`, `showSettings` in `chat.js`); it applies at once through `save_settings`.
+
+Every motion follows `docs/motion.md`.
+
 ## Building
 
 Needs Rust. On Windows:

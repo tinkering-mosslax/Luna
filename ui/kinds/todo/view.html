@@ -78,6 +78,8 @@
   .knocked > :not(.paw) { animation: knocked 0.52s var(--exit) forwards; }
   @keyframes paw { 0% { left: -26px; } 40% { left: 4px; } 55% { left: 10px; } 100% { left: -26px; } }
   @keyframes knocked { 0%, 40% { transform: none; opacity: 1; } 100% { transform: translateX(110%) rotate(4deg); opacity: 0; } }
+  /* while a to-do goes (ticked or deleted), the list waits: its lines are being renumbered */
+  body.settling .rows { pointer-events: none; }
   .folding { transition: height 0.24s var(--move), min-height 0.24s var(--move), padding 0.24s var(--move), margin 0.24s var(--move); }
 
   .done-toggle, .new-tab { border: 0; background: none; padding: 2px 8px; color: var(--muted); font-size: var(--fs-small); cursor: pointer; border-radius: 7px; }
@@ -149,7 +151,8 @@
   // notes the day it was done, so Luna knows when it's back)
   function setTodo(t, { done = t.done, words = t.words, by = t.by, every = t.every } = {}) {
     const doneOn = every && done ? (t.done && t.doneOn) || When.today() : "";
-    lines[t.at] = lines[t.at].replace(TASK, (_, a, _x, b) => `${a}${done ? "x" : " "}${b}${When.write(words, by, every, doneOn)}`);
+    const onDay = every === t.every ? t.onDay : ""; // (the day a monthly one is on, while it stays monthly)
+    lines[t.at] = lines[t.at].replace(TASK, (_, a, _x, b) => `${a}${done ? "x" : " "}${b}${When.write(words, by, every, doneOn, onDay)}`);
   }
   const save = () => luna.write(lines.length ? lines.join("\n") + "\n" : "").catch((e) => luna.say(e.message));
 
@@ -306,7 +309,17 @@
     choosing = -1;
     lines.splice(t.at, 1);
     save();
-    luna.poof(li).then(render);
+    settle(luna.poof(li));
+  }
+  // A change that moves lines (one deleted, or knocked off) while its row animates away:
+  // until it's drawn afresh, the rows on screen don't click (they'd point at old lines).
+  let settling = 0;
+  function settle(gone) {
+    document.body.classList.toggle("settling", ++settling > 0);
+    return gone.then(() => {
+      document.body.classList.toggle("settling", --settling > 0);
+      render();
+    });
   }
 
   // how often it repeats: Never, Daily, Weekdays, Weekly, Monthly. Chosen: the pill flows

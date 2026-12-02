@@ -88,6 +88,8 @@ small, .small { font-size: var(--fs-small, 12.5px); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 
 /* deleting (`poof`): it goes up in a little puff of Luna's pixel dust, then its space closes */
+/* (going: nothing on it can be clicked again) */
+.poofing { pointer-events: none; }
 .poofing > * { animation: poof-out 0.18s var(--exit) forwards; }
 .closing-up { overflow: hidden; transition: height 0.22s var(--move), width 0.22s var(--move), min-height 0.22s var(--move), min-width 0.22s var(--move), padding 0.22s var(--move), margin 0.22s var(--move); }
 @keyframes poof-out { to { opacity: 0; transform: scale(0.94); filter: blur(1px); } }

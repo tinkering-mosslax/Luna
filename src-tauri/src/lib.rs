@@ -741,9 +741,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     util::log(&format!("Luna {} starting", env!("CARGO_PKG_VERSION")));
-    // a second start this soon after the first is Windows starting her twice, not you
+    // started by Windows at sign-in, a second start this soon after is Windows starting her
+    // twice (an older start-up entry), not you
     const SIGN_IN_GRACE: Duration = Duration::from_secs(30);
-    let started = std::time::Instant::now();
+    let (started, autostarted) = (std::time::Instant::now(), std::env::args().any(|a| a == "--autostart"));
     // a crash leaves a note in the log instead of vanishing silently
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -754,7 +755,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             // started again by hand: bring up the chat. Not when Windows starts it (at sign-in
             // it may do so twice, from older start-up entries too): she only greets you then.
-            let at_sign_in = args.iter().any(|a| a == "--autostart") || started.elapsed() < SIGN_IN_GRACE;
+            let at_sign_in = args.iter().any(|a| a == "--autostart") || (autostarted && started.elapsed() < SIGN_IN_GRACE);
             if !at_sign_in {
                 let _ = open_chat_window(app);
             }

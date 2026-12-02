@@ -1432,20 +1432,27 @@
   // as it gets to her (her bubbles can start coming out); `gone` once it's all the way in
   // (its window can go: the moment the motion ends, not on a guess).
   const SINK_MS = 420;
+  // (shown again before it's all the way in: that showing wins, and this one is dropped)
+  let sinking = 0;
   function sinkIntoLuna(cls, arriving, gone) {
     if (reduced.matches) return gone();
+    const mine = ++sinking;
     bubbleEl.classList.add(cls);
-    if (arriving) setTimeout(arriving, SINK_MS * 0.7);
+    if (arriving) setTimeout(() => mine === sinking && arriving(), SINK_MS * 0.7);
     let done = false;
-    const finish = () => {
+    // (after the frame that shows it all the way in; or at once, should the motion not run:
+    // a window out of sight runs neither its motion nor its frames)
+    const finish = (now) => {
       if (done) return;
       done = true;
       bubbleEl.removeEventListener("animationend", end);
-      requestAnimationFrame(gone);
+      if (mine !== sinking) return;
+      if (now) gone();
+      else requestAnimationFrame(() => mine === sinking && gone());
     };
-    const end = (e) => e.target === bubbleEl && e.animationName === "morph-out" && finish();
+    const end = (e) => e.target === bubbleEl && e.animationName === "morph-out" && finish(false);
     bubbleEl.addEventListener("animationend", end);
-    setTimeout(finish, SINK_MS + 150); // (should the motion not run: out of sight, say)
+    setTimeout(() => finish(true), SINK_MS + 150);
   }
   function closeBubble() {
     if (closing || !shown) return;
@@ -2368,7 +2375,7 @@
 
   // ---------- widgets: the bubbles you added ----------
   // Each one is built from what it points at, never from which app it is: a site shows what
-  // it's playing (any site, from the standard media information), a folder what's in it,
+  // it's playing (any site, from the standard media information),
   // a program or file a way to open it.
   const svg = (paths, cls = "") => `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ""}>${paths}</svg>`;
   const ICON = {
@@ -2986,6 +2993,7 @@
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
   async function present(mode) {
+    sinking++; // (a close still on its way in is called off)
     bubbleEl.classList.remove("live", "pop", "closing", "settle");
     bubbleEl.classList.add("instant");
     hideCommands();

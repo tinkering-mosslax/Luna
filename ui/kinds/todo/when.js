@@ -6,12 +6,14 @@
 //   (by 2026-12-05)         some time that day
 //   (by 17:00)              today (on one that repeats daily: each day)
 //   (every day)             it repeats: every day, every weekday, every week, every month;
-//                           ticked, "(every day, done 2026-12-01)" until it's back
+//                           ticked, "(every day, done 2026-12-01)" until it's back; a
+//                           month's date after the 28th keeps its day: "(every month on
+//                           the 31st)" (Luna notes that: see reminders.rs)
 //
 // A repeat comes before a time: "Drink water (every day) (by 15:00)".
 window.When = (() => {
   const BY = /\s*\(by ([^)]+)\)\s*$/;
-  const EVERY = /\s*\((every (?:day|weekday|week|month))(?:, done (\d{4}-\d\d-\d\d))?\)$/i;
+  const EVERY = /\s*\((every (?:day|weekday|week|month))(?: (on the \d{1,2}(?:st|nd|rd|th)))?(?:, done (\d{4}-\d\d-\d\d))?\)$/i;
   // how often, as it's written and as it's called
   const REPEATS = [["", "Never"], ["every day", "Daily"], ["every weekday", "Weekdays"], ["every week", "Weekly"], ["every month", "Monthly"]];
   // ...and as you'd say it, at the end of what you type (or before its time)
@@ -24,8 +26,12 @@ window.When = (() => {
   const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const dayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const plusDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-  const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-  const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+  // which day or month a word names: the whole name, or its first three letters or more
+  // ("fri", "thurs", "sept"), so ordinary words that only start the same ("wedding",
+  // "marshmallows") aren't taken for one; -1 when it's none
+  const named = (names, word) => (word.length >= 3 ? names.findIndex((n) => n.startsWith(word)) : -1);
 
   // when a written time is: { at, allDay }
   function read(by, now = new Date()) {
@@ -41,9 +47,9 @@ window.When = (() => {
     const m = BY.exec(todo), when = m && read(m[1], now);
     const rest = when ? todo.slice(0, m.index) : todo;
     const e = EVERY.exec(rest);
-    return { words: e ? rest.slice(0, e.index) : rest, by: when ? m[1] : "", when: when || null, every: e ? e[1].toLowerCase() : "", doneOn: e && e[2] ? e[2] : "" };
+    return { words: e ? rest.slice(0, e.index) : rest, by: when ? m[1] : "", when: when || null, every: e ? e[1].toLowerCase() : "", onDay: (e && e[2]) || "", doneOn: (e && e[3]) || "" };
   }
-  const write = (words, by, every = "", doneOn = "") => `${words}${every ? ` (${every}${doneOn ? `, done ${doneOn}` : ""})` : ""}${by ? ` (by ${by})` : ""}`;
+  const write = (words, by, every = "", doneOn = "", onDay = "") => `${words}${every ? ` (${every}${onDay ? ` ${onDay}` : ""}${doneOn ? `, done ${doneOn}` : ""})` : ""}${by ? ` (by ${by})` : ""}`;
   const repeatName = (every) => (REPEATS.find(([e]) => e === every) || REPEATS[0])[1];
   // when one that repeats comes back: the next day, the next weekday, a week or a month on
   function back(every, doneOn) {
@@ -87,15 +93,15 @@ window.When = (() => {
   function dayFrom(s, now) {
     if (s === "today" || s === "tonight") return dayOf(now);
     if (/^(tomorrow|tmrw|tmr|tmw)$/.test(s)) return plusDays(dayOf(now), 1);
-    let m = /^(next )?(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/.exec(s);
-    if (m) {
-      const ahead = (DAYS.indexOf(m[2]) - now.getDay() + 7) % 7;
+    let m = /^(next )?([a-z]+)$/.exec(s);
+    if (m && named(DAYS, m[2]) >= 0) {
+      const ahead = (named(DAYS, m[2]) - now.getDay() + 7) % 7;
       return plusDays(dayOf(now), ahead === 0 && m[1] ? 7 : ahead);
     }
-    m = /^(\d{1,2})(?:st|nd|rd|th)? (?:of )?([a-z]{3})[a-z]*,?(?: (\d{4}))?$/.exec(s);
-    if (m) return dated(+m[1], MONTHS.indexOf(m[2]), +m[3] || 0, now);
-    m = /^([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}))?$/.exec(s);
-    if (m) return dated(+m[2], MONTHS.indexOf(m[1]), +m[3] || 0, now);
+    m = /^(\d{1,2})(?:st|nd|rd|th)? (?:of )?([a-z]+),?(?: (\d{4}))?$/.exec(s);
+    if (m) return named(MONTHS, m[2]) < 0 ? null : dated(+m[1], named(MONTHS, m[2]), +m[3] || 0, now);
+    m = /^([a-z]+) (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}))?$/.exec(s);
+    if (m) return named(MONTHS, m[1]) < 0 ? null : dated(+m[2], named(MONTHS, m[1]), +m[3] || 0, now);
     m = /^(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2}|\d{4}))?$/.exec(s);
     if (m) return dated(+m[1], m[2] - 1, +m[3] || 0, now);
     m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s);
@@ -111,6 +117,7 @@ window.When = (() => {
   function understand(text, now = new Date()) {
     const written = split(text, now);
     if (written.when || written.every) return written;
+    text = text.trim().replace(/\s+/g, " "); // (one space between words, so the parts line up)
     let [rest, every] = cutRepeat(text);
     let said = timeIn(rest, every, now);
     // how often, said before a time on its own ("Stretch every day 9am")

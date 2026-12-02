@@ -177,6 +177,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   transition: left 0.22s var(--move);
 }
 [data-side="below"] .tail { top: auto; bottom: calc(100% - 0.5px); transform: scaleY(-1); }
+/* (while you size it, the tail stays right under her, not a beat behind) */
+.bubble.sizing .tail { transition: none; }
 /* the content keeps its natural height and is revealed as the bubble grows toward Luna's far side */
 /* the chat is the size you made it (like Settings and every bubble's page): the messages
    fill it, the latest at the bottom, by the box */
@@ -597,6 +599,8 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 }
 
 /* deleting (`poof`): it goes up in a little puff of Luna's pixel dust, then its space closes */
+/* (going: nothing on it can be clicked again) */
+.poofing { pointer-events: none; }
 .poofing > * { animation: poof-out 0.18s var(--exit) forwards; }
 .closing-up { overflow: hidden; transition: height 0.22s var(--move), width 0.22s var(--move), min-height 0.22s var(--move), min-width 0.22s var(--move), padding 0.22s var(--move), margin 0.22s var(--move); }
 @keyframes poof-out { to { opacity: 0; transform: scale(0.94); filter: blur(1px); } }

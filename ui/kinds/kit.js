@@ -41,7 +41,7 @@
 
   // A small menu of things to do, opened at the pointer (`at`: a mouse event, say from
   // right-clicking) or under a button (`at`: that element). Items: { label, act, danger }:
-  // a danger one (deleting) is red. A click elsewhere, Esc or scrolling puts it away.
+  // a danger one (deleting) is red. A click elsewhere, Esc or scrolling (the wheel) puts it away.
   let shownMenu = null;
   function menu(at, items) {
     closeMenu();
@@ -83,7 +83,9 @@
     setTimeout(() => m.remove(), 200);
   }
   addEventListener("pointerdown", (e) => shownMenu && !shownMenu.contains(e.target) && closeMenu(), true);
-  addEventListener("scroll", closeMenu, true);
+  // (scrolling you do puts it away; the page's own glides, a tab brought into view, don't)
+  addEventListener("wheel", closeMenu, { capture: true, passive: true });
+  addEventListener("touchmove", closeMenu, { capture: true, passive: true });
   addEventListener("blur", closeMenu);
   // (Esc puts the menu away first; only then does it go back to Luna)
   addEventListener("keydown", (e) => e.key === "Escape" && shownMenu && (e.preventDefault(), closeMenu()), true);
