@@ -10,7 +10,10 @@ game animators). Borrow aspects, never a whole look: Luna should look like Luna,
 iOS or any one product.
 
 Monochrome, in light or dark (your choice in Settings, or as Windows is set). The one
-colour is red, and it means one thing: deleting (`--danger`, `.danger`).
+colour is red, and it marks delete or remove actions (`--danger`, `.danger`). Use
+**Remove** for taking an entry off a list, and **Delete** when the action deletes its
+underlying data. For example, removing a project or an Open chats entry does not
+delete the folder or conversation.
 
 Luna is one system, not a set of separate parts. Every surface behaves the same way: the
 same words, the same controls, the same motion, the same rules. Settings apply the moment

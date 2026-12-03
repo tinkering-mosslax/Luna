@@ -18,18 +18,19 @@ she keeps your to-do lists, music and favourite apps one click away.
 
 ## Install
 
-Windows 10 or 11, no admin rights needed. Download `Luna-windows-x64.zip` from
-[Releases](https://github.com/tinkering-mosslax/Luna/releases), unzip it, then right-click
+Windows 10 or 11, no admin rights needed. Download the Windows x64 zip from
+[Releases](https://github.com/tinkering-mosslax/Luna/releases/latest), unzip it, then right-click
 `Install-Luna.ps1` → **Run with PowerShell**. Luna starts with Windows from then on (you
 can turn that off in the tray menu).
 
 - **A new install** goes to `%LOCALAPPDATA%\Programs\Luna`. To put her somewhere else, run
   `powershell -ExecutionPolicy Bypass -File .\Install-Luna.ps1 -InstallDir "D:\Apps\Luna"`.
-- **Updating.** Run `Install-Luna.ps1` from a new release: it updates Luna in place, in
-  whichever folder she's already in (found through her sign-in task, her Start menu
-  shortcut, or the copy that's running), and says which folder and why. Only the files the
-  release ships are replaced. You can also unzip a release straight over her folder and run
-  `Install-Luna.ps1` there. Settings → Version shows when a new release is out.
+- **Updating.** **Settings → Version → Get version …** opens the new GitHub release. It
+  does not install the update. Unzip the Windows download and run `Install-Luna.ps1`.
+  It replaces the shipped files and leaves Luna's settings and saved conversations alone.
+  If you have both a test copy and an everyday copy, use `-InstallDir` as above to choose
+  the everyday folder explicitly. Otherwise the installer looks at the sign-in task,
+  Start menu shortcut, and running copy, in that order.
 - **Uninstalling.** Run `Uninstall-Luna.ps1` in her folder: it removes that folder, and her
   shortcut and start-up entry if they point there. Add `-RemoveSettings` to also delete
   `%APPDATA%\luna`. Your to-do lists in `Documents\Luna` are always kept.
@@ -53,8 +54,6 @@ can turn that off in the tray menu).
   onto the window you're using and rides along when you move it, and naps after a while.
 - **You can move her.** Drag her anywhere (she hangs by her scruff as you carry her), or
   flick her and she glides to a soft stop.
-- **She gets to work.** With chat tucked away, she flips open a tiny laptop and types
-  while an agent works. She puts it away when the work finishes or needs your attention.
 - **She plays.** She glances at the pointer when it comes near; wiggle it and she crouches
   and pounces. Stroke the pointer over her and she purrs. A click wakes her from a nap.
 - **She keeps you company.** She greets you by time of day, says something of her own
@@ -78,10 +77,13 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   across every agent and project. **Add a project** adds any folder. The trash icon in the
   **Project** dropdown removes it from Luna without deleting the folder or its chats.
   What Claude Code may do without asking is chosen here too.
-- **Open chats.** Opening an existing conversation or sending the first message in a new
-  one adds it to the picker. Blank chats aren't listed. Conversations the agent can reopen
-  are remembered across restarts; their agents don't restart in the background. Removing
-  an entry leaves its history and any reply in progress alone.
+- **Open chats.** The list is always visible in the picker. Opening an existing
+  conversation or sending the first message in a new one adds it; blank chats aren't
+  listed. Switch chats while another works, and look for **Working**, **New reply** or
+  **Needs you**. Send, Stop, approvals and answers affect only their own chat. Conversations
+  the agent can reopen are remembered across restarts; their agents don't restart in the
+  background. If Luna starts in a saved conversation, it's already listed. Clicking **×**
+  removes an entry without deleting its history or interrupting its reply.
 - **Everything your agent offers.** Type `/` for what the agent can do: its skills,
   commands and prompt templates, and its settings (`/model`, `/effort`, `/mode`…) with their
   choices. What you choose is kept for next time.
@@ -164,17 +166,19 @@ your agents can all change it, and Luna's list follows along.
 - **Your agents.** Adding Codex, Gemini CLI, OpenCode, Aider, or any other.
 - **Version.** The version you have. When a newer one is on her
   [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, Luna says so once and
-  **Get version …** opens it. She looks once a day; nothing is downloaded by itself.
+  **Get version …** opens it. She first checks about a minute after launch, then once a day.
+  Nothing is downloaded or installed by itself.
 
 The tray icon (near the clock) has the rest: open the chat, open Orca, roam, start with
 Windows, and quit.
 
-Luna is monochrome, in light or dark. The one colour is red, and it means deleting.
+Luna is monochrome, in light or dark. Red marks delete or remove actions.
 
 ## Light on your PC
 
-- Luna is drawn natively from 19×15-pixel frames: no browser engine runs while her bubble
-  is closed. Its window is created when you open it and freed when you close it.
+- Luna is drawn natively from 19×15-pixel frames. Hovering over her doesn't create the
+  Chat window. Opening it does; when you tuck it away, it can be reused briefly, or
+  kept longer if there's a draft.
 - She moves in step with your display; when she's still, her thread sleeps until her next
   blink.
 - She stays visible over full-screen videos and games, but keeps quiet while one is running.
@@ -185,12 +189,12 @@ Luna is monochrome, in light or dark. The one colour is red, and it means deleti
 
 | What | Where |
 |---|---|
-| Projects | Folders you add in Luna, plus local folders with saved chats that you haven't removed from the list |
+| Projects | Folders you add in Luna, plus local folders with saved chats that you haven't removed from the list. Orca's project list isn't read. |
 | Worktrees | `git worktree list --porcelain` in the project folder |
 | Claude Code conversations | `%USERPROFILE%\.claude\projects\<folder>\<session-id>.jsonl` |
 | Pi conversations | `%USERPROFILE%\.pi\agent\sessions\--<folder>--\*.jsonl` |
 | `claude` / `pi` | PATH, the usual install folders, or a path you set in Settings |
-| Luna's settings | `%APPDATA%\luna\config.json` |
+| Luna's settings and Open chats list | `%APPDATA%\luna\config.json` (the list stores references, not transcripts) |
 | Kinds of bubble | `%APPDATA%\luna\kinds\` |
 
 ### Talking to the agents
@@ -208,6 +212,11 @@ All run hidden (no console window) in the worktree folder, so conversations stay
 the right directory.
 
 ## For developers
+
+- [Architecture](docs/architecture.md): chat routing and persistence, projects, and window launch.
+- [Releasing](docs/releasing.md): versioning, verification, and the update button.
+- [Agent instructions](AGENTS.md): required documentation review at the end of each update.
+- [Changelog](CHANGELOG.md): shipped changes and release verification.
 
 ### Code layout
 
@@ -234,13 +243,14 @@ src-tauri/src/
   widget_host.rs         bubbles' windows and commands: playing, sign-in, a kind's file
   kinds.rs               kinds of bubble: installing, listing, serving their sealed pages
   reminders.rs           times and repeats on your lists, and Luna minding them
-  agent.rs               runs Pi, Claude Code and your agents; "/" commands; chat items
+  agent.rs               per-chat processes, routing, queues and saved Open chats
   agent/acp.rs           agents that speak ACP
   agent/questions.rs     an agent's questions, the same for every agent
   projects.rs            Luna's project list and git worktrees
   sessions.rs            finding, titling and reading saved conversations
   setup.rs               installing and signing in agents you added
-  config.rs              settings and "start with Windows"
+  config.rs              settings, saved chat entries and "start with Windows"
+  updates.rs             checks the latest published GitHub Release
   util.rs                finding programs, Orca, screens, the log
   tests.rs               tests (some drive the real claude and pi)
 tools/luna_sprite.py     the pixel art: edit the grids, run it to regenerate the frames
@@ -289,8 +299,11 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```bash
 cd src-tauri
 cargo test                                   # fast
-cargo test -- --ignored --test-threads=1     # uses the real claude and pi
+cargo test -- --ignored --list              # list opt-in tests and preview helpers
 ```
+
+The ignored tests include real-agent runs that need installed and signed-in agents,
+preview generators that need `LUNA_PREVIEW_DIR`, and a live website icon check.
 
 The interface tests (`tests/ui/`) open the bubble's pages in a real browser and use them the
 way you would:
@@ -302,8 +315,9 @@ npx playwright install chromium
 node run.js
 ```
 
-The installer tests run on Windows, in throwaway folders; your own shortcut, sign-in task
-and Run value are put back afterwards:
+The installer tests run on Windows with throwaway files, but they stop any running
+Luna and temporarily change its shortcut, sign-in task, and Run value. Prefer an
+isolated Windows machine or VM:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\installer\Test-Installer.ps1
