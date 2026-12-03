@@ -211,12 +211,16 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .bubble { --morph-from: calc(100% - 26px) calc(100% - var(--tail-x) - 20px) -11px calc(var(--tail-x) - 20px); }
 [data-side="below"] .bubble { --morph-from: -11px calc(100% - var(--tail-x) - 20px) calc(100% - 26px) calc(var(--tail-x) - 20px); }
 [data-side="below"] { --enter-y: -6px; }
-.bubble.pop { animation: morph-in 0.5s var(--apple) both, fade-in 0.14s var(--enter) both; }
+.bubble.pop {
+  /* one opening for every panel (chat, Settings, widgets); closing (0.42 s) stays quicker */
+  --bubble-open-time: 0.5s;
+  animation: morph-in var(--bubble-open-time) var(--apple) both, fade-in 0.14s var(--enter) both;
+}
 /* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */
 /* (the chat only while no panel is over it, and never held on afterwards: a panel that opens
    mid-pop hides it at once) */
 .bubble.pop .clip-inner > :is(.sheet.open, #settings:not([hidden]), .fit:not([hidden])),
-.bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in 0.5s var(--move) backwards; }
+.bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in var(--bubble-open-time) var(--move) backwards; }
 /* the words leave first (0.08 s); the empty glass follows them into her */
 .bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.08s var(--move) both; }
 @keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
@@ -410,6 +414,14 @@ textarea.q-text { min-height: 64px; }
   font-size: var(--fs-ui);
   font-weight: 600;
   transition: transform 0.16s var(--move), filter 0.2s;
+}
+.message-copy:popover-open {
+  position: fixed;
+  inset: 0 auto auto 0;
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  box-shadow: 0 5px 18px rgba(0, 0, 0, .25);
 }
 .btn:hover { filter: brightness(1.04); }
 .btn:active { transform: scale(0.96); }

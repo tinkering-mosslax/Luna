@@ -24,7 +24,7 @@ pub fn env_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Keep Luna's own config out of the real user folder (held until the test ends).
-fn isolate_config() -> std::sync::MutexGuard<'static, ()> {
+pub fn isolate_config() -> std::sync::MutexGuard<'static, ()> {
     let g = env_lock();
     std::env::set_var("XDG_CONFIG_HOME", temp_dir("config"));
     g
@@ -1184,4 +1184,22 @@ fn a_newer_release_is_only_a_higher_version() {
     // not a version at all: never offered
     assert!(!is_newer("latest", "0.1.0"));
     assert!(!is_newer("1.2.3.4", "0.1.0"));
+}
+
+/// A reply left unread before quitting: what Luna herself is told at start-up (her Chat
+/// bubble's dot) says so, from the restored open chats alone.
+#[test]
+fn unread_reply_from_the_last_run_reaches_luna_at_start() {
+    let chat = |conversation: &str, unread| crate::config::SavedOpenChat {
+        selection: Selection { project: "p".into(), worktree: "w".into(), agent: "pi".into(), conversation: conversation.into() },
+        title: conversation.into(),
+        unread,
+    };
+    let start = |open_chats| {
+        let a = new_agent(Config { open_chats, ..Config::default() });
+        let state = serde_json::json!({ "kind": "reset", "snapshot": a.snapshot() });
+        crate::luna_view(&state)["snapshot"]["unread"].clone()
+    };
+    assert_eq!(start(vec![chat("read", false), chat("unread", true)]), true);
+    assert_eq!(start(vec![chat("read", false)]), false);
 }

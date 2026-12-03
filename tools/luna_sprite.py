@@ -129,6 +129,88 @@ SCRUFF_TRAIL_RIGHT = _HANGING + [
 ]
 
 
+# Working on a reply: she sits at a laptop in front of her and types. Her front legs reach
+# forward onto its keys (the laptop itself is a separate prop, LAPTOP, drawn behind her so
+# her paws are over the keys). REACH: both paws resting on the keys; TYPE: one paw lifted,
+# then the other.
+_FRONT = SIT[:9]
+REACH = _FRONT + [
+    ".......OObSBBBCBBO.",
+    "OO....OBSBSbbbbbO..",
+    "OCOOOOOCBObbbOWOOWO",
+    ".OCSBSBSbbOOOOWOOWO",
+    "..OOOOObbCCCOOOOWOW",
+    ".......OOOOOOOOOO..",
+]
+# Lift the closed laptop against her chest, then sweep it down and flip the lid.
+TUCK = _FRONT + [
+    ".O.....OObSBBBCBBO.",
+    "OCO...OBSBSbbbOWOO.",
+    "OBOOOOOCBObbbbbOO..",
+    ".OCSBSBSbbOOOCOO...",
+    "..OOOOObbCCCOCOCO..",
+    ".......OOOOOOOOOO..",
+]
+FLIP = ["..................."] + _FRONT + [
+    "OO....OBSBSbbbObOWO",
+    "OCOOOOOCBObbbbbOOO.",
+    ".OCSBSBSbbOOOCOCO..",
+    "..OOOOObbCCCOCO.OOO",
+    ".......OOOOOOOOOO..",
+]
+# Keep the two gray foreleg lines from SIT readable at desktop size. The near paw is
+# left of the far paw in this right-facing grid. The wrist that lifts bends forward.
+TYPE_A = _FRONT + [
+    ".......OObSBBBCBBO.",
+    ".O....OBSBSbbbbOWO.",
+    "OCOOOOOCBObbbOWOOWO",
+    ".OCSBSBSbbOOOOWOOOO",
+    "..OOOOObbCCCOOOOW..",
+    ".......OOOOOOOOOO..",
+]
+TYPE_B = _FRONT + [
+    ".......OObSBBBCBBO.",
+    "OO....OBSBSbbOWOO..",
+    "OCOOOOOCBObbbOOWOWO",
+    ".OCSBSBSbbOOOOOOOWO",
+    "..OOOOObbCCCOOO.OOW",
+    ".......OOOOOOOOOO..",
+]
+
+# Her laptop, seen from the side: the base on the ground in front of her and the lid tilted
+# back, its screen glowing towards her. Frames: closed, half open, open. It's a prop, not
+# part of her sprite: LAPTOP_AT is where its top-left sits in her sprite's pixels (facing
+# right; it goes past her 19 columns, in front of her).
+LAPTOP_AT = (15, 8)
+LAPTOP_CLOSED = [
+    "...........",
+    "...........",
+    ".......LL..",
+    ".....LLll..",
+    "...LLll....",
+    ".LLll......",
+    ".ll........",
+]
+LAPTOP_HALF = [
+    "...........",
+    "...........",
+    ".....l.....",
+    ".....Ml....",
+    "......Ml...",
+    ".LLLLLLL...",
+    "lllllllll..",
+]
+LAPTOP_OPEN = [
+    ".........Ml",
+    ".........Ml",
+    "........Ml.",
+    "........Ml.",
+    "........l..",
+    ".LLLLLLLl..",
+    "lllllllll..",
+]
+
+
 # ---------------------------------------------------------------- black cat
 # Same build, black coat, blue eyes.
 BLACK_PAL = {
@@ -140,6 +222,9 @@ BLACK_PAL = {
     "N": (190, 120, 132),   # nose
     "E": (96, 176, 246),    # blue eye
     "Y": (246, 206, 72),    # yellow eye
+    "L": (184, 188, 200),   # laptop: keys and lid edge
+    "l": (120, 124, 140),   # laptop: body
+    "M": (150, 206, 252),   # laptop: the screen's glow
 }
 
 def to_black(rows, eyes=True):
@@ -191,7 +276,7 @@ def render(rows, scale, pal=None):
     return img
 
 
-FRAMES = [("sit", SIT), ("blink", blink(SIT)), ("walk 1", WALK1), ("walk 2", WALK2), ("sleep", SLEEP), ("swat 1", SWAT_WIND), ("swat 2", SWAT_STRIKE), ("held", SCRUFF)]
+FRAMES = [("sit", SIT), ("blink", blink(SIT)), ("walk 1", WALK1), ("walk 2", WALK2), ("sleep", SLEEP), ("swat 1", SWAT_WIND), ("swat 2", SWAT_STRIKE), ("held", SCRUFF), ("reach", REACH), ("type 1", TYPE_A), ("type 2", TYPE_B)]
 
 
 def sheet(out):
@@ -231,6 +316,15 @@ def luna_frames():
         "SLEEP": [to_black(SLEEP, eyes=False)],
         "HELD": [to_black(SCRUFF), to_black(SCRUFF_TRAIL_LEFT), to_black(SCRUFF_TRAIL_RIGHT)],
         "SWAT": [to_black(SWAT_WIND), to_black(SWAT_STRIKE)],
+        "REACH": [to_black(REACH), to_black(TUCK), to_black(FLIP)],
+        "TYPE": [to_black(TYPE_A), to_black(TYPE_B)],
+    }
+
+
+# Props: drawn beside her, not recoloured; (frames, where they sit in her sprite's pixels).
+def prop_frames():
+    return {
+        "LAPTOP": ([LAPTOP_CLOSED, LAPTOP_HALF, LAPTOP_OPEN], LAPTOP_AT),
     }
 
 
@@ -248,7 +342,8 @@ def export(root):
           "    pub frames: &'static [&'static [u8]],",
           "}",
           ""]
-    for name, frames in luna_frames().items():
+    props = prop_frames()
+    for name, frames in list(luna_frames().items()) + [(n, f) for n, (f, _) in props.items()]:
         files = []
         for i, f in enumerate(frames):
             fn = f"{name.lower()}_{i}.png"
@@ -260,6 +355,11 @@ def export(root):
         rs.append("    ],")
         rs.append("};")
         rs.append("")
+        if name in props:
+            x, y = props[name][1]
+            rs.append(f"/// Where {name} sits: its top-left in her sprite's pixels (facing right).")
+            rs.append(f"pub const {name}_AT: (i32, i32) = ({x}, {y});")
+            rs.append("")
     with open(os.path.join(root, "src-tauri", "src", "sprites.rs"), "w") as fh:
         fh.write("\n".join(rs))
     # her face, for the app icons
@@ -278,7 +378,7 @@ def export(root):
     big = icon(256)
     big.save(os.path.join(icons, "icon.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
              append_images=[icon(sz) for sz in (16, 24, 32, 48, 64, 128)])
-    print("exported", sum(len(v) for v in luna_frames().values()), "frames")
+    print("exported", sum(len(v) for v in luna_frames().values()) + sum(len(f) for f, _ in prop_frames().values()), "frames")
 
 
 if __name__ == "__main__":

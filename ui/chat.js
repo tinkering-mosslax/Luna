@@ -42,6 +42,7 @@
   let openChats = [];
   let chatId = null;
   let noteTimer = null;
+  const itemByRow = new WeakMap();
 
   // ---------- light or dark ----------
   // Your choice in Settings ("light", "dark"), or as Windows is set ("system"); on the page
@@ -212,6 +213,58 @@
     els.input.title = `${agentName(sel.agent)} · ${how}`;
   }
 
+  // A plain click anywhere in the chat readies the composer without stealing a
+  // text selection or interrupting links, buttons, or an inline answer field.
+  const chatControl = 'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [tabindex]';
+  contentEl.addEventListener("click", (e) => {
+    if (!e.defaultPrevented && !e.target.closest(chatControl) && window.getSelection()?.isCollapsed) {
+      els.input.focus({ preventScroll: true });
+    }
+  });
+
+  const messageCopy = $("message-copy");
+  let copyRow = null;
+  function hideMessageCopy() {
+    if (messageCopy.matches(":popover-open")) messageCopy.hidePopover();
+    copyRow = null;
+  }
+  els.messages.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest("[data-id]");
+    if (e.target.closest('input, textarea, select, [contenteditable]') || !itemByRow.get(row)?.text) return;
+    e.preventDefault();
+    copyRow = row;
+    if (!messageCopy.matches(":popover-open")) messageCopy.showPopover();
+    const bounds = bubbleEl.getBoundingClientRect();
+    const { width, height } = messageCopy.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const x = e.clientX || rowRect.left + 6;
+    const y = e.clientY || rowRect.top + 6;
+    messageCopy.style.left = `${Math.max(bounds.left + 4, Math.min(x, bounds.right - width - 4, innerWidth - width - 4))}px`;
+    messageCopy.style.top = `${Math.max(bounds.top + 4, Math.min(y, bounds.bottom - height - 4, innerHeight - height - 4))}px`;
+    messageCopy.focus({ preventScroll: true });
+  });
+  messageCopy.addEventListener("click", async () => {
+    const item = els.messages.contains(copyRow) ? itemByRow.get(copyRow) : null;
+    hideMessageCopy();
+    if (!item) return;
+    try {
+      await navigator.clipboard.writeText(item.text);
+      showNote("Copied message", 1600);
+    } catch {
+      showNote("Couldn't copy that", 3000);
+    }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!messageCopy.contains(e.target)) hideMessageCopy();
+  }, true);
+  window.addEventListener("blur", hideMessageCopy);
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !messageCopy.matches(":popover-open")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    hideMessageCopy();
+  }, true);
+
   els.messages.addEventListener("click", (e) => {
     const copy = e.target.closest("pre > .copy");
     if (copy) {
@@ -243,6 +296,7 @@
     const chat = chatId; // its buttons answer in the chat it's in
     const el = document.createElement("div");
     el.dataset.id = item.id;
+    itemByRow.set(el, item);
     const meta = item.meta || {};
     switch (item.role) {
       case "user":
@@ -450,6 +504,7 @@
 
 
   function renderAll(list) {
+    hideMessageCopy();
     items = new Map(list.map((i) => [i.id, i]));
     els.messages.innerHTML = "";
     for (const item of list) els.messages.append(renderItem(item));
@@ -463,6 +518,7 @@
     const existing = els.messages.querySelector(`[data-id="${item.id}"]`);
     if (existing && item.role === "assistant" && existing.classList.contains("assistant")) {
       // a reply streaming in: just the words change, nothing re-animates or flickers
+      itemByRow.set(existing, item);
       existing.innerHTML = md(item.text);
     } else if (existing) {
       const el = renderItem(item);
@@ -704,6 +760,7 @@
     if (before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent) await showWhere();
     else renderConversations();
     updateNote();
+    if (document.hasFocus()) markChatRead();
   }
   // the pickers show the project, worktree, agent and conversation of the chat on screen
   async function showWhere() {
@@ -766,7 +823,10 @@
   }
 
   async function loadConversations() {
-    conversations = sel.worktree ? await invoke("list_conversations", { agent: sel.agent, cwd: sel.worktree }) : [];
+    const { agent, worktree: cwd } = sel;
+    const list = cwd ? await invoke("list_conversations", { agent, cwd }) : [];
+    if (sel.agent !== agent || sel.worktree !== cwd) return;
+    conversations = list;
     renderConversations();
   }
 
@@ -1196,7 +1256,7 @@
         renderConversations();
       }
       renderStatus();
-      if (p.unread && document.hasFocus()) invoke("mark_read", { chat: chatId });
+      if (p.unread && document.hasFocus()) markChatRead();
     }
   });
   listen("settings-changed", (e) => {
@@ -1208,12 +1268,18 @@
     updateNote();
     takeSize();
   });
-  window.addEventListener("focus", () => invoke("mark_read").catch(() => {}));
+  // A reply counts as read only once its chat is actually on screen (not Settings,
+  // a widget, an approval, or the hidden prewarmed bubble).
+  function markChatRead() {
+    const chatVisible = shown && !closing && els.settings.hidden && els.approve.hidden && !widget;
+    if (chatVisible) invoke("mark_read", { chat: chatId }).catch(() => {});
+  }
+  window.addEventListener("focus", markChatRead);
 
   // ---------- the bubble: size, shape, where Luna is ----------
   let closing = false;
   // false while the bubble is warmed up but not on screen yet (or tucked away by Back)
-  let shown = true;
+  let shown = !window.__LUNA_PREWARM;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => pickerOpen() || !els.settings.hidden;
   const widgetBody = $("widget-body");
@@ -1530,19 +1596,21 @@
     bubbleEl.classList.add(cls);
     if (arriving) setTimeout(() => mine === sinking && arriving(), SINK_MS * 0.7);
     let done = false;
-    // (after the frame that shows it all the way in; or at once, should the motion not run:
-    // a window out of sight runs neither its motion nor its frames)
+    // (after the frame that shows it all the way in; at once if there's no motion to wait for)
     const finish = (now) => {
       if (done) return;
       done = true;
-      bubbleEl.removeEventListener("animationend", end);
       if (mine !== sinking) return;
       if (now) gone();
       else requestAnimationFrame(() => mine === sinking && gone());
     };
-    const end = (e) => e.target === bubbleEl && e.animationName === "morph-out" && finish(false);
-    bubbleEl.addEventListener("animationend", end);
-    setTimeout(() => finish(true), SINK_MS + 150);
+    // Wait for the motion itself to end: on a busy machine it starts a little late, and a
+    // fixed guess would cut it off halfway (the bubble would just vanish). The timer only
+    // stands in should it never end (a window out of sight runs no motion).
+    const motion = bubbleEl.getAnimations().find((a) => a.animationName === "morph-out");
+    if (!motion) return finish(true);
+    motion.finished.then(() => finish(false), () => {}); // (cancelled: shown again)
+    setTimeout(() => finish(true), SINK_MS + 1500);
   }
   function closeBubble() {
     if (closing || !shown) return;
@@ -1551,15 +1619,27 @@
     hideCommands();
     sinkIntoLuna("closing", null, () => {
       shown = false;
-      invoke("tuck_away", { keep: !!els.input.value.trim() }).catch(() => win.close());
+      invoke("tuck_away").catch(() => win.close());
     });
   }
-  listen("bubble-close", closeBubble);
+  // The browser's own right-click menu (Paste in the message box, say) is a window of its
+  // own, outside the bubble: while it's open, losing the focus to it isn't leaving, and the
+  // one click that chooses from it (or dismisses it) isn't a click outside.
+  let nativeMenuOpen = false;
+  document.addEventListener("contextmenu", (e) => {
+    if (!e.defaultPrevented) nativeMenuOpen = true;
+  });
+  const menuDone = () => (nativeMenuOpen = false);
+  for (const ev of ["focus", "input", "keydown", "pointerdown"]) window.addEventListener(ev, menuDone, true);
+  listen("bubble-close", (e) => {
+    if (e.payload && e.payload.outside && nativeMenuOpen) return menuDone();
+    closeBubble();
+  });
 
   // Click anywhere outside the chat or Settings and it tucks back into Luna.
   window.addEventListener("blur", () => {
     setTimeout(() => {
-      if (!document.hasFocus()) closeBubble();
+      if (!document.hasFocus() && !nativeMenuOpen) closeBubble();
     }, 120);
   });
   // a click on the clear space around the bubble (it can land there before the window
@@ -1582,15 +1662,6 @@
   // your own bubbles in Luna's menu (as many as she holds: `maxShortcuts`, from Luna)
   const maxShortcuts = () => settings.maxShortcuts;
   let shortcuts = [];
-  // one row of a list you can remove things from
-  function removableRow(ul, text, title, onRemove) {
-    const li = document.createElement("li");
-    li.innerHTML = `<span></span><button class="icon-btn danger" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
-    li.querySelector("span").textContent = text;
-    li.title = title;
-    li.querySelector("button").onclick = () => poof(li).then(onRemove);
-    ul.append(li);
-  }
   // ---------- her bubbles ----------
   // Settings shows her menu as it is: her bubbles in her order, with the same pictures
   // (bubble_looks: hers, or a site's, an app's or a kind's own, in her line style), the ones
@@ -1884,7 +1955,8 @@
   async function makeKind() {
     const sep = sepOf(kindsHere.folder);
     await present("chat");
-    els.input.value = `Read ${kindsHere.folder}${sep}README.md, then make me a new kind of bubble for Luna: `;
+    // (the how-to's rules keep the agent to one new folder: nothing else of Luna's changes)
+    els.input.value = `Read ${kindsHere.folder}${sep}README.md and follow its rules for agents: work only in one new folder there, and change nothing else. Then make me a new kind of bubble for Luna: `;
     autosize();
     els.input.focus();
     els.input.setSelectionRange(els.input.value.length, els.input.value.length);
@@ -2100,6 +2172,7 @@
     if (settingsFromMenu) return goBackToLuna();
     els.settings.hidden = true;
     retarget();
+    markChatRead();
   }
   $("btn-settings-close").addEventListener("click", closeSettings);
   // Esc is Back, everywhere: one step at a time toward Luna.
@@ -3043,7 +3116,7 @@
     bubbleEl.classList.add("settle");
     setTimeout(async () => {
       shown = false;
-      await invoke("tuck_away", { keep: true }).catch(() => {});
+      await invoke("tuck_away").catch(() => {});
       invoke("widget_page", { index }).catch((e) => showNote(String(e), 5000));
     }, reduced.matches ? 0 : 330);
   }
@@ -3133,14 +3206,17 @@
     if (!reduced.matches) bubbleEl.classList.add("pop");
     lastRegion = "";
     scheduleRegion();
-    if (mode === "chat") els.input.focus({ preventScroll: true });
+    if (mode === "chat") {
+      els.input.focus({ preventScroll: true });
+      markChatRead();
+    }
   }
   bubbleEl.addEventListener("animationend", (e) => {
     if (e.target === bubbleEl && e.animationName === "morph-in") bubbleEl.classList.remove("pop");
   });
-  // Shown again from Luna's menu.
-  listen("bubble-show", async (e) => {
-    const p = e.payload || {};
+  let readyToShow = false;
+  let earlyShow = null;
+  async function showBubble(p) {
     // chosen from her menu while it's out already showing just that: nothing to change
     const now = !els.approve.hidden ? "approve" : !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : "chat";
     if (shown && !closing && bubbleEl.classList.contains("live") && (p.mode || "chat").replace(/:signed-in$/, "") === now) {
@@ -3150,21 +3226,31 @@
     closing = false;
     shown = true;
     if (p.anchor) setAnchor(p.anchor);
-    await present(p.mode || "chat");
-    invoke("mark_read").catch(() => {});
+    const mode = p.mode || "chat";
+    await present(mode);
+    if (mode === "chat" && !sel.project) setPicker(true);
     takeDropped();
+  }
+  const showListener = listen("bubble-show", (e) => {
+    const request = e.payload || {};
+    if (readyToShow) return showBubble(request);
+    earlyShow = request;
   });
   $("btn-back").addEventListener("click", goBackToLuna);
 
   // ---------- start ----------
   (async () => {
-    try { settings = await invoke("get_settings"); } catch (_) {}
+    const [prefs, availableAgents, , snap] = await Promise.all([
+      invoke("get_settings").catch(() => ({})),
+      invoke("get_agents").catch(() => []),
+      loadProjects(),
+      invoke("get_snapshot"),
+    ]);
+    settings = prefs;
+    agents = availableAgents;
     applyTheme(settings.theme);
     takeSize();
     snapHeight();
-    try { agents = await invoke("get_agents"); } catch (_) {}
-    await loadProjects();
-    const snap = await invoke("get_snapshot");
     chatId = snap.chat;
     openChats = snap.chats || [];
     sel = snap.selection;
@@ -3194,7 +3280,6 @@
     }
     renderWorktrees();
     renderAgents();
-    await loadConversations();
     if (changed) {
       await applySelection();
     } else {
@@ -3203,9 +3288,13 @@
       updateNote();
     }
     renderAgentSetup();
-    if (shown) await present(window.__LUNA_MODE || "chat");
-    if (!sel.project && !settingsFromMenu && els.widget.hidden) setPicker(true);
-    invoke("mark_read").catch(() => {});
-    takeDropped();
+    await showListener;
+    readyToShow = true;
+    if (earlyShow || shown) await showBubble(earlyShow || { mode: window.__LUNA_MODE || "chat" });
+    if (window.__LUNA_PREWARM) {
+      await T.event.emit("bubble-ready");
+    }
+    // The sidebar's history scan isn't needed to read or type in the current chat.
+    loadConversations().catch((e) => showNote(String(e)));
   })();
 })();

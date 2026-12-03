@@ -41,7 +41,12 @@ use tauri::{
 /// WebView2 switches shared by every Luna window (they must match, since all windows
 /// share one WebView2 instance). Beyond Tauri's defaults they turn off background
 /// services a local UI doesn't need: updates, sync, extensions, telemetry pings.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+/// Her see-through, always-on-top bubble must keep drawing after a click elsewhere takes
+/// the focus (its closing motion plays then): so no occlusion tracking or backgrounding.
+/// (Every disabled feature goes in the one `--disable-features` list: a second one would
+/// replace the first.)
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+--disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
 --disable-background-networking --disable-component-update --disable-sync --disable-extensions \
 --disable-default-apps --no-first-run --no-pings --disable-domain-reliability \
 --autoplay-policy=no-user-gesture-required";
@@ -81,6 +86,7 @@ fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
         waiting: false,
         due: false,
         chat_open: false,
+        menu_open: false,
         wander: cfg.wander,
         perch: cfg.perch,
         speed: cfg.speed,
@@ -151,31 +157,25 @@ fn luna_view(payload: &Value) -> Value {
     v
 }
 
+/// Every open chat as Luna starts (unread flags restored from the last run), in the shape
+/// of a chat "reset" event, for `luna_view`.
+#[cfg(windows)]
+fn startup_state(app: &AppHandle) -> Value {
+    json!({ "kind": "reset", "snapshot": app.state::<SharedAgent>().snapshot() })
+}
+
 /// Agent status → native cat (working dots, "Reply" and "Needs OK" bubbles).
 #[cfg(windows)]
 fn sync_cat_status(n: &NativeCat, payload: &Value) {
-    let (busy, unread, waiting) = match payload["kind"].as_str() {
-        Some("status") => (
-            payload["busy"].as_bool().unwrap_or(false),
-            payload["unread"].as_bool().unwrap_or(false),
-            payload["waitingForYou"].as_bool().unwrap_or(false),
-        ),
-        Some("reset") => {
-            let snap = &payload["snapshot"];
-            let waiting = snap["waitingForYou"].as_bool().unwrap_or_else(|| {
-                snap["items"]
-                    .as_array()
-                    .map(|a| a.iter().any(|i| (i["role"] == "permission" || i["role"] == "question") && i["meta"]["status"] == "pending"))
-                    .unwrap_or(false)
-            });
-            (snap["busy"].as_bool().unwrap_or(false), snap["unread"].as_bool().unwrap_or(false), waiting)
-        }
+    let state = match payload["kind"].as_str() {
+        Some("status") => payload,
+        Some("reset") => &payload["snapshot"],
         _ => return,
     };
     n.update(|i| {
-        i.busy = busy;
-        i.unread = unread;
-        i.waiting = waiting;
+        i.busy = state["anyWorking"] == true;
+        i.unread = state["unread"] == true;
+        i.waiting = state["waitingForYou"] == true;
     });
 }
 
@@ -225,17 +225,17 @@ fn open_link(url: String) -> R<()> {
 /// is hidden, kept warm for coming back, and Luna's three bubbles return.
 #[tauri::command]
 fn back_to_menu(app: AppHandle) {
-    tuck_away(app.clone(), false);
+    tuck_away(app.clone());
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
         n.show_menu();
     }
 }
 
-/// You clicked outside the chat or Settings: it has tucked itself into Luna. Hide it (kept
-/// warm, so it reopens at once; with a draft typed, it's kept until you come back).
+/// You clicked outside the chat or Settings: it has tucked itself into Luna. Hide it, kept
+/// for as long as Luna runs, so every opening is the same quick one (and a draft survives).
 #[tauri::command]
-fn tuck_away(app: AppHandle, keep: bool) {
+fn tuck_away(app: AppHandle) {
     let Some(w) = app.get_webview_window("chat") else { return };
     let _ = w.hide();
     let _ = w.set_ignore_cursor_events(false);
@@ -250,12 +250,6 @@ fn tuck_away(app: AppHandle, keep: bool) {
         if let Some(n) = native_cat(&app) {
             n.attach_bubble(0, (0, 0));
         }
-    }
-    if keep {
-        // a new generation cancels any pending "free it" timer
-        PREWARM_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    } else {
-        free_unused_bubble_later(&app);
     }
 }
 
@@ -369,12 +363,12 @@ fn bubble_region(app: AppHandle, x: f64, y: f64, w: f64, h: f64, width: Option<f
 }
 
 #[tauri::command]
-fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
+async fn get_projects(agent: State<'_, SharedAgent>) -> R<projects::ProjectList> {
     let (extra, hidden) = {
         let g = lock(&agent.inner);
         (g.cfg.extra_projects.clone(), g.cfg.hidden_projects.clone())
     };
-    projects::list_projects(&extra, &hidden)
+    tauri::async_runtime::spawn_blocking(move || projects::list_projects(&extra, &hidden)).await.map_err(|e| e.to_string())
 }
 
 /// Windows' own folder picker (adding a project; where a bubble keeps
@@ -394,8 +388,8 @@ async fn pick_folder(title: Option<String>) -> Option<String> {
 }
 
 #[tauri::command]
-fn get_worktrees(path: String) -> Vec<projects::Worktree> {
-    projects::list_worktrees(&path)
+async fn get_worktrees(path: String) -> R<Vec<projects::Worktree>> {
+    tauri::async_runtime::spawn_blocking(move || projects::list_worktrees(&path)).await.map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -679,14 +673,12 @@ fn quit_app(app: AppHandle) {
     close_chat_window(&app);
     #[cfg(windows)]
     if let Some(n) = native_cat(&app) {
-        n.farewell();
-        n.say(farewell_line(), Duration::from_millis(2600));
+        n.farewell(farewell_line());
         std::thread::spawn(move || {
-            // wait for her to finish leaving (never longer than a few seconds)
-            for _ in 0..90 {
-                if n.gone() {
-                    break;
-                }
+            // The cat acknowledges after the final fade. The deadline is only a fallback
+            // for an unresponsive window and allows the native five-second bed timeout.
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            while !n.gone() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
             finish_quit(&app);
@@ -885,6 +877,15 @@ pub fn run() {
                         if let Some(n) = cat_slot.get() {
                             sync_cat_status(n, &luna);
                             sync_cat_agent(n, &luna);
+                            if payload["kind"] == "finished" {
+                                if let Some(chat) = payload["chat"].as_u64() {
+                                    n.notify_finished(
+                                        chat,
+                                        payload["replyAgent"].as_str().unwrap_or("Your agent"),
+                                        payload["preview"].as_str(),
+                                    );
+                                }
+                            }
                         }
                         voice.on_chat_event(&luna);
                         // a reply waiting for you: its gist, for her "Reply" bubble
@@ -906,19 +907,25 @@ pub fn run() {
                 let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
                 let start = cfg.cat_x.zip(cfg.cat_y);
                 let voice = companion.clone();
-                let (h5, h6) = (handle.clone(), handle.clone());
+                let (h5, h6, h7) = (handle.clone(), handle.clone(), handle.clone());
                 let handlers = cat_native::Handlers {
                     on_click: Box::new(move || toggle_chat_window(&h1)),
+                    on_focus_chat: Box::new(move || focus_chat_window(&h7)),
                     on_dropped: Box::new(move |x, y| save_cat_xy(&h2, x, y)),
                     on_moment: Box::new(move |m| voice.moment(m)),
                     on_menu: Box::new(move |i| menu_action(&h3, i)),
                     on_reorder: Box::new(move |order: Vec<usize>| save_menu_order(&h4, &order)),
-                    // "Needs OK": straight to what it's asking; anything else: the chat
-                    // each status bubble opens what it's about
+                    // Each status bubble opens what it's about: "Needs OK" its question, "Due"
+                    // the list, a finished reply its own chat, anything else the chat.
                     on_status: Box::new(move |status| match status {
                         cat_native::Status::Ask => drop(open_bubble(&h5, "approve")),
                         cat_native::Status::Due => reminders::open_due(&h5),
-                        _ => drop(open_bubble(&h5, "chat")),
+                        cat_native::Status::Finished(chat) => {
+                            if h5.state::<SharedAgent>().show_chat(chat).is_ok() {
+                                let _ = open_chat_window(&h5);
+                            }
+                        }
+                        _ => drop(open_chat_window(&h5)),
                     }),
                     on_files: Box::new(move |paths| files_dropped(&h6, paths)),
                 };
@@ -926,6 +933,9 @@ pub fn run() {
                     Ok(n) => {
                         n.set_agent(&cfg.spoken_name(&cfg.last.agent));
                         n.set_theme(cfg.dark());
+                        // Replies left unread before the last quit: her Chat bubble's dot and
+                        // "Reply" show from the start, not only after the next chat event.
+                        sync_cat_status(&n, &luna_view(&startup_state(&handle)));
                         // Orca's own icon for the middle bubble (looked up off the main thread)
                         let (n2, orca_path) = (n.clone(), cfg.orca_path.clone());
                         std::thread::spawn(move || {
@@ -970,6 +980,11 @@ pub fn run() {
                         }
                     }
                 });
+            }
+            #[cfg(windows)]
+            {
+                let warm = handle.clone();
+                let _ = handle.run_on_main_thread(move || warm_first_bubble(&warm));
             }
             Ok(())
         })

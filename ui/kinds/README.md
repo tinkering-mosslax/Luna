@@ -15,6 +15,23 @@ kinds/
 
 The folder's name is the kind's id: lowercase letters, digits and dashes only.
 
+## Rules for agents making a kind
+
+You are adding one bubble to Luna, not changing Luna. Follow these exactly:
+
+1. **One new folder.** Make a new folder here whose name isn't taken yet, and create or
+   change files only inside it: `kind.json`, `view.html`, `icon.png`, and any scripts,
+   styles or pictures the page needs.
+2. **Touch nothing else.** Don't change, move or delete the other kinds' folders, the
+   to-do list (`todo/`: Luna replaces it with her own copy when she updates), this
+   README, Luna's kit, her settings (`config.json` one folder up), the files bubbles
+   keep in Documents\Luna, or Luna's own program or source code. If the kind seems to need
+   something from Luna that the kit below doesn't offer, say so instead of changing Luna.
+3. **Changing a kind you made before:** edit only its own folder, and raise its
+   `version`.
+4. **Check it.** The new kind is listed in **Settings, Bubbles, Add a bubble** (Luna reads
+   this folder each time it opens). Tell the user its folder's name.
+
 ## kind.json
 
 ```json

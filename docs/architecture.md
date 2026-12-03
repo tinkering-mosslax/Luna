@@ -7,12 +7,24 @@ behavior and the [release guide](releasing.md) for building and packaging it.
 
 - The native Win32 cat and its menu live in [`cat_native/`](../src-tauri/src/cat_native).
   [`lib.rs`](../src-tauri/src/lib.rs) dispatches menu actions into Tauri. There is one Chat
-  WebView window, not one window per conversation. [`bubble.rs`](../src-tauri/src/bubble.rs)
-  creates it on the first click, passing the requested panel and anchor in its
-  initialization script. Hovering does not create a hidden Chat window: a click could
-  otherwise send `bubble-show` before the page could listen. After it has been shown,
-  the window can be tucked away and reused. An unused tucked window is normally freed
-  after 20 seconds; a draft can keep it around.
+  WebView window, not one window per conversation, shared by Chat, Settings and widgets.
+- **First open.** So the first click doesn't wait for WebView2 to start, [`bubble.rs`](../src-tauri/src/bubble.rs)
+  builds the Chat window hidden at startup (`window.__LUNA_PREWARM` in its initialization
+  script). The page loads, starts listening for `bubble-show`, and only then emits
+  `bubble-ready`. A click that arrives before that is queued (`FirstBubble::Warming`) and
+  opened once the page is ready, so no `bubble-show` is lost. If a queued click is still
+  waiting after 5 seconds, the hidden window is closed and the panel opens the ordinary
+  way, by building the window visibly. Hovering never creates a window.
+- **Tucking away.** Closing a panel (Back, a click elsewhere, Esc, opening Orca) hides the
+  window and keeps it, ready, for as long as Luna runs, so every opening is the same quick
+  one and a typed draft survives. It costs one WebView's memory while idle. The window is
+  only built again if it was lost (the stuck-start fallback above, or a page that never
+  answers a close).
+- **Drawing while unfocused.** A click elsewhere moves the focus to another app before
+  the closing motion plays. `BROWSER_ARGS` in `lib.rs` turns off WebView2's occlusion
+  tracking and renderer backgrounding so the see-through, always-on-top window keeps
+  drawing that motion. The switches are shared by every Luna window, since they share one
+  WebView2 instance.
 - [`ui/chat.js`](../ui/chat.js) displays one selected chat. It uses its runtime chat ID
   when sending, stopping, or answering an approval or question. A chat-scoped update
   from a background chat does not change the visible transcript. A full reset replaces
@@ -23,15 +35,23 @@ behavior and the [release guide](releasing.md) for building and packaging it.
   generation ID so late output from a stopped run cannot be routed to a new run.
   Switching conversations does not stop the chat you left. There is no fixed Luna limit
   on open chats; normal system and provider limits still apply.
-- The native status uses aggregate agent state. The picker shows per-chat **Working**,
-  **New reply**, and **Needs you**. An approval or question belongs to its chat even if
-  another agent uses the same request ID.
+- The native status uses aggregate agent state. `anyWorking` (any chat busy and not
+  waiting for you) drives her laptop animation, whichever chat is on screen and whether
+  the bubble is open. The picker shows per-chat **Working**, **New reply**, and **Needs
+  you**. An approval or question belongs to its chat even if another agent uses the same
+  request ID.
+- **Finished replies.** When a turn ends in a chat you aren't looking at (another chat is
+  shown, or the bubble is closed), `agent.rs` marks it unread and emits a `finished`
+  event with that chat's ID and a teaser of this turn's reply. The cat queues these and
+  shows one "Reply" pill at a time; clicking it calls `show_chat` for that ID. A chat
+  counts as read only when the page reports it on screen (`mark_read`), not when
+  Settings, a widget, an approval or the hidden window is showing.
 
 ## What survives a restart
 
 | State | Owner | Persistence |
 | --- | --- | --- |
-| Selected conversation and **Open chats** entries | [`config.rs`](../src-tauri/src/config.rs), `Config.last` and `Config.open_chats` | `%APPDATA%\luna\config.json`. An entry stores its selection (including agent, worktree and provider conversation ID) and display title. |
+| Selected conversation and **Open chats** entries | [`config.rs`](../src-tauri/src/config.rs), `Config.last` and `Config.open_chats` | `%APPDATA%\luna\config.json`. An entry stores its selection (including agent, worktree and provider conversation ID), display title, and whether it has an unread reply. At startup that unread state goes to the cat too, so the dot on her **Chat** bubble returns without waiting for a chat event. |
 | Saved conversation history | The agent; Luna reads it through [`sessions.rs`](../src-tauri/src/sessions.rs) or ACP | Agent-owned history, not a second transcript stored in Luna's settings. |
 | Live agent, queued messages, pending approvals and questions | In-memory runtime chat | Not restarted or replayed by the Open chats list after Luna quits. |
 | Added and hidden projects | `Config.extra_projects` and `Config.hidden_projects` | Luna settings. Paths are compared using the platform's path conventions. |
@@ -70,4 +90,6 @@ The [browser tests](../tests/ui/README.md) use mock Tauri commands and real brow
 input; they do not verify Win32 or WebView2 behavior. After a change to window launch
 or session restoration, also test in the Windows app: quit and relaunch Luna, hover
 and click **Chat** first, then verify the selected saved chat is listed. Check that a
-removed entry stays off the list after relaunch without deleting its history.
+removed entry stays off the list after relaunch without deleting its history. Leave a
+reply unread, quit and relaunch, and check the dot on her **Chat** bubble. Click outside
+an open panel and check the closing motion plays.

@@ -21,6 +21,13 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   p.on('pageerror', (e) => errs.push(e.message));
   await p.goto('file://' + page);
   await p.waitForTimeout(900);
+  // (opened, and done easing to its size, before it is measured)
+  await p.waitForFunction(() => {
+    const b = document.getElementById('bubble'), h = document.getElementById('glass').getBoundingClientRect().height;
+    window.__openRun = window.__openHeight === h && !b.classList.contains('pop') ? (window.__openRun || 0) + 1 : 0;
+    window.__openHeight = h;
+    return window.__openRun >= 3;
+  }, null, { polling: 100 });
   const geo = () => p.evaluate(() => { const g = document.getElementById('glass').getBoundingClientRect(), t = document.getElementById('tail').getBoundingClientRect(); return { left: g.left, w: g.width, top: g.top, h: g.height, tail: t.left + t.width / 2 }; });
   const g0 = await geo();
   const reg = () => p.evaluate(() => (window.__calls || []).filter((c) => c[0] === 'bubble_region').pop()[1]);
@@ -35,6 +42,14 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   }
   check('near an edge: the bubble stays put, only its tail slides', seen.every((s) => s.left === g0.left && s.w === g0.w && s.h === g0.h), seen.map((s) => s.left));
   await p.waitForTimeout(300);
+  // (the tail eases there: wait until it has stopped, the same for three samples, longer
+  // than one slow frame, not for a fixed time)
+  await p.waitForFunction(() => {
+    const t = document.getElementById('tail').getBoundingClientRect().left;
+    window.__tailRun = window.__lastTail === t ? (window.__tailRun || 0) + 1 : 0;
+    window.__lastTail = t;
+    return window.__tailRun >= 3;
+  }, null, { polling: 100 });
   check('the tail ends up as near her as the corner allows', Math.abs((await geo()).tail - (g0.left + g0.w - 28)) < 1, await geo());
   // less room above as she's carried up: it gets smaller, smoothly
   await p.evaluate(() => window.__emit('bubble-anchor', { side: 'above', tail: 340, room: 400 }));

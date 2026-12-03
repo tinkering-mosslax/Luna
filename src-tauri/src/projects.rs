@@ -48,23 +48,6 @@ fn collect_projects(extra: &[String], found: &[String], hidden: &[String]) -> Ve
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn projects_are_deduplicated_and_removed_folders_stay_hidden() {
-        let current = std::env::current_dir().unwrap().to_string_lossy().into_owned();
-        let extra = vec![current.clone(), current.clone()];
-        let found = vec![current.clone()];
-        let listed = collect_projects(&extra, &found, &[]);
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].path, current);
-        assert!(collect_projects(&extra, &found, &[current.clone()]).is_empty());
-        assert_eq!(collect_projects(&[], &found, &[]).len(), 1);
-    }
-}
-
 /// List a project's worktrees with `git worktree list`. Non-git folders get one entry.
 pub fn list_worktrees(project: &str) -> Vec<Worktree> {
     let project = native_path(project);
@@ -123,4 +106,21 @@ pub fn list_worktrees(project: &str) -> Vec<Worktree> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_are_deduplicated_and_removed_folders_stay_hidden() {
+        let current = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let extra = vec![current.clone(), current.clone()];
+        let found = vec![current.clone()];
+        let listed = collect_projects(&extra, &found, &[]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].path, current);
+        assert!(collect_projects(&extra, &found, std::slice::from_ref(&current)).is_empty());
+        assert_eq!(collect_projects(&[], &found, &[]).len(), 1);
+    }
 }

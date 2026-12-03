@@ -18,7 +18,17 @@ The suite reports a pass only if the script exits successfully and ends with
 - `open-chats.js` checks switching, chat-specific actions, work continuing in the
   background, project removal, and the list staying visible when empty.
 - `search.js` checks choosing a result closes the picker and shows the destination.
-- `menuopen.js` checks first render without a show event and switching between panels.
+- `menuopen.js` checks first render without a show event, switching between panels,
+  the hidden startup window (it reports ready without showing or marking anything read,
+  and a first request opens the panel asked for), and one opening duration for every
+  panel.
+- `copy.js` checks **Copy message** on right-click, that a plain click readies the message
+  box without losing a text selection, that the chat can be typed in before its
+  conversation list has loaded, and that choosing from the message box's right-click menu
+  doesn't close the chat (the next click outside does).
+- Tests that measure motion wait for it rather than a fixed delay, so a busy machine
+  doesn't fail them: `player-size.js`, `carry.js` and `tidy.js` wait for the size, tail
+  or scroll to settle, and `sink.js` times the closing against the motion's own end.
 - `resize.js` checks intermediate sizes, lack of overshoot, and the final size;
   limits on per-frame movement account for elapsed time.
 

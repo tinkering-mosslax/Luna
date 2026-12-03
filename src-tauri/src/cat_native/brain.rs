@@ -15,6 +15,8 @@ pub struct Inputs {
     /// Something on one of your lists is due (or nearly): see reminders.rs.
     pub due: bool,
     pub chat_open: bool,
+    /// The shortcut menu holds Luna in place, but isn't the chat bubble.
+    pub menu_open: bool,
     pub wander: bool,
     pub perch: bool,
     pub speed: f64,
@@ -32,6 +34,12 @@ pub enum AnimId {
     Held,
     /// Swatting at the pointer, ears back (something's due).
     Swat,
+    /// Paws resting on her laptop's keys (taking it out, putting it away, a pause in typing).
+    Reach,
+    /// Typing on her laptop: one paw lifted, then the other.
+    Type,
+    /// Her laptop itself, a prop in front of her (closed, half open, open): see `View::laptop`.
+    Laptop,
 }
 
 pub fn anim(id: AnimId) -> &'static Anim {
@@ -43,6 +51,9 @@ pub fn anim(id: AnimId) -> &'static Anim {
         AnimId::Sleep => &sprites::SLEEP,
         AnimId::Held => &sprites::HELD,
         AnimId::Swat => &sprites::SWAT,
+        AnimId::Reach => &sprites::REACH,
+        AnimId::Type => &sprites::TYPE,
+        AnimId::Laptop => &sprites::LAPTOP,
     }
 }
 
@@ -145,6 +156,8 @@ pub enum Rest {
 pub enum Status {
     Dots,
     Alert,
+    /// A completed turn; clicking the notice opens this exact chat.
+    Finished(u64),
     Ask,
     /// Something you have to do is due.
     Due,
@@ -167,6 +180,19 @@ pub struct View {
     pub hearts: Vec<(u16, u16, u8)>,
     /// (direction -1/+1, age permille)
     pub dust: Vec<(i8, u16)>,
+    /// Her laptop in front of her, this frame of `AnimId::Laptop` (0 closed, 1 half open,
+    /// 2 open), drawn behind her at `sprites::LAPTOP_AT` (mirrored with her).
+    pub laptop: Option<usize>,
+}
+
+/// Her laptop: out while your agent works on a reply, and only then (see `Brain::working`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Laptop {
+    Away,
+    /// Taken out at this moment: it opens, then she types until the work is done.
+    Out(Instant),
+    /// Being closed and put away, since then.
+    Closing { since: Instant, from: usize },
 }
 
 const BLINK_LEN: Duration = Duration::from_millis(140);
@@ -184,6 +210,27 @@ const HOLD_SETTLE: f64 = 0.18;
 /// A flurry of swats between frantic leaps: two quick swipes, a wind-up and a strike each.
 const SWAT_LEN: Duration = Duration::from_millis(340);
 const SWAT_FRAME_MS: u128 = 85;
+/// Her laptop: each step of taking it out (closed, half open, open, paws on the keys), each
+/// step of putting it away (quicker: exits are), and each keystroke.
+const LAPTOP_OUT_STEP: Duration = Duration::from_millis(80);
+const LAPTOP_AWAY_STEP: Duration = Duration::from_millis(60);
+const LAPTOP_OUT_LEN: Duration = Duration::from_millis(80 * 3);
+const KEY_MS: u128 = 85;
+
+/// A chest-high tuck, a sweep out and down, then the laptop lands at her paws.
+/// Offset the prop, not the cat window or any bubbles anchored to it.
+pub fn laptop_origin(stage: usize) -> (i32, i32) {
+    let (x, y) = sprites::LAPTOP_AT;
+    match stage {
+        0 => (x - 2, y - 2),
+        1 => (x + 1, y - 1),
+        _ => (x, y),
+    }
+}
+
+fn laptop_pose(stage: usize) -> (AnimId, usize, usize) {
+    (AnimId::Reach, [1, 2, 0][stage], stage)
+}
 const HEART_LEN: f64 = 1.4;
 const DUST_LEN: f64 = 0.45;
 const AWAY_SECS: f64 = 300.0;
@@ -260,6 +307,7 @@ pub struct Brain {
     /// The pointer was near her at the last tick (so it's worth glancing more often).
     pointer_near: bool,
     last_turn: Instant,
+    laptop: Laptop,
 }
 
 pub fn smoothstep(t: f64) -> f64 {
@@ -320,6 +368,7 @@ impl Brain {
             petted_at: None,
             pointer_near: false,
             last_turn: now,
+            laptop: Laptop::Away,
         }
     }
 
@@ -337,7 +386,82 @@ impl Brain {
     }
 
     pub fn stays(i: &Inputs) -> bool {
-        i.chat_open || i.busy || i.unread || i.waiting || i.due
+        i.chat_open || i.menu_open || i.busy || i.unread || i.waiting || i.due
+    }
+
+    /// At least one chat is actively working, not merely waiting for input.
+    pub fn working(i: &Inputs) -> bool {
+        i.busy
+    }
+
+    /// Sitting still, awake, and not caught up in anything else: she can use her laptop.
+    fn laptop_pose_available(&self, now: Instant) -> bool {
+        self.motion == Motion::Still && self.rest == Rest::Sit && !self.leaving
+            && self.swat_since.is_none() && self.hop_since.is_none()
+            && !self.landed_at.is_some_and(|t| now - t < LAND_SETTLE)
+    }
+
+    /// Her laptop is in front of her (coming out, in use, or being put away).
+    pub fn laptop_out(&self) -> bool {
+        self.laptop != Laptop::Away
+    }
+
+    /// Out when she's working, away when she's not. Done working (or her chat opened), she
+    /// closes it from its current angle. Physical interruptions take it away at once.
+    fn mind_laptop(&mut self, now: Instant, i: &Inputs, w: &World) {
+        if !self.laptop_pose_available(now) {
+            self.laptop = Laptop::Away;
+            return;
+        }
+        let want = Self::working(i);
+        let stage = self.laptop_view(now).map(|(_, _, stage)| stage);
+        self.laptop = match self.laptop {
+            Laptop::Away if want => {
+                // Face into the monitor if the laptop wouldn't fit on her current side.
+                let area = Self::screen_of(self.pos, w);
+                let reach = (laptop_origin(1).0 as f64 + 11.0 - SPRITE_W as f64) * w.px;
+                let room_left = self.pos.0 - area.x;
+                let room_right = area.x + area.w - self.pos.0 - w.size.0;
+                if self.left && room_left < reach && room_right > room_left {
+                    self.left = false;
+                } else if !self.left && room_right < reach && room_left > room_right {
+                    self.left = true;
+                }
+                Laptop::Out(now)
+            }
+            Laptop::Out(_) if !want => Laptop::Closing { since: now, from: stage.unwrap_or(0) },
+            Laptop::Closing { .. } if want => Laptop::Out(now - LAPTOP_OUT_STEP * stage.unwrap_or(0) as u32),
+            Laptop::Closing { .. } if stage.is_none() => Laptop::Away,
+            l => l,
+        };
+    }
+
+    /// What she and her laptop look like while it's out: her frame, and the laptop's.
+    fn laptop_view(&self, now: Instant) -> Option<(AnimId, usize, usize)> {
+        match self.laptop {
+            Laptop::Away => None,
+            Laptop::Out(t) => {
+                let e = now.saturating_duration_since(t);
+                if e < LAPTOP_OUT_LEN {
+                    // whipped out closed, opened halfway, then all the way, paws on it
+                    Some(laptop_pose((e.as_millis() / LAPTOP_OUT_STEP.as_millis()) as usize))
+                } else {
+                    // typing in bursts, a short pause between them, paws resting on the keys
+                    let key = (e - LAPTOP_OUT_LEN).as_millis() / KEY_MS;
+                    let (burst, at) = (key / 16, key % 16);
+                    let typing = 8 + (burst.wrapping_mul(2_654_435_761) >> 7) % 6; // 8-13 keys
+                    if at < typing {
+                        Some((AnimId::Type, (at % 2) as usize, 2))
+                    } else {
+                        Some((AnimId::Reach, 0, 2))
+                    }
+                }
+            }
+            Laptop::Closing { since, from } => {
+                let step = (now.saturating_duration_since(since).as_millis() / LAPTOP_AWAY_STEP.as_millis()) as usize;
+                from.checked_sub(step).map(laptop_pose)
+            }
+        }
     }
 
     pub fn perched(&self) -> Option<Surface> {
@@ -619,6 +743,26 @@ impl Brain {
 
     // ---------- thinking ----------
 
+    /// Start the farewell from where she is, taking over from normal play and work.
+    pub fn begin_farewell(&mut self, now: Instant, animate: bool) {
+        self.leaving = true;
+        self.motion = Motion::Still;
+        self.rest = Rest::Sit;
+        self.on = None;
+        self.hold = None;
+        self.next_leg = None;
+        self.asleep_for_away = false;
+        self.pressed = false;
+        self.set_hover(false, now);
+        self.set_frantic(false);
+        self.laptop = Laptop::Away;
+        self.hearts.clear();
+        self.dust.clear();
+        self.petted_at = None;
+        self.landed_at = None;
+        self.hop_since = animate.then_some(now);
+    }
+
     /// Saying goodbye: a little bed appears beside her and she goes to sleep in it.
     /// Returns where she'll lie (the bed is drawn there).
     pub fn go_to_bed(&mut self, now: Instant, w: &World, walk: bool) -> (f64, f64) {
@@ -666,7 +810,8 @@ impl Brain {
             self.next_decision = now + Duration::from_secs(60);
             return;
         }
-        if w.user_idle > AWAY_SECS {
+        // (working, she stays up at her laptop until it's done)
+        if w.user_idle > AWAY_SECS && !Self::working(i) {
             self.rest = Rest::Sleep;
             self.asleep_for_away = true;
             self.next_decision = now + Duration::from_secs(10);
@@ -827,7 +972,7 @@ impl Brain {
         }
 
         // You came back: wake up.
-        if self.asleep_for_away && w.user_idle < 3.0 {
+        if !self.leaving && self.asleep_for_away && w.user_idle < 3.0 {
             self.asleep_for_away = false;
             self.rest = Rest::Sit;
             self.ear_until = Some(now + EAR_LEN);
@@ -858,7 +1003,7 @@ impl Brain {
         self.dust.retain(|(t, _)| (now - *t).as_secs_f64() < DUST_LEN);
         // Petting: stroke the pointer back and forth over her. Each change of direction after
         // a little travel is a stroke; a few strokes and she purrs, with hearts while it lasts.
-        if self.hovering && !self.is_held() {
+        if self.hovering && !self.leaving && !self.is_held() && !Self::working(i) {
             if let Some((cx, _)) = w.cursor {
                 if let Some(last) = self.stroke_x {
                     let dx = cx - last;
@@ -905,6 +1050,7 @@ impl Brain {
                 && self.rest == Rest::Sit
                 && !self.hovering
                 && !self.leaving
+                && !self.laptop_out()
                 && i.wander
                 && !Self::stays(i)
                 && now - self.last_pounce > Duration::from_secs(12);
@@ -926,7 +1072,7 @@ impl Brain {
         }
 
         // something needs her attention: stop and sit
-        if Self::stays(i) {
+        if !self.leaving && Self::stays(i) {
             if let Motion::Walk { .. } = self.motion {
                 self.motion = Motion::Still;
                 self.v = 0.0;
@@ -935,6 +1081,13 @@ impl Brain {
             if self.rest == Rest::Sleep && !self.asleep_for_away {
                 self.rest = Rest::Sit;
             }
+        }
+        // work came in while she napped because you were away: she wakes up to do it
+        if Self::working(i) && self.rest == Rest::Sleep && !self.leaving {
+            self.rest = Rest::Sit;
+            self.asleep_for_away = false;
+            self.ear_until = Some(now + EAR_LEN);
+            self.next_decision = now + Duration::from_secs(3);
         }
 
         if let Some((cx, cy)) = w.cursor {
@@ -946,7 +1099,8 @@ impl Brain {
 
         // Gaze: when she's sitting and the pointer comes near, she sometimes turns to look.
         // (Never toward it when it's right on top of her, and not too often.)
-        if let (Some((cx, cy)), Motion::Still, Rest::Sit, true) = (w.cursor, self.motion, self.rest, self.gaze) {
+        // (Not at her laptop: her eyes are on her work.)
+        if let (Some((cx, cy)), Motion::Still, Rest::Sit, true, false) = (w.cursor, self.motion, self.rest, self.gaze, self.laptop_out()) {
             let (mx, my) = (self.pos.0 + w.size.0 / 2.0, self.pos.1 + w.size.1 / 2.0);
             let d = (cx - mx).hypot(cy - my);
             if d < 300.0 * w.dpi && (cx - mx).abs() > 40.0 * w.dpi && now - self.last_turn > Duration::from_millis(900) {
@@ -1062,7 +1216,7 @@ impl Brain {
         // her, she waits to be clicked; her chat or list open, or held, she pauses).
         if self.frantic {
             let swatting = self.swat_since.is_some_and(|t| now - t < SWAT_LEN);
-            if i.chat_open || self.is_held() || self.leaving {
+            if i.chat_open || i.menu_open || Self::working(i) || self.is_held() || self.leaving {
                 self.swat_since = None;
             } else if let (Motion::Still, Some((cx, _)), true) = (self.motion, w.cursor, swatting) {
                 // face it while she swats
@@ -1070,7 +1224,8 @@ impl Brain {
                 if (cx - mid).abs() > 4.0 * w.dpi {
                     self.left = cx < mid;
                 }
-            } else if let (Motion::Still, Some((cx, cy)), false) = (self.motion, w.cursor, self.hovering) {
+            } else if let (Motion::Still, Some((cx, cy)), false, false) = (self.motion, w.cursor, self.hovering, self.laptop_out()) {
+                // (her laptop put away first, if it was out)
                 self.swat_since = None;
                 self.frantic_side = -self.frantic_side;
                 let reach = self.range(60.0, 110.0) * w.dpi * self.frantic_side;
@@ -1086,7 +1241,7 @@ impl Brain {
 
         // You're pointing at her: she stops where she is and stays, so she's easy to reach
         // (a stroll or a pounce about to happen waits until you move off)
-        if self.hovering {
+        if self.hovering && !self.leaving {
             if let Motion::Walk { .. } | Motion::Crouch { .. } = self.motion {
                 self.motion = Motion::Still;
                 self.v = 0.0;
@@ -1094,15 +1249,17 @@ impl Brain {
             }
             self.next_decision = self.next_decision.max(now + Duration::from_secs(2));
         }
-        if matches!(self.motion, Motion::Still) && now >= self.next_decision {
+        // (her laptop goes away before she does anything else)
+        if matches!(self.motion, Motion::Still) && now >= self.next_decision && !self.laptop_out() {
             self.decide(now, i, w);
         }
+        self.mind_laptop(now, i, w);
         said
     }
 
     pub fn status(&self, i: &Inputs) -> Option<Status> {
         // while her bubble is out it shows all of this itself
-        if self.is_held() || i.chat_open {
+        if self.leaving || self.is_held() || i.chat_open {
             None
         } else if i.waiting {
             Some(Status::Ask)
@@ -1120,8 +1277,11 @@ impl Brain {
     pub fn view(&self, now: Instant, i: &Inputs, w: &World) -> View {
         let px = w.px.max(1.0);
         let swat = self.swat_since.filter(|t| matches!(self.motion, Motion::Still) && now - *t < SWAT_LEN).map(|t| ((now - t).as_millis() / SWAT_FRAME_MS) as usize % 2);
+        let at_laptop = if self.laptop_pose_available(now) { self.laptop_view(now) } else { None };
         let (anim_id, index, mut dy) = match self.motion {
             _ if swat.is_some() => (AnimId::Swat, swat.unwrap_or(0), 0.0),
+            // at her laptop: no blinks or ear twitches, her eyes are on the screen
+            Motion::Still if at_laptop.is_some() => at_laptop.map(|(a, n, _)| (a, n, 0.0)).unwrap_or((AnimId::Sit, 0, 0.0)),
             Motion::Held => (AnimId::Held, self.swing_frame(w), 0.0),
             Motion::Glide { .. } => (AnimId::Held, 0, 0.0),
             Motion::Crouch { .. } => (AnimId::Sit, 0, px),
@@ -1140,7 +1300,7 @@ impl Brain {
                 }
             },
         };
-        if self.pressed {
+        if self.pressed && at_laptop.is_none() {
             dy += px; // a one-pixel squish the instant you press on her
         }
         if self.landed_at.map(|t| now - t < LAND_SETTLE).unwrap_or(false) {
@@ -1189,18 +1349,30 @@ impl Brain {
         };
         // being petted: eyes closed, content
         let anim_id = if anim_id == AnimId::Sit && self.petted_at.map(|t| now - t < Duration::from_millis(900)).unwrap_or(false) { AnimId::Blink } else { anim_id };
-        View { anim: anim_id, index, left: self.left, dy: dy.round() as i32, dx: dx.round() as i32, status, zzz, hearts, dust }
+        let laptop = at_laptop.filter(|_| matches!(self.motion, Motion::Still)).map(|(_, _, l)| l);
+        View { anim: anim_id, index, left: self.left, dy: dy.round() as i32, dx: dx.round() as i32, status, zzz, hearts, dust, laptop }
     }
 
     /// When the next thing happens if nothing is animating.
     pub fn next_event(&self, now: Instant, i: &Inputs) -> Duration {
         let ms = Duration::from_millis;
         // (frantic but waiting, your pointer on her: no need for every frame)
-        if (self.frantic && !i.chat_open && !self.hovering) || self.is_held() {
+        if (self.frantic && !i.chat_open && !Self::working(i) && !self.hovering) || self.is_held() {
             return ms(16); // leaping and swatting, or swinging from your pointer: every frame
         }
         if self.rest == Rest::Sleep {
             return ms(80); // rising z's
+        }
+        match self.laptop {
+            // taking it out or putting it away: every step
+            Laptop::Out(t) if now.saturating_duration_since(t) < LAPTOP_OUT_LEN => return ms(16),
+            Laptop::Closing { .. } => return ms(16),
+            // typing: the next keystroke
+            Laptop::Out(t) => {
+                let e = (now.saturating_duration_since(t) - LAPTOP_OUT_LEN).as_millis();
+                return ms((KEY_MS - e % KEY_MS) as u64).clamp(ms(15), ms(KEY_MS as u64));
+            }
+            Laptop::Away => {}
         }
         if self.status(i).is_some() {
             return ms(110);
@@ -1225,7 +1397,7 @@ mod tests {
     use super::*;
 
     fn inputs() -> Inputs {
-        Inputs { busy: false, unread: false, waiting: false, due: false, chat_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
+        Inputs { busy: false, unread: false, waiting: false, due: false, chat_open: false, menu_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
     }
 
     fn world(fg: Option<Surface>, perch_now: Option<Surface>) -> World {
@@ -1265,7 +1437,16 @@ mod tests {
 
     #[test]
     fn sprites_decode() {
-        for id in [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held, AnimId::Swat] {
+        // her laptop is a prop beside her, not a frame of her
+        for f in anim(AnimId::Laptop).frames {
+            let (px, w, h) = decode_rgba(f).expect("decodes");
+            assert_eq!(px.len(), w * h);
+            assert!(px.iter().any(|p| p[3] == 255));
+            assert!(sprites::LAPTOP_AT.1 + h as i32 == SPRITE_H as i32, "it stands on the ground she sits on");
+            assert!(sprites::LAPTOP_AT.0 + w as i32 > SPRITE_W as i32, "in front of her");
+        }
+        assert_eq!(anim(AnimId::Laptop).frames.len(), 3);
+        for id in [AnimId::Sit, AnimId::Blink, AnimId::Ear, AnimId::Walk, AnimId::Sleep, AnimId::Held, AnimId::Swat, AnimId::Reach, AnimId::Type] {
             for f in anim(id).frames {
                 let (px, w, h) = decode_rgba(f).expect("decodes");
                 assert_eq!((w, h), (SPRITE_W, SPRITE_H));
@@ -1378,10 +1559,184 @@ mod tests {
         assert_eq!(b.status(&i), Some(Status::Ask));
     }
 
+    /// Ticks every 16 ms for `ms`, returning what she looked like each frame.
+    fn run(b: &mut Brain, now: &mut Instant, ms: u64, i: &Inputs, w: &World) -> Vec<View> {
+        let mut seen = vec![];
+        for _ in 0..ms / 16 {
+            *now += Duration::from_millis(16);
+            b.tick(*now, i, w);
+            seen.push(b.view(*now, i, w));
+        }
+        seen
+    }
+
+    #[test]
+    fn she_takes_out_her_laptop_types_while_the_agent_works_and_puts_it_away_after() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((1000.0, 980.0), t0, 7);
+        let mut i = inputs();
+        let w = world(None, None);
+        let mut now = t0;
+        assert_eq!(b.view(now, &i, &w).laptop, None);
+        i.busy = true;
+        let out = run(&mut b, &mut now, 2000, &i, &w);
+        // whipped out closed, then half open, then open, in order, paws on it
+        let stages: Vec<usize> = out.iter().filter_map(|v| v.laptop).fold(vec![], |mut s, l| {
+            if s.last() != Some(&l) {
+                s.push(l);
+            }
+            s
+        });
+        assert_eq!(stages, vec![0, 1, 2]);
+        for (stage, pose) in [(0, 1), (1, 2)] {
+            assert!(out.iter().any(|v| v.laptop == Some(stage) && v.anim == AnimId::Reach && v.index == pose));
+            assert!(laptop_origin(stage).1 < laptop_origin(2).1, "prop moves before it lands");
+        }
+        // then she types, a paw at a time, still, with her working dots over her
+        let typing: Vec<&View> = out.iter().filter(|v| v.anim == AnimId::Type).collect();
+        assert!(typing.iter().any(|v| v.index == 0) && typing.iter().any(|v| v.index == 1));
+        assert!(out.iter().all(|v| v.status.map(|s| s.0) == Some(Status::Dots)));
+        assert!(matches!(b.motion, Motion::Still));
+        // in bursts, with pauses: paws resting on the keys
+        let more = run(&mut b, &mut now, 8000, &i, &w);
+        assert!(more.iter().any(|v| v.anim == AnimId::Reach && v.laptop == Some(2)));
+        assert!(more.iter().all(|v| v.laptop == Some(2) && matches!(v.anim, AnimId::Type | AnimId::Reach)), "no blinks or ear twitches over it");
+        // done: closed and put away, quicker than it came out, then she's herself again
+        i.busy = false;
+        let away = run(&mut b, &mut now, 400, &i, &w);
+        let stages: Vec<usize> = away.iter().filter_map(|v| v.laptop).fold(vec![], |mut s, l| {
+            if s.last() != Some(&l) {
+                s.push(l);
+            }
+            s
+        });
+        assert_eq!(stages, vec![2, 1, 0]);
+        assert!(away.iter().any(|v| v.laptop == Some(0) && v.anim == AnimId::Reach && v.index == 1));
+        let gone = away.iter().position(|v| v.laptop.is_none()).unwrap();
+        assert!(gone * 16 < 240, "putting it away is quicker than taking it out");
+        assert!(away[gone..].iter().all(|v| v.laptop.is_none() && v.anim != AnimId::Type));
+        assert!(!b.laptop_out());
+    }
+
+    #[test]
+    fn a_short_job_does_not_pop_the_lid_open_on_its_way_closed() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((0.0, 980.0), t0, 7);
+        let mut now = t0;
+        let w = world(None, None);
+        let working = Inputs { busy: true, ..inputs() };
+        assert_eq!(run(&mut b, &mut now, 32, &working, &w).last().unwrap().laptop, Some(0));
+        assert!(!b.left, "laptop faces into the screen at the left edge");
+        let closing = run(&mut b, &mut now, 160, &inputs(), &w);
+        assert!(closing.iter().all(|v| v.laptop.is_none_or(|stage| stage == 0)));
+        assert_eq!(closing.last().unwrap().laptop, None);
+    }
+
+    #[test]
+    fn her_laptop_is_only_for_work_nothing_else_shares_it() {
+        let t0 = Instant::now();
+        let w = world(None, None);
+        let working = Inputs { busy: true, ..inputs() };
+        // Status flags alone do not start typing, or stop another chat from typing.
+        for i in [Inputs { chat_open: true, ..inputs() }, Inputs { unread: true, ..inputs() }, Inputs { waiting: true, ..inputs() }, Inputs { due: true, ..inputs() }] {
+            let mut b = Brain::new((1000.0, 980.0), t0, 3);
+            let mut now = t0;
+            assert!(run(&mut b, &mut now, 400, &i, &w).iter().all(|v| v.laptop.is_none()), "{i:?}");
+            let active = Inputs { busy: true, ..i };
+            assert_eq!(run(&mut b, &mut now, 400, &active, &w).last().unwrap().laptop, Some(2));
+        }
+        // When the only working chat pauses for an answer, she puts it away and asks.
+        let mut b = Brain::new((1000.0, 980.0), t0, 3);
+        let mut now = t0;
+        run(&mut b, &mut now, 1000, &working, &w);
+        let ask = Inputs { waiting: true, ..inputs() };
+        let v = run(&mut b, &mut now, 400, &ask, &w);
+        assert!(v.last().unwrap().laptop.is_none() && v.iter().all(|v| v.status.map(|s| s.0) == Some(Status::Ask)));
+        // picked up while typing: it's gone at once; set down, she takes it out again
+        run(&mut b, &mut now, 1000, &working, &w);
+        assert!(b.laptop_out());
+        b.start_drag(now);
+        b.hold(now, (1040.0, 990.0));
+        assert!(run(&mut b, &mut now, 200, &working, &w).iter().all(|v| v.laptop.is_none() && v.anim == AnimId::Held));
+        b.release(now, &w, (0.0, 0.0));
+        let back = run(&mut b, &mut now, 1500, &working, &w);
+        assert_eq!(back.last().unwrap().laptop, Some(2));
+        // A reminder does not interrupt typing. Once work stops she closes the lid
+        // before leaping at the reminder.
+        b.set_frantic(true);
+        let active = Inputs { due: true, ..working };
+        let cursor = world_with_cursor((400.0, 700.0));
+        assert!(run(&mut b, &mut now, 400, &active, &cursor).iter().all(|v| v.laptop == Some(2)));
+        let due = Inputs { due: true, ..inputs() };
+        let mut frames = vec![];
+        for _ in 0..60 {
+            now += Duration::from_millis(16);
+            b.tick(now, &due, &world_with_cursor((400.0, 700.0)));
+            frames.push((b.view(now, &due, &w), b.motion));
+        }
+        let first_move = frames.iter().position(|(_, m)| !matches!(m, Motion::Still)).expect("she leaps");
+        assert!(first_move > 0 && frames[first_move - 1].0.laptop.is_none());
+        assert!(frames[..first_move].iter().any(|(v, _)| v.laptop == Some(0)), "closed first");
+        assert!(frames[first_move..].iter().all(|(v, _)| v.laptop.is_none()));
+    }
+
+    fn world_with_cursor(c: (f64, f64)) -> World {
+        World { cursor: Some(c), ..world(None, None) }
+    }
+
+    #[test]
+    fn working_keeps_her_up_and_turned_to_her_laptop() {
+        let t0 = Instant::now();
+        let mut b = Brain::new((1000.0, 980.0), t0, 11);
+        let working = Inputs { busy: true, ..inputs() };
+        // you're away: idle, she'd nap, but not while she's working
+        let mut away = world(None, None);
+        away.user_idle = 900.0;
+        let mut now = t0;
+        let v = run(&mut b, &mut now, 30_000, &working, &away);
+        assert!(v.iter().all(|v| v.anim != AnimId::Sleep) && v.last().unwrap().laptop == Some(2));
+        // done while you're still away: she puts it away, then naps as usual
+        let v = run(&mut b, &mut now, 30_000, &inputs(), &away);
+        assert!(v.iter().any(|v| v.anim == AnimId::Sleep));
+        assert!(v.iter().filter(|v| v.anim == AnimId::Sleep).all(|v| v.laptop.is_none()));
+        // asleep, and work comes in: she wakes up for it
+        let v = run(&mut b, &mut now, 1000, &working, &away);
+        assert_eq!(v.last().unwrap().laptop, Some(2));
+        // the pointer passing by doesn't turn her away from her screen
+        let facing = b.left;
+        for x in [700.0, 1300.0, 700.0, 1300.0] {
+            let w = world_with_cursor((x, 990.0));
+            run(&mut b, &mut now, 1200, &working, &w);
+            assert_eq!(b.left, facing);
+        }
+        // Opening chat mid-turn doesn't close the laptop or stop typing.
+        let open = Inputs { chat_open: true, ..working };
+        let v = run(&mut b, &mut now, 1000, &open, &world(None, None));
+        assert!(v.iter().all(|v| v.laptop == Some(2)));
+        assert!(v.iter().any(|v| v.anim == AnimId::Type));
+    }
+
+    #[test]
+    fn hover_menu_does_not_interrupt_work() {
+        let mut now = Instant::now();
+        let mut b = Brain::new((1000.0, 980.0), now, 7);
+        let w = world(None, None);
+        let work = Inputs { busy: true, ..inputs() };
+        run(&mut b, &mut now, 1000, &work, &w);
+        b.set_hover(true, now);
+        let menu = Inputs { menu_open: true, ..work };
+        let frames = run(&mut b, &mut now, 2000, &menu, &w);
+        assert!(frames.iter().all(|v| v.laptop == Some(2)));
+        assert!(frames.iter().any(|v| v.anim == AnimId::Type));
+        let finished = Inputs { busy: false, ..menu };
+        let frames = run(&mut b, &mut now, 400, &finished, &w);
+        assert_eq!(frames.last().unwrap().laptop, None);
+    }
+
     #[test]
     fn her_status_bubble_waits_while_the_chat_is_open() {
         let b = Brain::new((100.0, 100.0), Instant::now(), 1);
-        let mut i = Inputs { busy: true, unread: false, waiting: false, due: false, chat_open: true, wander: true, perch: true, speed: 1.0, size: 1.0 };
+        let mut i = Inputs { busy: true, chat_open: true, ..inputs() };
         // the chat shows the work itself: no dots over her while it's open
         assert_eq!(b.status(&i), None);
         i.waiting = true;
@@ -1602,8 +1957,12 @@ mod tests {
     fn saying_goodbye_she_curls_up_in_her_bed_beside_her() {
         let t0 = Instant::now();
         let w = world(None, None);
-        let i = inputs();
+        let i = Inputs { busy: true, unread: true, due: true, chat_open: true, ..inputs() };
         let mut b = Brain::new((800.0, 500.0), t0, 3);
+        b.set_frantic(true);
+        b.begin_farewell(t0, true);
+        b.set_hover(true, t0); // the pointer can still be on her during the walk
+        assert!(!b.is_frantic());
         let bed = b.go_to_bed(t0, &w, true);
         assert!((bed.0 - 800.0).abs() > 50.0 && (bed.0 - 800.0).abs() < 120.0, "the bed is right beside her: {bed:?}");
         let mut now = t0;
@@ -1614,6 +1973,9 @@ mod tests {
         assert_eq!(b.pos, bed, "she walked into it");
         assert_eq!(b.rest, Rest::Sleep, "and curled up asleep");
         assert!(b.in_bed_since.is_some());
+        let view = b.view(now, &i, &w);
+        assert_eq!(view.anim, AnimId::Sleep);
+        assert!(view.status.is_none() && view.laptop.is_none());
         // at a screen edge the bed goes on the side with room
         let mut b = Brain::new((1920.0 - 80.0, 500.0), t0, 3);
         b.left = false;

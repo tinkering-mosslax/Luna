@@ -68,7 +68,7 @@ const KINDS = UI + '/kinds';
     await p.click('#bubble-card .tile.make');
     await p.waitForTimeout(500);
     const draft = await p.$eval('#input', (e) => e.value);
-    check(`${scheme}: Make your own starts asking an agent, pointing at the how-to`, draft === 'Read C:\\Users\\me\\AppData\\Roaming\\luna\\kinds\\README.md, then make me a new kind of bubble for Luna: ' && (await p.evaluate(() => document.activeElement.id)) === 'input', draft);
+    check(`${scheme}: Make your own starts asking an agent, pointing at the how-to`, draft === 'Read C:\\Users\\me\\AppData\\Roaming\\luna\\kinds\\README.md and follow its rules for agents: work only in one new folder there, and change nothing else. Then make me a new kind of bubble for Luna: ' && (await p.evaluate(() => document.activeElement.id)) === 'input', draft);
     await p.fill('#input', '');
 
     // ---- the bubble: its page, sealed off, looking like Luna

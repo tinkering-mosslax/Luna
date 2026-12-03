@@ -28,7 +28,11 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(200);
     const box = await p.$eval('#input', (e) => [e.scrollHeight > e.clientHeight, e.offsetWidth - e.clientWidth, getComputedStyle(e).scrollbarWidth]);
     check('a long message scrolls in the box, with no bar of its own', box[0] && box[1] === 0 && box[2] === 'none', box);
-    const end = await p.evaluate(() => { const m = document.getElementById('messages'); return m.scrollHeight - m.scrollTop - m.clientHeight; });
+    // (the box and the chat above it ease to their new heights: wait for the end of the
+    // reply to come back into view, up to well past that motion, rather than a fixed time)
+    const gap = () => { const m = document.getElementById('messages'); return m.scrollHeight - m.scrollTop - m.clientHeight; };
+    await p.waitForFunction(`(${gap})() < 2`, null, { polling: 'raf', timeout: 1500 }).catch(() => {});
+    const end = await p.evaluate(gap);
     check('the end of the reply stays in view as the box grows', end < 2, end);
     check('its top line fades (scrolled)', await p.$eval('#input', (e) => e.classList.contains('scrolled')), '');
     await p.mouse.move(5, 5); // point elsewhere: no scrollbars showing

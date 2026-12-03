@@ -26,9 +26,18 @@ const STATE = { title: 'YouTube Music', site: 'music.youtube.com', media: { titl
   await p.waitForTimeout(900);
   const h = () => p.evaluate(() => Math.round(document.getElementById('glass').getBoundingClientRect().height));
   const st = () => p.evaluate(() => ({ ...window.__st }));
+  // the bubble's size eases to its new height: wait until it has stopped (the same for
+  // three samples, longer than one slow frame), not for a fixed time
+  const settled = () => p.waitForFunction(() => {
+    const now = document.getElementById('glass').getBoundingClientRect().height;
+    window.__heightRun = window.__lastHeight === now ? (window.__heightRun || 0) + 1 : 0;
+    window.__lastHeight = now;
+    return window.__heightRun >= 3;
+  }, null, { polling: 120 });
   const show = async (mode) => {
     await p.evaluate((m) => window.__emit('bubble-show', { mode: m }), mode);
     await p.waitForTimeout(700);
+    await settled();
     if (mode === 'widget:0') {
       await p.evaluate((s) => window.__emit('widget-state', { label: 'web-1', state: s }), STATE);
       await p.waitForTimeout(900);

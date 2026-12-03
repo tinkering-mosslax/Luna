@@ -20,7 +20,8 @@ impl Agent {
         self.emit_status(g);
     }
 
-    #[cfg(test)]
+    /// The shown chat's question (only the Unix fake-agent tests answer this way).
+    #[cfg(all(test, unix))]
     pub fn answer_question(&self, id: &str, answer: Option<Value>) -> Result<(), String> {
         self.answer_question_in(None, id, answer)
     }

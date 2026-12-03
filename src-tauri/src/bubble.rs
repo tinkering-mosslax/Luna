@@ -187,12 +187,14 @@ pub(crate) fn watch_outside_clicks(app: &AppHandle) {
                 if let Some(c) = util::cursor_pos() {
                     let within = |x: i32, y: i32, w: i32, h: i32| c.0 >= x && c.0 < x + w && c.1 >= y && c.1 < y + h;
                     // (her menu's bubbles are hers too: choosing one doesn't close the chat first)
-                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1)).unwrap_or(false);
+                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1) || n.on_finished_notice(c.0, c.1)).unwrap_or(false);
                     if !on_luna {
                         if let Some(w) = &chat {
                             let pos = w.outer_position().ok().map(|p| (p.x, p.y));
                             if pos.and_then(|p| on_bubble(p, c)) == Some(false) {
-                                let _ = app.emit_to("chat", "bubble-close", ());
+                                // (`outside`: the page may know it was a click on its own
+                                // right-click menu, which sits outside the bubble)
+                                let _ = app.emit_to("chat", "bubble-close", json!({ "outside": true }));
                             }
                         }
                         for p in &pages {
@@ -218,7 +220,60 @@ pub(crate) fn open_chat_window(app: &AppHandle) -> Result<(), String> {
 /// A previously shown bubble can be tucked away and reused when Luna's menu is used again.
 pub(crate) static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+// Only the first hidden load needs a handshake. Tucked-away views are already listening.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))] // warmed only by the Windows startup path
+enum FirstBubble {
+    #[default]
+    Idle,
+    Warming { requested: Option<String> },
+}
+static FIRST_BUBBLE: std::sync::Mutex<FirstBubble> = std::sync::Mutex::new(FirstBubble::Idle);
+
+fn first_bubble() -> std::sync::MutexGuard<'static, FirstBubble> {
+    FIRST_BUBBLE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn finish_first_warmup(app: &AppHandle) {
+    let state = std::mem::take(&mut *first_bubble());
+    if let FirstBubble::Warming { requested: Some(mode) } = state {
+        if let Err(e) = open_bubble(app, &mode) {
+            util::log(&format!("Opening Luna's first bubble: {e}"));
+        }
+    }
+}
+
+/// Pay for the shared WebView once, ahead of the first click, without taking focus.
+#[cfg(windows)]
+pub(crate) fn warm_first_bubble(app: &AppHandle) {
+    use tauri::Listener;
+    let handle = app.clone();
+    app.listen("bubble-ready", move |_| {
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || finish_first_warmup(&app));
+    });
+    if app.get_webview_window("chat").is_some() {
+        return;
+    }
+    *first_bubble() = FirstBubble::Warming { requested: None };
+    PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Err(e) = build_bubble(app, "chat", false) {
+        PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        util::log(&format!("Warming Luna's bubble: {e}"));
+        finish_first_warmup(app);
+    }
+}
+
 pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
+    if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let FirstBubble::Warming { requested } = &mut *first_bubble() {
+        if requested.replace(mode.to_owned()).is_none() {
+            give_up_warming_later(app);
+        }
+        return Ok(());
+    }
     if let Some(w) = app.get_webview_window("chat") {
         if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
             // the warmed-up bubble: put it on Luna, then let the page pop it in
@@ -243,38 +298,41 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
         return Ok(());
     }
-    // First open creates the visible window with its mode in the initialization script.
-    // Creating it on hover could race this click and send bubble-show before JS was ready.
-    let w = build_bubble(app, mode)?;
+    // Cold fallback (for example, after the idle view has been freed).
+    let w = build_bubble(app, mode, true)?;
     bubble_shown(app, &w);
     Ok(())
 }
 
-pub(crate) static PREWARM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// A hidden bubble that isn't wanted after all is freed after a while (it holds a browser view).
-pub(crate) fn free_unused_bubble_later(app: &AppHandle) {
-    let gen = PREWARM_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+/// A click is waiting on the hidden first bubble. If its page still hasn't said it's ready
+/// after a few seconds, close it: the window's `Destroyed` handler then opens the click's
+/// panel the ordinary way, so a stuck page never keeps you waiting.
+fn give_up_warming_later(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(20));
-        if PREWARM_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen && PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            if let Some(w) = app.get_webview_window("chat") {
+        std::thread::sleep(Duration::from_secs(5));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let stuck = matches!(&*first_bubble(), FirstBubble::Warming { requested: Some(_) });
+            if let (true, Some(w)) = (stuck, handle.get_webview_window("chat")) {
+                util::log("Luna's first bubble didn't get ready in time; opening it afresh");
+                PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
                 let _ = w.close();
             }
-        }
+        });
     });
 }
 
-fn build_bubble(app: &AppHandle, mode: &str) -> Result<WebviewWindow, String> {
+fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWindow, String> {
     place_chat_afresh();
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| p.2.key());
     let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: CHAT_W / 2.0, room: CHAT_H });
     let init = format!(
-        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {};",
+        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_PREWARM = {};",
         serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
-        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into())
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into()),
+        !visible
     );
     // The chat is Luna's speech bubble: a transparent stage with the bubble drawn in it,
     // no frame, no title bar, no taskbar button.
@@ -288,8 +346,8 @@ fn build_bubble(app: &AppHandle, mode: &str) -> Result<WebviewWindow, String> {
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        .visible(true)
-        .focused(true)
+        .visible(visible)
+        .focused(visible)
         .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y, _)) = place {
         // a first guess in logical pixels; corrected to exact physical pixels right below
@@ -318,6 +376,8 @@ fn build_bubble(app: &AppHandle, mode: &str) -> Result<WebviewWindow, String> {
             if let Some(n) = native_cat(&app2) {
                 n.attach_bubble(0, (0, 0));
             }
+            let h = app2.clone();
+            let _ = app2.run_on_main_thread(move || finish_first_warmup(&h));
         }
     });
     Ok(win)
@@ -335,18 +395,18 @@ pub(crate) fn bubble_shown(app: &AppHandle, win: &WebviewWindow) {
     {
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
+        // The page marks the chat read once the chat itself (not Settings) is on screen.
         g.chat_open = true;
-        g.unread = false;
         agent.emit_status(&g);
     }
     sync_cat_chat_open(app, true);
 }
 
-/// Close the bubble with its little animation (the page plays it, then closes itself).
+/// Close the bubble with its little animation (the page plays it, then hides itself).
+/// Already tucked away, it stays as it is: kept ready for the next opening.
 pub(crate) fn close_chat_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("chat") {
-        if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let _ = w.close();
+        if PREWARMED.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let _ = app.emit_to("chat", "bubble-close", ());
@@ -360,7 +420,15 @@ pub(crate) fn close_chat_window(app: &AppHandle) {
     }
 }
 
-/// Clicking Luna (or Ctrl+Alt+L) opens the bubble; if it's open but you were working
+/// Clicking Luna with her chat open: it comes back to front and stays open.
+#[cfg(windows)]
+pub(crate) fn focus_chat_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) {
+        let _ = w.set_focus();
+    }
+}
+
+/// Ctrl+Alt+L (or the tray icon) opens the bubble; if it's open but you were working
 /// elsewhere it comes back into focus; otherwise it closes.
 pub(crate) fn toggle_chat_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) {

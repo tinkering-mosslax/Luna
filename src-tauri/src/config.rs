@@ -22,6 +22,8 @@ pub struct Selection {
 pub struct SavedOpenChat {
     pub selection: Selection,
     pub title: String,
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// One of your own bubbles in Luna's menu: a link (an app, a folder or a website), or a

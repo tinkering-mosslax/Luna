@@ -12,7 +12,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   const code = 'import random\nprint(random.choice(["goal", "save"]))  # <b>not bold</b>';
   const reply = 'Here it is:\n\n```python\n' + code + '\n```\n\nRun it with `python soccer.py`.';
   const items = JSON.stringify([{ id: 1, role: 'user', text: 'a snippet please', meta: {} }, { id: 2, role: 'assistant', text: reply, meta: {} }]);
-  fs.writeFileSync(page, fs.readFileSync(UI + '/chat.html', 'utf8').replace('<script src="chat.js"></script>', `<script>window.__MOCK={items:${items}};window.__LUNA_ANCHOR={side:'above',tail:190};window.__LUNA_MODE='chat';${mock};Object.defineProperty(navigator,'clipboard',{value:{writeText:async(t)=>{window.__copied=t;}}});</script><script src="chat.js"></script>`));
+  fs.writeFileSync(page, fs.readFileSync(UI + '/chat.html', 'utf8').replace('<script src="chat.js"></script>', `<script>window.__MOCK={items:${items},handle(cmd){if(cmd==='list_conversations')return new Promise(r=>{window.__releaseHistory=()=>r([]);});}};window.__LUNA_ANCHOR={side:'above',tail:190};window.__LUNA_MODE='chat';${mock};Object.defineProperty(navigator,'clipboard',{value:{writeText:async(t)=>{window.__copied=t;}}});</script><script src="chat.js"></script>`));
   const results = [];
   const check = (n, ok, got) => results.push(`${ok ? 'PASS' : 'FAIL'} ${n}${ok ? '' : ' :: ' + JSON.stringify(got)}`);
   for (const scheme of ['dark', 'light']) {
@@ -20,6 +20,10 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     const errs = [];
     p.on('pageerror', (e) => errs.push(e.message));
     await p.goto('file://' + page);
+    await p.locator('#bubble.live .msg.assistant').waitFor();
+    await p.waitForFunction(() => typeof window.__releaseHistory === 'function');
+    check('chat is shown and ready to type while history is pending', await p.locator('#input').evaluate((el) => document.activeElement === el));
+    await p.evaluate(() => window.__releaseHistory());
     await p.waitForTimeout(900);
     const op = () => p.$eval('.msg pre .copy', (e) => +getComputedStyle(e).opacity);
     check('no Copy until you point at the code', (await op()) === 0, await op());
@@ -35,6 +39,40 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.mouse.move(5, 5);
     await p.waitForTimeout(1500);
     check('then is a Copy again, out of the way', (await op()) === 0 && !(await p.$eval('.msg pre .copy', (e) => e.classList.contains('done'))), await op());
+    const menu = p.getByRole('button', { name: 'Copy message' });
+    for (const [selector, expected] of [['.msg.user', 'a snippet please'], ['.msg.assistant p', reply]]) {
+      await p.locator(selector).first().click({ button: 'right' });
+      await menu.waitFor();
+      await menu.click();
+      await p.waitForFunction((text) => window.__copied === text, expected);
+      check(`right-click copies the whole ${selector} message`, !(await menu.isVisible()));
+    }
+    await p.locator('.msg.user').click({ button: 'right' });
+    await menu.waitFor();
+    await p.keyboard.press('Escape');
+    check('Escape dismisses the copy menu without closing chat', !(await menu.isVisible()) && await p.locator('#input').isVisible());
+    await p.locator('.msg.user').click();
+    await p.keyboard.type('ready to type');
+    check('plain click focuses composer and keeps the first keystroke', (await p.locator('#input').inputValue()) === 'ready to type');
+    await p.evaluate(() => {
+      const row = document.querySelector('.msg.user');
+      const range = document.createRange();
+      range.selectNodeContents(row);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      row.click();
+    });
+    check('a text selection is preserved', await p.evaluate(() => getSelection().toString()) === 'a snippet please');
+    // right-click in the message box opens the browser's own menu: choosing Paste from it
+    // (a click outside the bubble) mustn't close the chat; the next click outside does
+    await p.locator('#input').click({ button: 'right' });
+    await p.evaluate(() => { window.dispatchEvent(new Event('blur')); window.__emit('bubble-close', { outside: true }); });
+    await p.waitForTimeout(700);
+    const afterMenu = await p.locator('#bubble').evaluate((el) => el.classList.contains('closing'));
+    await p.evaluate(() => window.__emit('bubble-close', { outside: true }));
+    await p.waitForTimeout(200);
+    check('choosing from the right-click menu keeps the chat; the next click outside closes it',
+      !afterMenu && await p.locator('#bubble').evaluate((el) => el.classList.contains('closing')), afterMenu);
     check(`${scheme} no errors`, !errs.length, errs);
   }
   console.log(results.join('\n'));

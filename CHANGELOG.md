@@ -1,5 +1,40 @@
 # Luna changelog
 
+## Unreleased
+
+- Luna takes out a little laptop and types while any chat's agent works, chat open or
+  not, and puts it away when every chat is done. Nothing else (hovering, her menu, a
+  reminder) interrupts it.
+- A chat you're not looking at shows a "Reply" pill on Luna when it finishes, with a
+  teaser of that reply; clicking it opens that chat. Several finished chats queue.
+- Unread replies survive a restart: **New reply** in Open chats and the dot on her
+  **Chat** bubble. A chat counts as read only once it's actually on screen.
+- Right-click a message for **Copy message**; clicking anywhere in the chat lets you type
+  straight into the message box.
+- The chat opens quickly every time: its window is prepared, hidden, at startup and kept
+  ready while Luna runs (it used to be freed when unused, so a later open was slow).
+  Every panel uses the same opening motion.
+- Clicking Luna while her chat is open keeps it open. Clicking elsewhere closes a panel
+  with the same motion as **Back**.
+- Quitting always finishes her goodbye; a "Reply" pill can no longer appear over it.
+- Choosing **Paste** (or anything) from the message box's right-click menu no longer
+  closes the chat.
+- **Make your own** bubble asks the agent to follow strict rules in the kinds how-to:
+  build in one new folder and change nothing else (other bubbles, the to-do list, Luna's
+  kit, settings or code).
+- Removed an unused helper in the chat page and fixed the Clippy warnings in tests.
+- On a busy machine the closing motion could be cut off halfway, so the bubble just
+  vanished; it now hides only once the motion has played to the end.
+- `player-size.js`, `carry.js`, `sink.js` and `tidy.js` wait for the motion they measure
+  (or time against it) instead of a fixed delay, so they pass on a busy machine too.
+
+**Checks so far:** 110 Rust tests pass (8 opt-in checks skipped) and Clippy is clean for
+the Windows and Linux builds. All 29 browser tests passed in three full runs, one of them with
+the CPU kept busy. The laptop,
+"Reply" pills, the unread dot after a restart and quitting were tried in Windows test
+builds; the closing motion after a click elsewhere has not been confirmed there. The
+installer and release packaging have not been run.
+
 ## [0.1.1](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.1) — 2026-12-03
 
 - Keep multiple conversations running in one Chat bubble. Each chat owns its queue,

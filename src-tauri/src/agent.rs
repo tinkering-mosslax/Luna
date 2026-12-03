@@ -57,6 +57,7 @@ pub struct Snapshot {
     pub selection: Selection,
     pub items: Vec<Item>,
     pub busy: bool,
+    pub any_working: bool,
     pub running: bool,
     pub unread: bool,
     /// What Luna calls the chosen agent (as in the chat's "Ask Claude").
@@ -309,11 +310,20 @@ impl Inner {
         if !shown.listed {
             self.cfg.last.conversation.clear();
         }
-        self.cfg.open_chats = self.chats.values()
-            .filter(|c| c.listed && !c.sel.conversation.is_empty())
-            .map(|c| SavedOpenChat { selection: c.sel.clone(), title: c.title() })
-            .collect();
+        self.cfg.open_chats = self.saved_open_chats();
         config::save(&self.cfg);
+    }
+
+    fn saved_open_chats(&self) -> Vec<SavedOpenChat> {
+        self.chats.values()
+            .filter(|c| c.listed && !c.sel.conversation.is_empty())
+            .map(|c| SavedOpenChat { selection: c.sel.clone(), title: c.title(), unread: c.unread })
+            .collect()
+    }
+
+    fn any_working(&self) -> bool {
+        // Hiding a chat from the picker doesn't stop its agent.
+        self.chats.values().any(|c| c.busy && !c.waiting_for_you())
     }
 
     fn chat_list(&self) -> Vec<ChatInfo> {
@@ -376,12 +386,14 @@ impl Agent {
             if let Some(chat) = chats.values_mut().find(|c| same_conversation(&c.sel, &saved.selection)) {
                 chat.listed = true;
                 chat.saved_title = Some(saved.title.clone());
+                chat.unread = saved.unread;
                 continue;
             }
             let mut chat = Chat::new(saved.selection.clone());
             chat.listed = true;
             chat.lazy = true;
             chat.saved_title = Some(saved.title.clone());
+            chat.unread = saved.unread;
             chats.insert(next_chat, chat);
             next_chat += 1;
         }
@@ -487,6 +499,7 @@ impl Agent {
             "chat": g.cur,
             "shown": g.cur == g.shown,
             "busy": g.busy,
+            "anyWorking": g.any_working(),
             "unread": g.unread,
             "waitingForYou": g.waiting_for_you(),
             "selection": g.sel,
@@ -544,13 +557,26 @@ impl Agent {
     }
 
     fn finish_turn(&self, g: &mut Inner) {
+        let unseen = !g.seen();
+        let notify = g.busy && unseen;
         note_own_write(g);
         g.busy = false;
         g.streaming = None;
-        if !g.seen() {
+        if unseen {
             g.unread = true;
+            g.save_chats(); // survive a quit or crash before you read it
         }
         self.emit_status(g);
+        if notify {
+            // Use this turn's own reply, not the last text seen across all open chats.
+            let preview = g.items.iter().rev().take_while(|item| item.role != "user")
+                .find(|item| item.role == "assistant")
+                .and_then(|item| crate::companion::reply_preview(&item.text));
+            self.tell_chat(json!({
+                "kind": "finished", "chat": g.cur,
+                "replyAgent": g.cfg.spoken_name(&g.sel.agent), "preview": preview,
+            }));
+        }
     }
 
     // ---------- selection ----------
@@ -618,9 +644,6 @@ impl Agent {
             return;
         }
         g.save_chats();
-        if g.chat_open {
-            g.unread = false;
-        }
         self.emit_reset(g);
     }
 
@@ -751,8 +774,9 @@ impl Agent {
     /// You've seen the chat (`None`: the one on screen).
     pub fn mark_read(&self, chat: Option<u64>) {
         let mut g = lock(&self.inner);
-        if g.enter(chat) && g.unread {
+        if g.enter(chat) && g.seen() && g.unread {
             g.unread = false;
+            g.save_chats();
             self.emit_status(&g);
         }
         g.leave();
@@ -804,6 +828,8 @@ impl Agent {
     /// Luna is quitting: every chat's agent is asked to stop (and made to, if it won't).
     pub fn shutdown(&self) {
         let mut g = lock(&self.inner);
+        // Capture the current unread flags, even if nothing else changed since the reply.
+        g.save_chats();
         let mut procs = vec![];
         for c in g.chats.values_mut() {
             c.generation = fresh_generation();
@@ -1880,6 +1906,7 @@ fn snapshot(g: &Inner) -> Snapshot {
         selection: g.sel.clone(),
         items: g.items.clone(),
         busy: g.busy,
+        any_working: g.any_working(),
         running: g.proc.is_some(),
         unread: g.unread,
         agent_name: g.cfg.spoken_name(&g.sel.agent),
@@ -1971,6 +1998,102 @@ mod own_write_tests {
 #[cfg(test)]
 mod outbox_tests {
     use super::*;
+
+    #[test]
+    fn completion_carries_its_chat_and_only_the_current_turns_teaser() {
+        let _config = isolate_config();
+        let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = got.clone();
+        let a = Agent::new(Box::new(move |_, v| sink.lock().unwrap().push(v)), Config::default());
+        let chat = {
+            let mut g = lock(&a.inner);
+            g.busy = true;
+            a.push(&mut g, "user", "Can you check?".into(), Value::Null);
+            a.append_assistant(&mut g, "**The check passed.** More details here.");
+            a.finish_turn(&mut g);
+            g.busy = true;
+            a.push(&mut g, "user", "Next check".into(), Value::Null);
+            a.finish_turn(&mut g);
+            g.cur
+        };
+        let events = got.lock().unwrap();
+        let notices: Vec<_> = events.iter().filter(|v| v["kind"] == "finished").collect();
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0]["chat"], json!(chat));
+        assert_eq!(notices[0]["preview"], "The check passed.");
+        assert!(notices[1]["preview"].is_null(), "an empty turn must not preview an older reply");
+    }
+
+    #[test]
+    fn completion_notifies_only_when_its_chat_is_not_visible() {
+        let _config = isolate_config();
+        let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = events.clone();
+        let a = Agent::new(Box::new(move |_, event| sink.lock().unwrap().push(event)), Config::default());
+        let (shown, background) = {
+            let mut g = lock(&a.inner);
+            let shown = g.shown;
+            let background = g.next_chat;
+            let selection = g.sel.clone();
+            g.chats.insert(background, Chat::new(selection));
+            g.chat_open = true;
+
+            g.busy = true;
+            a.finish_turn(&mut g);
+            assert!(!g.unread);
+
+            assert!(g.enter(Some(background)));
+            g.busy = true;
+            a.finish_turn(&mut g);
+            assert!(g.unread);
+
+            g.leave();
+            g.chat_open = false;
+            g.busy = true;
+            a.finish_turn(&mut g);
+            assert!(g.unread);
+            (shown, background)
+        };
+        let got: Vec<_> = events.lock().unwrap().iter()
+            .filter(|event| event["kind"] == "finished")
+            .map(|event| event["chat"].as_u64().unwrap())
+            .collect();
+        assert_eq!(got, [background, shown]);
+    }
+
+    // These tests save open chats; `isolate_config` keeps that out of the real settings.
+    use crate::tests::isolate_config;
+
+    #[test]
+    fn unread_replies_survive_a_restart_until_read() {
+        let _config = isolate_config();
+        let selection = Selection { project: "p".into(), worktree: "w".into(), agent: "pi".into(), conversation: "c1".into() };
+        let other = Selection { conversation: "c2".into(), ..selection.clone() };
+        let cfg = Config {
+            last: selection.clone(),
+            open_chats: vec![
+                SavedOpenChat { selection: selection.clone(), title: "one".into(), unread: true },
+                SavedOpenChat { selection: other.clone(), title: "two".into(), unread: true },
+            ],
+            ..Config::default()
+        };
+        let a = Agent::new(Box::new(|_, _| {}), cfg);
+        let mut g = lock(&a.inner);
+        assert!(g.chat_list().iter().all(|c| c.unread), "both restored as unread");
+        // closed bubble: marking read does nothing
+        drop(g);
+        a.mark_read(None);
+        g = lock(&a.inner);
+        assert!(g.chats[&g.shown].unread);
+        // chat on screen: the shown one clears, the other stays unread and is saved so
+        g.chat_open = true;
+        drop(g);
+        a.mark_read(None);
+        let g = lock(&a.inner);
+        let saved = g.saved_open_chats();
+        assert!(!saved.iter().find(|c| c.selection.conversation == "c1").unwrap().unread);
+        assert!(saved.iter().find(|c| c.selection.conversation == "c2").unwrap().unread);
+    }
 
     #[test]
     fn a_replys_words_go_together_and_in_order() {

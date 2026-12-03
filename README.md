@@ -44,7 +44,7 @@ can turn that off in the tray menu).
 | Open her bubbles | Rest the pointer on Luna, or click her: **Chat**, **Orca**, **Settings** and any you added pop out around her |
 | Go straight to the chat | **Ctrl+Alt+L** |
 | Go back | **‹ Back**, or **Esc**: one step at a time, back to Luna |
-| Tuck everything away | Click Luna again, or anywhere else |
+| Tuck everything away | Click anywhere else (clicking Luna keeps the chat open), or **Ctrl+Alt+L** |
 | Rearrange her bubbles | Hold one and drag it; the order is kept |
 | Resize a bubble | Drag its far edge or its sides; double-click an edge for its own size again |
 
@@ -60,9 +60,14 @@ can turn that off in the tray menu).
   when you rest the pointer on her, tells you when your agent is done or needs you, hops
   when a long task finishes, sums up the day in the evening, and now and then reminds you
   to stretch or drink water. Each kind of chatter has its own switch in Settings.
+- **She gets to work.** While any chat's agent is working, she flips open a little laptop
+  and types, whether her chat is open or not, and puts it away once every chat is done.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
   "Reply" or "Needs OK" pill above her. Point at "Reply" for the gist of the answer; when a
-  reply lands while the chat is closed, she says its first sentence.
+  reply lands while the chat is closed, she says its first sentence. When a chat you're not
+  looking at finishes, a "Reply" pill for that chat shows for a few seconds (one at a time
+  if several finish together); click it to open that chat. A reply you haven't read keeps
+  the white dot on her **Chat** bubble, even after Luna restarts.
 - **She says goodbye.** When you quit, a little bed appears beside her and she curls up in
   it and falls asleep.
 
@@ -82,8 +87,11 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   listed. Switch chats while another works, and look for **Working**, **New reply** or
   **Needs you**. Send, Stop, approvals and answers affect only their own chat. Conversations
   the agent can reopen are remembered across restarts; their agents don't restart in the
-  background. If Luna starts in a saved conversation, it's already listed. Clicking **×**
+  background. If Luna starts in a saved conversation, it's already listed. **New reply**
+  stays until you've seen that chat, across restarts too. Clicking **×**
   removes an entry without deleting its history or interrupting its reply.
+- **Reading and copying.** Right-click any message for **Copy message**. Click anywhere in
+  the chat and start typing: it goes into the message box.
 - **Everything your agent offers.** Type `/` for what the agent can do: its skills,
   commands and prompt templates, and its settings (`/model`, `/effort`, `/mode`…) with their
   choices. What you choose is kept for next time.
@@ -113,7 +121,7 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 | **Website** | Runs the site inside Luna, signed in as you. A site that plays media shows as a turntable: play/pause, previous/next, seeking, volume, and a search that asks the site itself. **Open** shows the whole site; music keeps playing when it's tucked away. |
 | **App** | Opens a program on your computer. |
 | **To-do list** | A list Luna minds for you (see [To-do lists](#to-do-lists)). |
-| **Make your own** | Describe a new kind of bubble and an agent builds it. |
+| **Make your own** | Describe a new kind of bubble and an agent builds it, in one new folder of its own: the how-to it reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
 
 - Bubbles take their app's or site's own icon, redrawn in Luna's white line style. A list's
   bubble shows how many are left on it.

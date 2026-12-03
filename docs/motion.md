@@ -34,12 +34,17 @@ parts that work like it change with it.
 4. **Text never scales while it moves.** Scaling resamples letters and they shimmer. Text
    fades and moves by whole pixels. The chat opens by its outline growing out of Luna (a
    small rounded tab at the tail expanding to the full panel, on a no-bounce spring) and
-   closes back into her the same way, a little quicker.
+   closes back into her the same way, a little quicker. Every panel (chat, Settings, a
+   widget) opens with the same motion (`--bubble-open-time`, 0.5 s) and closes with the same
+   sink (0.42 s), whether you press Back or click elsewhere. Its window hides when that
+   motion has ended (`sinkIntoLuna` in `chat.js`), never on a timer that could cut it off.
 5. **Interruptible.** Height, hover and position follow their targets continuously, so a
    change mid-flight bends the motion instead of restarting it.
 6. **Luna moves like a cat, at pixel scale.** Anticipation before actions (a crouch before
    a jump, a bottom-wiggle before a pounce), follow-through after them (a one-pixel settle
-   on landing), and no breathing loop (on a sprite her size it reads as jitter).
+   on landing), and no breathing loop (on a sprite her size it reads as jitter). Her
+   laptop comes out in three quick steps (80 ms each: hugged, swept down, lid open) and
+   goes back quicker (60 ms each); she types in bursts with pauses, not a steady loop.
 7. **Respect "Show animations in Windows".** When it's off, things appear in place.
 
 ## Sources

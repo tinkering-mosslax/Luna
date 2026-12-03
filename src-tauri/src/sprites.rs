@@ -51,3 +51,29 @@ pub const SWAT: Anim = Anim {
         include_bytes!("../sprites/swat_1.png"),
     ],
 };
+
+pub const REACH: Anim = Anim {
+    frames: &[
+        include_bytes!("../sprites/reach_0.png"),
+        include_bytes!("../sprites/reach_1.png"),
+        include_bytes!("../sprites/reach_2.png"),
+    ],
+};
+
+pub const TYPE: Anim = Anim {
+    frames: &[
+        include_bytes!("../sprites/type_0.png"),
+        include_bytes!("../sprites/type_1.png"),
+    ],
+};
+
+pub const LAPTOP: Anim = Anim {
+    frames: &[
+        include_bytes!("../sprites/laptop_0.png"),
+        include_bytes!("../sprites/laptop_1.png"),
+        include_bytes!("../sprites/laptop_2.png"),
+    ],
+};
+
+/// Where LAPTOP sits: its top-left in her sprite's pixels (facing right).
+pub const LAPTOP_AT: (i32, i32) = (15, 8);

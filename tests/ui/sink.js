@@ -16,25 +16,36 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.waitForTimeout(1200);
   const results = [];
   const check = (n, ok, got) => results.push(`${ok ? 'PASS' : 'FAIL'} ${n}${ok ? '' : ' :: ' + JSON.stringify(got)}`);
-  const trace = await p.evaluate(() => new Promise((res) => {
+  // Timed against the motion itself (when its animation ends), not the wall clock, so a
+  // busy machine that runs it a little late doesn't fail it. Traced until the window goes.
+  const { trace, motionEnd } = await p.evaluate(() => new Promise((res) => {
     const b = document.getElementById('bubble'), out = [], t0 = performance.now();
+    let motionEnd = null;
+    b.addEventListener('animationend', (e) => {
+      if (e.target === b && e.animationName === 'morph-out') motionEnd = Math.round(performance.now() - t0);
+    });
+    const calls = (name) => (window.__calls || []).filter((c) => c[0] === name).length;
     const f = () => {
       const cs = getComputedStyle(b), m = /inset\(([\d.]+)px/.exec(cs.clipPath);
-      const call = (window.__calls || []).find((c) => c[0] === 'back_to_menu' || c[0] === 'show_luna_menu');
-      out.push([Math.round(performance.now() - t0), m ? +m[1] : -40, +(+cs.opacity).toFixed(2), (window.__calls || []).filter((c) => c[0] === 'show_luna_menu').length, (window.__calls || []).filter((c) => c[0] === 'back_to_menu').length]);
-      if (performance.now() - t0 < 700) requestAnimationFrame(f);
-      else res(out);
+      const now = Math.round(performance.now() - t0);
+      out.push([now, m ? +m[1] : -40, +(+cs.opacity).toFixed(2), calls('show_luna_menu'), calls('back_to_menu')]);
+      const gone = out.find((r) => r[4] > 0);
+      if (now < 3000 && !(gone && now > gone[0] + 60)) requestAnimationFrame(f);
+      else res({ trace: out, motionEnd });
     };
     document.getElementById('btn-back').click();
     requestAnimationFrame(f);
   }));
-  console.log(trace.map((r) => r.join(' ')).join('\n'));
+  console.log(trace.map((r) => r.join(' ')).join('\n'), '\nmotion ends', motionEnd);
   const tops = trace.map((r) => r[1]);
   const steps = tops.slice(1).map((v, i) => v - tops[i]);
   check('it shrinks into her steadily: never back out, no sudden jump', steps.every((s) => s >= -0.01) && Math.max(...steps) < 110, steps.map(Math.round));
   const menuAt = trace.find((r) => r[3] > 0), goneAt = trace.find((r) => r[4] > 0);
-  check('her bubbles start coming out as it reaches her', menuAt && menuAt[0] > 200 && menuAt[0] < 360, menuAt);
-  check('its window goes once it is all the way in (and faded)', goneAt && goneAt[0] >= 390 && goneAt[0] < 520 && trace.find((r) => r[0] >= goneAt[0] - 20)[2] < 0.1, goneAt);
+  check('her bubbles start coming out as it reaches her (not at once, before it is in)',
+    menuAt && menuAt[0] > 200 && motionEnd !== null && menuAt[0] <= motionEnd, { menuAt, motionEnd });
+  check('its window goes once it is all the way in (and faded), not on a late guess',
+    goneAt && motionEnd !== null && goneAt[0] >= motionEnd && goneAt[0] - motionEnd < 100 && trace.find((r) => r[0] >= goneAt[0] - 20)[2] < 0.1,
+    { goneAt, motionEnd });
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');
