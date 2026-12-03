@@ -1,6 +1,6 @@
 # Luna changelog
 
-## Unreleased
+## [0.1.2](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.2) — 2026-12-03
 
 - Luna takes out a little laptop and types while any chat's agent works, chat open or
   not, and puts it away when every chat is done. Nothing else (hovering, her menu, a
@@ -28,12 +28,13 @@
 - `player-size.js`, `carry.js`, `sink.js` and `tidy.js` wait for the motion they measure
   (or time against it) instead of a fixed delay, so they pass on a busy machine too.
 
-**Checks so far:** 110 Rust tests pass (8 opt-in checks skipped) and Clippy is clean for
-the Windows and Linux builds. All 29 browser tests passed in three full runs, one of them with
-the CPU kept busy. The laptop,
-"Reply" pills, the unread dot after a restart and quitting were tried in Windows test
-builds; the closing motion after a click elsewhere has not been confirmed there. The
-installer and release packaging have not been run.
+**Release checks:** From the release commit in a clean worktree, 110 Rust tests passed (8
+opt-in checks skipped), Clippy was clean for the Windows and Linux builds, and all 29
+browser tests passed. The Windows zip was extracted and checked for the expected files
+and executable version, and its SHA-256 matched the uploaded asset. In Windows test
+builds the laptop, "Reply" pills, the unread dot after a restart, quitting, the closing
+motion after a click elsewhere, and Paste keeping the chat open were confirmed. The
+isolated installer harness was not run.
 
 ## [0.1.1](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.1) — 2026-12-03
 
