@@ -58,6 +58,15 @@
       <h2>Chat with</h2>
     </div>
     <div class="picker" id="picker">
+      <!-- the conversations open now: each carries on while you're in another -->
+      <div class="open-chats-box">
+        <p class="group-title">Open chats</p>
+        <div class="group">
+          <p class="open-chats-empty" id="open-chats-empty">No open chats yet</p>
+          <ul class="folder-list open-chats" id="open-chats" aria-label="Open chats"></ul>
+        </div>
+      </div>
+
       <p class="group-title">Agent</p>
       <div class="group">
         <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup"></div></div>
@@ -78,10 +87,7 @@
         <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
         <label class="item"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
         <label class="item" id="conversation-row"><span class="item-label">Conversation</span><select id="sel-conversation"></select></label>
-        <!-- projects you added that aren't in Orca (any folder), and a way to add one -->
-        <ul class="folder-list" id="extra-list"></ul>
         <button class="item item-action" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a project</button>
-        <label class="item" id="orca-path-row" hidden><span class="item-label">Orca</span><input type="text" id="set-orca-path" placeholder="Paste where Orca.exe is" /></label>
       </div>
 
 

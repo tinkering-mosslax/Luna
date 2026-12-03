@@ -12,19 +12,27 @@
 //!
 //! The process only lives while you're chatting; after a few idle minutes it is
 //! closed to free memory, and the next message resumes the same conversation.
+//!
+//! Every open chat (`Chat`) has its own agent, transcript, queue and approvals: switching
+//! to another conversation leaves the one you were in working in the background. One of
+//! them is on screen (`Inner::shown`); `Inner` reads and writes as if it were the chat being
+//! worked on (`Inner::cur`), which is the one on screen except while a background chat's
+//! agent is heard or you act in a particular chat.
 
 mod acp;
 pub use acp::list_everywhere as acp_list_everywhere;
 mod questions;
 
-use crate::config::{self, Config, CustomAgent, Selection};
+use crate::config::{self, Config, CustomAgent, SavedOpenChat, Selection};
 use crate::sessions;
 use crate::util::{find_executable, hide_console, now_ms, one_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -42,6 +50,10 @@ pub struct Item {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Which open chat this is.
+    pub chat: u64,
+    /// Every open chat, as the picker lists them.
+    pub chats: Vec<ChatInfo>,
     pub selection: Selection,
     pub items: Vec<Item>,
     pub busy: bool,
@@ -49,6 +61,20 @@ pub struct Snapshot {
     pub unread: bool,
     /// What Luna calls the chosen agent (as in the chat's "Ask Claude").
     pub agent_name: String,
+}
+
+/// An open chat, as the picker's "Open chats" shows it.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatInfo {
+    pub id: u64,
+    pub selection: Selection,
+    /// What you first said in it (the picker prefers the conversation's own title).
+    pub title: String,
+    pub agent_name: String,
+    pub busy: bool,
+    pub unread: bool,
+    pub waiting_for_you: bool,
 }
 
 /// How Luna talks to an agent.
@@ -125,11 +151,16 @@ struct Proc {
     stderr_tail: Arc<Mutex<String>>,
 }
 
-pub struct Inner {
-    pub cfg: Config,
+/// One open chat: a conversation with its own agent process, transcript, queue and
+/// approvals.
+pub struct Chat {
     pub sel: Selection,
+    listed: bool,
+    /// A restored entry whose history is loaded only when selected.
+    lazy: bool,
+    saved_title: Option<String>,
+    sent: bool,
     items: Vec<Item>,
-    next_id: u64,
     pub busy: bool,
     proc: Option<Proc>,
     generation: u64,
@@ -142,7 +173,6 @@ pub struct Inner {
     /// Messages you sent while it was working, waiting for the reply to finish (and their items).
     waiting: VecDeque<(String, Vec<Attachment>, u64)>,
     pub unread: bool,
-    pub chat_open: bool,
     last_activity: Instant,
     req_counter: u64,
     /// Answers to the requests Luna is waiting on (see `ask`), by request id.
@@ -152,9 +182,164 @@ pub struct Inner {
     /// What Claude Code said about itself: its commands and models.
     claude_init: Option<Value>,
     acp: acp::Acp,
+    /// Settings its agent starts with changed while it was working: it restarts once done.
+    restart: bool,
+}
+
+impl Chat {
+    fn new(sel: Selection) -> Chat {
+        Chat {
+            sel,
+            listed: false,
+            lazy: false,
+            saved_title: None,
+            sent: false,
+            items: vec![],
+            busy: false,
+            proc: None,
+            generation: 0,
+            streaming: None,
+            tool_items: HashMap::new(),
+            pending_perms: HashMap::new(),
+            questions: HashMap::new(),
+            waiting: VecDeque::new(),
+            unread: false,
+            last_activity: Instant::now(),
+            req_counter: 0,
+            answers: HashMap::new(),
+            pi_acts: HashMap::new(),
+            claude_init: None,
+            acp: Default::default(),
+            restart: false,
+        }
+    }
+
+    fn title(&self) -> String {
+        self.saved_title.clone().or_else(|| {
+            self.items.iter().find(|i| i.role == "user" && !i.text.trim().is_empty())
+                .map(|i| one_line(&i.text, 80))
+        }).unwrap_or_else(|| {
+            if self.sel.conversation.is_empty() { "New conversation" } else { "Saved conversation" }.into()
+        })
+    }
+
+    fn waiting_for_you(&self) -> bool {
+        !self.pending_perms.is_empty() || !self.questions.is_empty()
+    }
+
+    /// Worth keeping open when you leave it: it's working, waiting for you, has a reply you
+    /// haven't seen, or you've said something in it (not just looked at its history).
+    fn worth_keeping(&self) -> bool {
+        self.listed
+            || self.busy
+            || self.unread
+            || self.waiting_for_you()
+            || !self.waiting.is_empty()
+            || self.items.iter().any(|i| i.role == "user" && i.meta["history"] != true && !i.text.starts_with('/'))
+    }
+}
+
+pub struct Inner {
+    pub cfg: Config,
+    /// Item ids are unique across chats, so a word for one chat never lands in another.
+    next_id: u64,
+    pub chat_open: bool,
     /// When Luna's own agent last wrote to each conversation (ms), so a change she made
     /// herself is never mistaken for Orca's.
     own_writes: HashMap<String, u64>,
+    chats: BTreeMap<u64, Chat>,
+    next_chat: u64,
+    /// The chat on screen.
+    shown: u64,
+    /// The chat being worked on: the one on screen, except while a background chat's agent
+    /// is heard (see `enter_run`) or you act in a particular chat (see `enter`).
+    cur: u64,
+}
+
+/// `g.items`, `g.busy`, ... are the current chat's.
+impl Deref for Inner {
+    type Target = Chat;
+    fn deref(&self) -> &Chat {
+        &self.chats[&self.cur]
+    }
+}
+
+impl DerefMut for Inner {
+    fn deref_mut(&mut self) -> &mut Chat {
+        self.chats.get_mut(&self.cur).expect("the current chat is open")
+    }
+}
+
+impl Inner {
+    /// Work in this chat (false: it was closed).
+    fn enter(&mut self, chat: Option<u64>) -> bool {
+        let chat = chat.unwrap_or(self.shown);
+        let open = self.chats.contains_key(&chat);
+        if open {
+            self.cur = chat;
+        }
+        open
+    }
+
+    /// Work in the chat whose agent run this is (false: that run was stopped).
+    fn enter_run(&mut self, gen: u64) -> bool {
+        match self.chats.iter().find(|(_, c)| c.generation == gen) {
+            Some((id, _)) => {
+                self.cur = *id;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Back to the chat on screen.
+    fn leave(&mut self) {
+        self.cur = self.shown;
+    }
+
+    /// You're looking at the current chat right now.
+    fn seen(&self) -> bool {
+        self.chat_open && self.cur == self.shown
+    }
+
+    fn save_chats(&mut self) {
+        let shown = &self.chats[&self.shown];
+        self.cfg.last = shown.sel.clone();
+        // Removing the shown chat leaves it on screen now, but must not reopen it on restart.
+        if !shown.listed {
+            self.cfg.last.conversation.clear();
+        }
+        self.cfg.open_chats = self.chats.values()
+            .filter(|c| c.listed && !c.sel.conversation.is_empty())
+            .map(|c| SavedOpenChat { selection: c.sel.clone(), title: c.title() })
+            .collect();
+        config::save(&self.cfg);
+    }
+
+    fn chat_list(&self) -> Vec<ChatInfo> {
+        self.chats
+            .iter()
+            .filter(|(_, c)| c.listed)
+            .map(|(id, c)| ChatInfo {
+                id: *id,
+                selection: c.sel.clone(),
+                title: c.title(),
+                agent_name: self.cfg.spoken_name(&c.sel.agent),
+                busy: c.busy,
+                unread: c.unread,
+                waiting_for_you: c.waiting_for_you(),
+            })
+            .collect()
+    }
+}
+
+const CLOSED: &str = "That chat was closed.";
+
+/// Each run of an agent has its own number, unique across chats, so what it says finds its
+/// chat, and a stopped run is never heard.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+fn fresh_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Sends an event to the UI windows (a closure so the logic can be tested without a window).
@@ -163,9 +348,9 @@ pub type EmitFn = Box<dyn Fn(&str, Value) + Send + Sync>;
 pub struct Agent {
     pub inner: Mutex<Inner>,
     emit: EmitFn,
-    /// A reply's words waiting to go to the chat: everything that streams in within one
-    /// frame goes as one message (an agent sends a word or two at a time).
-    outbox: Mutex<Option<(u64, String)>>,
+    /// A reply's words waiting to go to the chat (chat, item, words): everything that streams
+    /// in within one frame goes as one message (an agent sends a word or two at a time).
+    outbox: Mutex<Option<(u64, u64, String)>>,
     outbox_ready: std::sync::Condvar,
     /// Woken whenever the agent says something (see `wait_for`).
     heard: std::sync::Condvar,
@@ -179,30 +364,37 @@ pub fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 
 impl Agent {
     pub fn new(emit: EmitFn, cfg: Config) -> SharedAgent {
-        let sel = cfg.last.clone();
+        let mut last = Chat::new(cfg.last.clone());
+        last.listed = !last.sel.conversation.is_empty();
+        last.lazy = last.listed && proto_of(&cfg, &last.sel.agent) == Proto::Acp;
+        let mut chats = BTreeMap::from([(1, last)]);
+        let mut next_chat = 2;
+        for saved in &cfg.open_chats {
+            if saved.selection.conversation.is_empty() {
+                continue;
+            }
+            if let Some(chat) = chats.values_mut().find(|c| same_conversation(&c.sel, &saved.selection)) {
+                chat.listed = true;
+                chat.saved_title = Some(saved.title.clone());
+                continue;
+            }
+            let mut chat = Chat::new(saved.selection.clone());
+            chat.listed = true;
+            chat.lazy = true;
+            chat.saved_title = Some(saved.title.clone());
+            chats.insert(next_chat, chat);
+            next_chat += 1;
+        }
         let agent = Arc::new(Agent {
             inner: Mutex::new(Inner {
                 cfg,
-                sel,
-                items: vec![],
                 next_id: 1,
-                busy: false,
-                proc: None,
-                generation: 0,
-                streaming: None,
-                tool_items: HashMap::new(),
-                pending_perms: HashMap::new(),
-                questions: HashMap::new(),
-                waiting: VecDeque::new(),
-                unread: false,
                 chat_open: false,
-                last_activity: Instant::now(),
-                req_counter: 0,
-                answers: HashMap::new(),
-                pi_acts: HashMap::new(),
-                claude_init: None,
-                acp: Default::default(),
                 own_writes: HashMap::new(),
+                chats,
+                next_chat,
+                shown: 1,
+                cur: 1,
             }),
             emit,
             outbox: Mutex::new(None),
@@ -231,22 +423,27 @@ impl Agent {
             let mut g = lock(&agent.inner);
             agent.load_selection_history(&mut g);
         }
-        // Idle watchdog.
+        // Idle watchdog, for every open chat.
         let weak = Arc::downgrade(&agent);
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(20));
             let Some(a) = weak.upgrade() else { break };
             let mut g = lock(&a.inner);
             let idle = g.cfg.idle_minutes;
-            if idle > 0
-                && g.proc.is_some()
-                && !g.busy
-                && g.pending_perms.is_empty()
-                && g.last_activity.elapsed() > Duration::from_secs(idle * 60)
-            {
-                a.stop_proc(&mut g);
-                a.emit_status(&g);
+            let ids: Vec<u64> = g.chats.keys().copied().collect();
+            for id in ids {
+                g.cur = id;
+                if idle > 0
+                    && g.proc.is_some()
+                    && !g.busy
+                    && g.pending_perms.is_empty()
+                    && g.last_activity.elapsed() > Duration::from_secs(idle * 60)
+                {
+                    a.stop_proc(&mut g);
+                    a.emit_status(&g);
+                }
             }
+            g.leave();
         });
         agent
     }
@@ -260,51 +457,56 @@ impl Agent {
         (self.emit)("chat", payload);
     }
 
-    fn send_words(&self, o: &mut Option<(u64, String)>) {
-        if let Some((id, text)) = o.take() {
-            (self.emit)("chat", json!({ "kind": "delta", "id": id, "text": text }));
+    fn send_words(&self, o: &mut Option<(u64, u64, String)>) {
+        if let Some((chat, id, text)) = o.take() {
+            (self.emit)("chat", json!({ "kind": "delta", "chat": chat, "id": id, "text": text }));
         }
     }
 
     /// More of a reply: it joins the words waiting to be sent.
-    fn queue_words(&self, id: u64, text: &str) {
+    fn queue_words(&self, chat: u64, id: u64, text: &str) {
         let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
         match o.as_mut() {
-            Some((at, waiting)) if *at == id => waiting.push_str(text),
+            Some((_, at, waiting)) if *at == id => waiting.push_str(text),
             _ => {
                 self.send_words(&mut o);
-                *o = Some((id, text.to_string()));
+                *o = Some((chat, id, text.to_string()));
                 self.outbox_ready.notify_one();
             }
         }
     }
 
-    fn emit_item(&self, item: &Item) {
-        self.tell_chat(json!({ "kind": "item", "item": item }));
+    fn emit_item(&self, chat: u64, item: &Item) {
+        self.tell_chat(json!({ "kind": "item", "chat": chat, "item": item }));
     }
 
+    /// How the current chat is doing, with every open chat (`chats`).
     pub fn emit_status(&self, g: &Inner) {
-        self.tell_chat(
-            json!({
-                "kind": "status",
-                "busy": g.busy,
-                "unread": g.unread,
-                "waitingForYou": !g.pending_perms.is_empty() || !g.questions.is_empty(),
-                "selection": g.sel,
-                "agentName": g.cfg.spoken_name(&g.sel.agent),
-            }),
-        );
+        self.tell_chat(json!({
+            "kind": "status",
+            "chat": g.cur,
+            "shown": g.cur == g.shown,
+            "busy": g.busy,
+            "unread": g.unread,
+            "waitingForYou": g.waiting_for_you(),
+            "selection": g.sel,
+            "agentName": g.cfg.spoken_name(&g.sel.agent),
+            "chats": g.chat_list(),
+        }));
     }
 
+    /// The chat on screen, all over again (only ever the one on screen).
     fn emit_reset(&self, g: &Inner) {
-        self.tell_chat(json!({ "kind": "reset", "snapshot": snapshot(g) }));
+        if g.cur == g.shown {
+            self.tell_chat(json!({ "kind": "reset", "chat": g.cur, "snapshot": snapshot(g) }));
+        }
     }
 
     fn push(&self, g: &mut Inner, role: &str, text: String, meta: Value) -> u64 {
         let id = g.next_id;
         g.next_id += 1;
         let item = Item { id, role: role.into(), text, meta };
-        self.emit_item(&item);
+        self.emit_item(g.cur, &item);
         g.items.push(item);
         // Keep memory bounded for very long chats.
         if g.items.len() > 400 {
@@ -315,10 +517,11 @@ impl Agent {
     }
 
     fn update<F: FnOnce(&mut Item)>(&self, g: &mut Inner, id: u64, f: F) {
+        let chat = g.cur;
         if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
             f(item);
             let copy = item.clone();
-            self.emit_item(&copy);
+            self.emit_item(chat, &copy);
         }
     }
 
@@ -327,9 +530,10 @@ impl Agent {
             Some(id) => {
                 // Send only the new text; the UI appends it. Re-sending the whole
                 // message on every token made long replies cost O(n²).
+                let chat = g.cur;
                 if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
                     item.text.push_str(delta);
-                    self.queue_words(id, delta);
+                    self.queue_words(chat, id, delta);
                 }
             }
             None => {
@@ -343,7 +547,7 @@ impl Agent {
         note_own_write(g);
         g.busy = false;
         g.streaming = None;
-        if !g.chat_open {
+        if !g.seen() {
             g.unread = true;
         }
         self.emit_status(g);
@@ -371,33 +575,161 @@ impl Agent {
 
     pub fn select(self: &Arc<Self>, sel: Selection) -> Snapshot {
         let mut g = lock(&self.inner);
+        g.leave();
         self.reselect(&mut g, sel);
         snapshot(&g)
     }
 
-    /// Switch to another project, agent or conversation (`/new` and `/resume` too).
+    /// Show another project, agent or conversation (`/new` and `/resume` too). The chat you
+    /// leave carries on in the background; a conversation that's open already is shown as
+    /// it is, with everything still going on in it.
     fn reselect(self: &Arc<Self>, g: &mut Inner, sel: Selection) {
+        let leaving = g.shown;
+        let open = g.chats.iter().find(|(_, c)| !sel.conversation.is_empty() && same_conversation(&c.sel, &sel)).map(|(id, _)| *id);
+        match open {
+            Some(id) => {
+                g.chats.get_mut(&id).unwrap().listed = true;
+                self.show(g, id);
+            }
+            None => {
+                let id = g.next_chat;
+                g.next_chat += 1;
+                let mut chat = Chat::new(sel);
+                chat.listed = !chat.sel.conversation.is_empty();
+                g.chats.insert(id, chat);
+                g.shown = id;
+                g.cur = id;
+                self.open_conversation(g);
+            }
+        }
+        if g.shown != leaving {
+            self.drop_if_idle(g, leaving);
+        }
+        self.emit_status(g);
+    }
+
+    /// Put an open chat on screen, as it is.
+    fn show(self: &Arc<Self>, g: &mut Inner, id: u64) {
+        g.shown = id;
+        g.cur = id;
+        if g.lazy {
+            g.lazy = false;
+            self.open_conversation(g);
+            return;
+        }
+        g.save_chats();
+        if g.chat_open {
+            g.unread = false;
+        }
+        self.emit_reset(g);
+    }
+
+    /// Show an open chat by its id. Restored entries open only when selected.
+    pub fn show_chat(self: &Arc<Self>, chat: u64) -> Result<Snapshot, String> {
+        let mut g = lock(&self.inner);
+        if !g.chats.contains_key(&chat) {
+            return Err(CLOSED.into());
+        }
+        let leaving = g.shown;
+        self.show(&mut g, chat);
+        if chat != leaving {
+            self.drop_if_idle(&mut g, leaving);
+        }
+        self.emit_status(&g);
+        Ok(snapshot(&g))
+    }
+
+    /// Remove a chat from the picker without interrupting its agent or touching history.
+    pub fn unlist_chat(&self, chat: u64) -> Snapshot {
+        let mut g = lock(&self.inner);
+        g.leave();
+        if let Some(entry) = g.chats.get_mut(&chat) {
+            entry.listed = false;
+            self.drop_if_idle(&mut g, chat);
+            g.save_chats();
+            self.emit_status(&g);
+        }
+        snapshot(&g)
+    }
+
+    /// Close every open chat in this conversation (it's being deleted, say). True if one was.
+    pub fn close_conversation(self: &Arc<Self>, agent: &str, id: &str) -> bool {
+        let mut g = lock(&self.inner);
+        g.leave();
+        let ids: Vec<u64> = g.chats.iter().filter(|(_, c)| c.sel.agent == agent && c.sel.conversation == id).map(|(k, _)| *k).collect();
+        for chat in &ids {
+            self.close(&mut g, *chat);
+        }
+        if !ids.is_empty() {
+            g.save_chats();
+            self.emit_status(&g);
+        }
+        !ids.is_empty()
+    }
+
+    /// Is one of the open chats in this conversation still working?
+    pub fn conversation_busy(&self, agent: &str, id: &str) -> bool {
+        lock(&self.inner).chats.values().any(|c| c.busy && c.sel.agent == agent && c.sel.conversation == id)
+    }
+
+    /// Start the chat on screen afresh in the same conversation, its agent stopped (as when
+    /// it's handed over to Orca).
+    pub fn reopen(self: &Arc<Self>) {
+        let mut g = lock(&self.inner);
+        g.leave();
+        let shown = g.shown;
+        let mut chat = Chat::new(g.sel.clone());
+        chat.listed = g.listed;
+        chat.saved_title = g.saved_title.clone();
+        self.stop_chat(&mut g, shown);
+        g.chats.insert(shown, chat);
+        self.open_conversation(&mut g);
+        self.emit_status(&g);
+    }
+
+    fn close(self: &Arc<Self>, g: &mut Inner, chat: u64) {
+        if chat == g.shown {
+            let sel = Selection { conversation: String::new(), ..g.sel.clone() };
+            let id = g.next_chat;
+            g.next_chat += 1;
+            g.chats.insert(id, Chat::new(sel));
+            g.shown = id;
+            g.cur = id;
+            self.open_conversation(g);
+        }
+        self.stop_chat(g, chat);
+        g.chats.remove(&chat);
+    }
+
+    /// Stop a chat's agent; what you sent it that was still waiting is dropped.
+    fn stop_chat(&self, g: &mut Inner, chat: u64) {
+        g.cur = chat;
         if g.proc.is_some() {
             note_own_write(g);
         }
         self.stop_proc(g);
-        g.busy = false;
-        g.waiting.clear(); // they were for the conversation you left
-        g.sel = sel;
-        g.cfg.last = g.sel.clone();
-        config::save(&g.cfg);
+        g.waiting.clear();
+        g.leave();
+    }
+
+    /// A chat you've left with nothing going on and nothing said in it isn't kept open.
+    fn drop_if_idle(&self, g: &mut Inner, chat: u64) {
+        if chat != g.shown && g.chats.get(&chat).map(|c| !c.worth_keeping()).unwrap_or(false) {
+            self.stop_chat(g, chat);
+            g.chats.remove(&chat);
+        }
+    }
+
+    /// Load the shown chat's history and start ACP playback when needed.
+    fn open_conversation(self: &Arc<Self>, g: &mut Inner) {
         self.load_selection_history(g);
+        g.save_chats();
         if !g.sel.conversation.is_empty() {
             let kind = crate::setup::conversation_kind(&g.cfg, &g.sel.agent);
             let mtime = sessions::conversation_mtime(kind, &g.sel.worktree, &g.sel.conversation).unwrap_or(0);
             let age_ms = now_ms().saturating_sub(mtime);
-            if mtime == 0 || luna_wrote_last(mtime, g.own_writes.get(&g.sel.conversation).copied()) {
-                // nothing to warn about: it's quiet, or the last word in it was Luna's
-            } else if age_ms < 120_000 {
-                self.push(g, "info", "This conversation was active in the last 2 minutes. If it's still open in Orca, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
-            } else if age_ms < 12 * 3_600_000 && crate::util::orca_running() {
-                // Orca keeps agent sessions open in the background, so a quiet file can still be in use.
-                self.push(g, "info", "Orca is open. If this conversation is also open in an Orca tab, close it there first, so the two don't write over each other.".into(), json!({ "warn": true }));
+            if mtime != 0 && age_ms < 120_000 && !luna_wrote_last(mtime, g.own_writes.get(&g.sel.conversation).copied()) {
+                self.push(g, "info", "This conversation was active in the last 2 minutes. If it's still open in another app or terminal, close it there first so both copies don't write to the same conversation.".into(), json!({ "warn": true }));
             }
         }
         self.emit_reset(g);
@@ -416,18 +748,42 @@ impl Agent {
         snapshot(&lock(&self.inner))
     }
 
-    pub fn mark_read(&self) {
+    /// You've seen the chat (`None`: the one on screen).
+    pub fn mark_read(&self, chat: Option<u64>) {
         let mut g = lock(&self.inner);
-        if g.unread {
+        if g.enter(chat) && g.unread {
             g.unread = false;
             self.emit_status(&g);
         }
+        g.leave();
+    }
+
+    /// Settings an agent starts with have changed: each chat's agent restarts with them on
+    /// its next message (straight away if it's quiet, otherwise once it's done).
+    pub fn restart_agents(&self) {
+        let mut g = lock(&self.inner);
+        let ids: Vec<u64> = g.chats.keys().copied().collect();
+        for id in ids {
+            g.cur = id;
+            if g.proc.is_none() {
+                continue;
+            }
+            if g.busy || g.waiting_for_you() {
+                g.restart = true;
+            } else {
+                note_own_write(&mut g);
+                self.stop_proc(&mut g);
+                self.emit_status(&g);
+            }
+        }
+        g.leave();
     }
 
     // ---------- process control ----------
 
     fn stop_proc(&self, g: &mut Inner) {
-        g.generation += 1;
+        g.generation = fresh_generation();
+        g.restart = false;
         if let Some(mut p) = g.proc.take() {
             drop(p.stdin.take()); // closing stdin asks both agents to exit cleanly
             std::thread::spawn(move || {
@@ -445,18 +801,28 @@ impl Agent {
         g.pending_perms.clear();
     }
 
+    /// Luna is quitting: every chat's agent is asked to stop (and made to, if it won't).
     pub fn shutdown(&self) {
         let mut g = lock(&self.inner);
-        g.generation += 1;
-        if let Some(mut p) = g.proc.take() {
-            drop(p.stdin.take());
-            for _ in 0..20 {
+        let mut procs = vec![];
+        for c in g.chats.values_mut() {
+            c.generation = fresh_generation();
+            if let Some(mut p) = c.proc.take() {
+                drop(p.stdin.take());
+                procs.push(p);
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        for mut p in procs {
+            while Instant::now() < until {
                 if let Ok(Some(_)) = p.child.try_wait() {
-                    return;
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            kill_tree(&mut p.child);
+            if !matches!(p.child.try_wait(), Ok(Some(_))) {
+                kill_tree(&mut p.child);
+            }
         }
     }
 
@@ -518,7 +884,7 @@ impl Agent {
         let mut child = start_piped(cmd, &args, &sel.worktree)
             .map_err(|e| format!("Couldn't start {}: {e}", g.cfg.agent_name(&sel.agent)))?;
 
-        g.generation += 1;
+        g.generation = fresh_generation();
         let gen = g.generation;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -568,13 +934,20 @@ impl Agent {
         g.cfg.custom_agents.iter().find(|a| a.id == id).cloned().ok_or_else(|| "That agent was removed. Pick another one.".into())
     }
 
-    /// Wait (up to `secs`) until the agent has said what `f` looks for.
+    /// Wait (up to `secs`) until the agent of the chat on screen has said what `f` looks
+    /// for (it's always that chat's, even if you switch meanwhile).
     fn wait_for<T>(&self, secs: u64, mut f: impl FnMut(&mut Inner) -> Option<T>) -> Option<T> {
         let until = Instant::now() + Duration::from_secs(secs);
         let mut g = lock(&self.inner);
+        let chat = g.shown;
         loop {
-            if let Some(v) = f(&mut g) {
-                return Some(v);
+            if !g.enter(Some(chat)) {
+                return None; // closed meanwhile
+            }
+            let found = f(&mut g);
+            g.leave();
+            if found.is_some() {
+                return found;
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -603,15 +976,32 @@ impl Agent {
         })
     }
 
-    /// Your message (and anything you attached). While the agent is working it still goes:
-    /// Pi takes it at once ("steer": before its next step), Claude Code queues it itself, and
-    /// for the others Luna holds it until the reply is done.
+    #[cfg(test)]
     pub fn send(self: &Arc<Self>, text: String, files: Vec<Attachment>) -> Result<(), String> {
+        self.send_in(None, text, files)
+    }
+
+    /// Send a message and its attachments to one open chat (`None`: the one on screen).
+    /// While busy, Pi steers, Claude Code queues the message, and Luna queues it for other agents.
+    pub fn send_in(self: &Arc<Self>, chat: Option<u64>, text: String, files: Vec<Attachment>) -> Result<(), String> {
         let text = text.trim().to_string();
         if text.is_empty() && files.is_empty() {
             return Ok(());
         }
         let mut g = lock(&self.inner);
+        if !g.enter(chat) {
+            return Err(CLOSED.into());
+        }
+        let result = self.send_here(&mut g, text, files);
+        g.leave();
+        result
+    }
+
+    fn send_here(self: &Arc<Self>, g: &mut Inner, text: String, files: Vec<Attachment>) -> Result<(), String> {
+        if !g.sent && g.sel.conversation.is_empty() {
+            g.listed = true;
+        }
+        g.sent = true;
         let proto = proto_of(&g.cfg, &g.sel.agent);
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         let meta = if names.is_empty() { Value::Null } else { json!({ "files": names }) };
@@ -619,14 +1009,14 @@ impl Agent {
         if g.busy && !native {
             let mut meta = meta;
             meta["queued"] = json!(true);
-            let item = self.push(&mut g, "user", text.clone(), meta);
+            let item = self.push(g, "user", text.clone(), meta);
             g.waiting.push_back((text, files, item));
             return Ok(());
         }
-        self.push(&mut g, "user", text.clone(), meta);
-        let result = self.deliver(&mut g, proto, &text, &files);
+        self.push(g, "user", text.clone(), meta);
+        let result = self.deliver(g, proto, &text, &files);
         g.last_activity = Instant::now();
-        self.emit_status(&g);
+        self.emit_status(g);
         result
     }
 
@@ -664,6 +1054,11 @@ impl Agent {
     fn send_waiting(self: &Arc<Self>, g: &mut Inner) {
         if g.busy {
             return;
+        }
+        // its settings changed while it worked: it starts again with them
+        if g.restart && !g.waiting_for_you() {
+            note_own_write(g);
+            self.stop_proc(g);
         }
         let Some((text, files, item)) = g.waiting.pop_front() else { return };
         self.update(g, item, |i| {
@@ -873,33 +1268,61 @@ impl Agent {
         self.push(g, "info", said, meta);
     }
 
+    #[cfg(test)]
     pub fn interrupt(&self) {
+        self.interrupt_in(None);
+    }
+
+    /// Stop one open chat's reply (`None`: the one on screen).
+    pub fn interrupt_in(&self, chat: Option<u64>) {
         let mut g = lock(&self.inner);
+        if g.enter(chat) {
+            self.interrupt_here(&mut g);
+        }
+        g.leave();
+    }
+
+    fn interrupt_here(&self, g: &mut Inner) {
         let Some(proto) = g.proc.as_ref().map(|p| p.proto) else { return };
         let rec = match proto {
             Proto::OneShot => {
                 // one-shot agents: stopping means ending the process
-                self.stop_proc(&mut g);
-                self.push(&mut g, "info", "Stopped.".into(), Value::Null);
-                return self.finish_turn(&mut g);
+                self.stop_proc(g);
+                self.push(g, "info", "Stopped.".into(), Value::Null);
+                return self.finish_turn(g);
             }
-            Proto::Acp => return self.acp_cancel(&mut g),
+            Proto::Acp => return self.acp_cancel(g),
             Proto::Pi => json!({ "type": "abort" }),
             Proto::Claude => json!({ "type": "control_request", "request_id": format!("luna-int-{}", now_ms()), "request": { "subtype": "interrupt" } }),
         };
-        if write_line(&mut g, &rec).is_err() {
-            self.stop_proc(&mut g);
-            self.emit_status(&g);
+        if write_line(g, &rec).is_err() {
+            self.stop_proc(g);
+            self.emit_status(g);
         }
     }
 
+    #[cfg(test)]
     pub fn answer_permission(&self, request_id: &str, decision: &str) -> Result<(), String> {
+        self.answer_permission_in(None, request_id, decision)
+    }
+
+    /// Your answer to an approval in one open chat (`None`: the one on screen).
+    pub fn answer_permission_in(&self, chat: Option<u64>, request_id: &str, decision: &str) -> Result<(), String> {
         let mut g = lock(&self.inner);
+        if !g.enter(chat) {
+            return Err(CLOSED.into());
+        }
+        let result = self.answer_permission_here(&mut g, request_id, decision);
+        g.leave();
+        result
+    }
+
+    fn answer_permission_here(&self, g: &mut Inner, request_id: &str, decision: &str) -> Result<(), String> {
         let Some(how) = g.pending_perms.remove(request_id) else {
             return Err("That request has already been answered or expired.".into());
         };
         if how["acp"] == true {
-            self.acp_answer(&mut g, &how, decision)?;
+            self.acp_answer(g, &how, decision)?;
         } else {
             let (input, suggestions) = (&how["input"], &how["suggestions"]);
             let response = if decision == "deny" {
@@ -909,15 +1332,15 @@ impl Agent {
             } else {
                 json!({ "behavior": "allow", "updatedInput": input })
             };
-            write_line(&mut g, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } }))?;
+            write_line(g, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } }))?;
         }
         g.last_activity = Instant::now();
         let item_id = g.items.iter().rev().find(|i| i.role == "permission" && i.meta["requestId"] == request_id).map(|i| i.id);
         if let Some(id) = item_id {
             let status = if decision == "deny" { "denied" } else { "allowed" };
-            self.update(&mut g, id, |i| i.meta["status"] = json!(status));
+            self.update(g, id, |i| i.meta["status"] = json!(status));
         }
-        self.emit_status(&g);
+        self.emit_status(g);
         Ok(())
     }
 
@@ -937,7 +1360,7 @@ impl Agent {
         // plain output, no colours or pagers
         cmd.env("NO_COLOR", "1").env("TERM", "dumb").env("PAGER", "cat");
         let mut child = start_piped(cmd, &args, &sel.worktree).map_err(|e| format!("Couldn't start {}: {e}", def.name))?;
-        g.generation += 1;
+        g.generation = fresh_generation();
         let gen = g.generation;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -978,9 +1401,13 @@ impl Agent {
 
     fn on_text(&self, gen: u64, chunk: &str) {
         let mut g = lock(&self.inner);
-        if g.generation != gen {
-            return;
+        if g.enter_run(gen) {
+            self.text_here(&mut g, chunk);
         }
+        g.leave();
+    }
+
+    fn text_here(&self, g: &mut Inner, chunk: &str) {
         let clean = crate::util::strip_ansi(chunk);
         if clean.is_empty() {
             return;
@@ -990,16 +1417,21 @@ impl Agent {
         if g.streaming.is_none() && clean.trim().is_empty() {
             return;
         }
-        self.append_assistant(&mut g, &clean);
+        self.append_assistant(g, &clean);
     }
 
     // ---------- reading agent output ----------
 
     fn on_exit(self: &Arc<Self>, gen: u64) {
         let mut g = lock(&self.inner);
-        if g.generation != gen {
-            return; // we stopped it on purpose
+        // not found: we stopped it on purpose
+        if g.enter_run(gen) {
+            self.exit_here(&mut g);
         }
+        g.leave();
+    }
+
+    fn exit_here(self: &Arc<Self>, g: &mut Inner) {
         let Some(mut p) = g.proc.take() else { return };
         let code = p.child.wait().ok().and_then(|s| s.code());
         let tail = p.stderr_tail.lock().map(|t| t.clone()).unwrap_or_default();
@@ -1007,7 +1439,7 @@ impl Agent {
             // a one-shot agent finished its message
             let replied = g.streaming.is_some();
             if let Some(id) = g.streaming {
-                self.update(&mut g, id, |i| i.text = i.text.trim_end().to_string());
+                self.update(g, id, |i| i.text = i.text.trim_end().to_string());
             }
             if code != Some(0) || !replied {
                 let detail = one_line(crate::util::strip_ansi(tail.trim()).trim(), 400);
@@ -1016,10 +1448,10 @@ impl Agent {
                     (false, true) => "The agent finished without replying.".to_string(),
                     (_, false) => detail,
                 };
-                self.push(&mut g, if code == Some(0) { "info" } else { "error" }, msg, Value::Null);
+                self.push(g, if code == Some(0) { "info" } else { "error" }, msg, Value::Null);
             }
-            self.finish_turn(&mut g);
-            return self.send_waiting(&mut g);
+            self.finish_turn(g);
+            return self.send_waiting(g);
         }
         let was_busy = g.busy;
         g.busy = false;
@@ -1032,30 +1464,34 @@ impl Agent {
             } else {
                 format!("The agent stopped: {detail}")
             };
-            self.push(&mut g, "error", msg, Value::Null);
-            if !g.chat_open {
+            self.push(g, "error", msg, Value::Null);
+            if !g.seen() {
                 g.unread = true;
             }
         }
-        self.emit_status(&g);
-        self.send_waiting(&mut g);
+        self.emit_status(g);
+        self.send_waiting(g);
     }
 
     fn on_record(self: &Arc<Self>, gen: u64, proto: Proto, v: Value) {
         let mut g = lock(&self.inner);
-        if g.generation != gen {
-            return;
+        if g.enter_run(gen) {
+            self.record_here(&mut g, proto, v);
         }
+        g.leave();
+    }
+
+    fn record_here(self: &Arc<Self>, g: &mut Inner, proto: Proto, v: Value) {
         g.last_activity = Instant::now();
         match proto {
-            Proto::Pi => self.on_pi(&mut g, v),
-            Proto::Claude => self.on_claude(&mut g, v),
-            Proto::Acp => self.on_acp(&mut g, v),
+            Proto::Pi => self.on_pi(g, v),
+            Proto::Claude => self.on_claude(g, v),
+            Proto::Acp => self.on_acp(g, v),
             Proto::OneShot => {}
         }
         // whoever is waiting for what it said (see `wait_for`), and the message you sent meanwhile
         self.heard.notify_all();
-        self.send_waiting(&mut g);
+        self.send_waiting(g);
     }
 
     fn remember_conversation(&self, g: &mut Inner, id: String) {
@@ -1063,8 +1499,7 @@ impl Agent {
             return;
         }
         g.sel.conversation = id;
-        g.cfg.last = g.sel.clone();
-        config::save(&g.cfg);
+        g.save_chats();
         self.emit_status(g);
     }
 
@@ -1151,7 +1586,7 @@ impl Agent {
                         json!({ "requestId": request_id, "tool": tool, "status": "pending", "canAlways": suggestions.is_array() }),
                     );
                     g.streaming = None;
-                    if !g.chat_open {
+                    if !g.seen() {
                         g.unread = true;
                     }
                     self.emit_status(g);
@@ -1307,7 +1742,7 @@ impl Agent {
                 match v["method"].as_str().unwrap_or("") {
                     "select" | "confirm" | "input" | "editor" => self.pi_question(g, &v),
                     // it puts words in your message box
-                    "set_editor_text" => self.tell_chat(json!({ "kind": "draft", "text": v["text"] })),
+                    "set_editor_text" => self.tell_chat(json!({ "kind": "draft", "chat": g.cur, "text": v["text"] })),
                     "notify" => {
                         if let Some(m) = v["message"].as_str() {
                             self.push(g, "info", one_line(m, 300), Value::Null);
@@ -1427,14 +1862,21 @@ fn note_own_write(g: &mut Inner) {
     }
 }
 
-/// The last change to a conversation was Luna's own agent (so it isn't open in Orca because
-/// of it). A few seconds' leeway covers the agent finishing its write as it stops.
+/// Was the last change from Luna's own agent? Allow a few seconds for its final write.
 fn luna_wrote_last(mtime: u64, own: Option<u64>) -> bool {
     own.map(|o| mtime <= o + 3_000).unwrap_or(false)
 }
 
+/// The same conversation (with the same agent, in the same folder).
+fn same_conversation(a: &Selection, b: &Selection) -> bool {
+    a.agent == b.agent && a.conversation == b.conversation
+        && crate::util::path_key(&a.worktree) == crate::util::path_key(&b.worktree)
+}
+
 fn snapshot(g: &Inner) -> Snapshot {
     Snapshot {
+        chat: g.cur,
+        chats: g.chat_list(),
         selection: g.sel.clone(),
         items: g.items.clone(),
         busy: g.busy,
@@ -1514,7 +1956,7 @@ mod own_write_tests {
     use super::luna_wrote_last;
 
     #[test]
-    fn her_own_writes_never_look_like_orca() {
+    fn her_own_writes_do_not_warn_about_another_app() {
         let t = 1_000_000;
         // nothing of hers in it: someone else's
         assert!(!luna_wrote_last(t, None));

@@ -19,6 +19,8 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   p.on('pageerror', (e) => errs.push(e.message));
   await p.goto('file://' + page);
   await p.waitForTimeout(900);
+  check('a fresh Chat shows without waiting for a bubble-show event',
+    await p.locator('#bubble.live #input').isVisible() && await p.locator('#messages').getByText('hi', { exact: true }).isVisible(), errs);
   const pops = () => p.evaluate(() => { window.__pops = 0; document.getElementById('bubble').addEventListener('animationstart', (e) => { if (e.animationName === 'morph-in') window.__pops++; }); });
   await pops();
   await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));

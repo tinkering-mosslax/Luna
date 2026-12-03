@@ -43,7 +43,7 @@ const KINDS = UI + '/kinds';
   });
 
   for (const scheme of ['dark', 'light']) {
-    const ctx = await b.newContext({ viewport: { width: 680, height: 900 }, colorScheme: scheme, deviceScaleFactor: 2 });
+    const ctx = await b.newContext({ viewport: { width: 680, height: 900 }, colorScheme: scheme, deviceScaleFactor: 1 });
     await serveKinds(ctx);
     const p = await ctx.newPage();
     const errs = [];

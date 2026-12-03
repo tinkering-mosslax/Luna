@@ -23,6 +23,8 @@
     "allow-list-conversations",
     "allow-search-conversations",
     "allow-select",
+    "allow-show-chat",
+    "allow-close-chat",
     "allow-get-snapshot",
     "allow-send-message",
     "allow-stop-agent",

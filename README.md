@@ -1,9 +1,8 @@
 # Luna
 
 A tiny pixel black cat with blue eyes who lives on your Windows desktop. She's how you talk
-to your coding agents (**Pi**, **Claude Code**, or any other) in your **Orca** projects,
-even when Orca is closed, and she keeps your to-do lists, music and favourite apps one
-click away.
+to your coding agents (**Pi**, **Claude Code**, or any other) in your project folders, and
+she keeps your to-do lists, music and favourite apps one click away.
 
 - [Install](#install)
 - [Getting started](#getting-started)
@@ -54,6 +53,8 @@ can turn that off in the tray menu).
   onto the window you're using and rides along when you move it, and naps after a while.
 - **You can move her.** Drag her anywhere (she hangs by her scruff as you carry her), or
   flick her and she glides to a soft stop.
+- **She gets to work.** With chat tucked away, she flips open a tiny laptop and types
+  while an agent works. She puts it away when the work finishes or needs your attention.
 - **She plays.** She glances at the pointer when it comes near; wiggle it and she crouches
   and pounces. Stroke the pointer over her and she purrs. A click wakes her from a nap.
 - **She keeps you company.** She greets you by time of day, says something of her own
@@ -72,11 +73,15 @@ The chat is a speech bubble on her head, carried along with her. Every panel has
 top bar: **‹ Back** on the left, what it is in the middle, one action on the right.
 
 - **Agents, projects, conversations.** The chip at the top opens **Chat with**: choose the
-  agent, then **Project → Worktree → Conversation**, the way Orca organises things. Pick up
-  any earlier conversation (including ones started in Orca) or start a new one. Search
-  finds conversations by title or by what was said, across every agent and project.
-  **Add a project** adds any folder; what Claude Code may do without asking is chosen here
-  too.
+  agent, then **Project → Worktree → Conversation**. Pick a conversation to go straight
+  into it, or start a new one. Search finds conversations by title or by what was said,
+  across every agent and project. **Add a project** adds any folder. The trash icon in the
+  **Project** dropdown removes it from Luna without deleting the folder or its chats.
+  What Claude Code may do without asking is chosen here too.
+- **Open chats.** Opening an existing conversation or sending the first message in a new
+  one adds it to the picker. Blank chats aren't listed. Conversations the agent can reopen
+  are remembered across restarts; their agents don't restart in the background. Removing
+  an entry leaves its history and any reply in progress alone.
 - **Everything your agent offers.** Type `/` for what the agent can do: its skills,
   commands and prompt templates, and its settings (`/model`, `/effort`, `/mode`…) with their
   choices. What you choose is kept for next time.
@@ -180,7 +185,7 @@ Luna is monochrome, in light or dark. The one colour is red, and it means deleti
 
 | What | Where |
 |---|---|
-| Projects | Orca's own list (`%APPDATA%\orca\profiles\<profile>\profile-state.db`, read-only), plus folders you add |
+| Projects | Folders you add in Luna, plus local folders with saved chats that you haven't removed from the list |
 | Worktrees | `git worktree list --porcelain` in the project folder |
 | Claude Code conversations | `%USERPROFILE%\.claude\projects\<folder>\<session-id>.jsonl` |
 | Pi conversations | `%USERPROFILE%\.pi\agent\sessions\--<folder>--\*.jsonl` |
@@ -232,7 +237,7 @@ src-tauri/src/
   agent.rs               runs Pi, Claude Code and your agents; "/" commands; chat items
   agent/acp.rs           agents that speak ACP
   agent/questions.rs     an agent's questions, the same for every agent
-  projects.rs            Orca's project list and git worktrees
+  projects.rs            Luna's project list and git worktrees
   sessions.rs            finding, titling and reading saved conversations
   setup.rs               installing and signing in agents you added
   config.rs              settings and "start with Windows"

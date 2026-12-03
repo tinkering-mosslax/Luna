@@ -8,15 +8,19 @@ const tests = fs.readdirSync(__dirname).filter((f) => f.endsWith('.js') && !['ru
 let failed = 0;
 for (const t of tests) {
   let out = '';
+  let ok = false;
   try {
     out = execFileSync(process.execPath, [path.join(__dirname, t)], { encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] });
+    ok = out.trimEnd().split(/\r?\n/).at(-1) === 'ALL PASS';
   } catch (e) {
-    out = String(e.stdout || '') + String(e.stderr || e.message);
+    out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n');
   }
-  const ok = out.includes('ALL PASS');
   if (!ok) failed++;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${t}`);
-  if (!ok) console.log(out.split('\n').filter((l) => /^FAIL|Error/.test(l)).slice(0, 5).map((l) => '    ' + l).join('\n'));
+  if (!ok) {
+    const lines = out.split(/\r?\n/).filter((line) => /^(FAIL|SOME FAILED)|Error|ETIMEDOUT/.test(line));
+    console.log(lines.length ? lines.slice(0, 5).map((line) => '    ' + line).join('\n') : '    No passing summary');
+  }
 }
 console.log(failed ? `${failed} of ${tests.length} failed` : `all ${tests.length} passed`);
 process.exit(failed ? 1 : 0);

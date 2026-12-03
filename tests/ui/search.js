@@ -55,7 +55,12 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(500);
     const chosen = await p.evaluate(() => window.__calls.filter((c) => c[0] === 'select').pop()[1].selection);
     check('it opens where it lives', chosen.agent === 'pi' && chosen.project === 'F:/Elsewhere/notes' && chosen.worktree === 'F:/Elsewhere/notes' && chosen.conversation === 'F:/p/s.jsonl', chosen);
-    check('the list closes; the panel shows where you are now', !(await p.$('.select-list')) && (await p.$eval('#context', (e) => e.classList.contains('open'))), '');
+    const after = await p.evaluate(() => ({
+      listOpen: !!document.querySelector('.select-list'),
+      pickerOpen: document.querySelector('#context').classList.contains('open'),
+      summary: document.querySelector('#context-summary').textContent.trim(),
+    }));
+    check('it closes the picker and shows the new folder in the chat header', !after.listOpen && !after.pickerOpen && /\bnotes\b/.test(after.summary), after);
     check(`${scheme} no errors`, !errs.length, errs);
   }
   console.log(results.join('\n'));

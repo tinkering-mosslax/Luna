@@ -11,7 +11,7 @@
       switch (cmd) {
         case "get_settings": return { maxShortcuts: 6, claudePermissionMode: "ask", idleMinutes: 10, wander: true, perch: true, speed: 1, catScale: 1, talkGreetings: true, talkAgent: true, talkWellbeing: true, isWindows: true, autostart: true, claudePath: "", piPath: "", extraProjects: [], customAgents: [] };
         case "get_agents": return [{ id: "pi", name: "Pi", available: true }, { id: "claude", name: "Claude Code", available: true }];
-        case "get_projects": return { projects: [{ path: "F:/Tinkering/Mosslax", name: "Mosslax", source: "orca" }, { path: "F:/Tinkering/Purrca", name: "Purrca", source: "orca" }, { path: "F:/Code/Notes", name: "Notes", source: "added" }], orcaStatus: "3 projects from Orca" };
+        case "get_projects": return { projects: [{ path: "F:/Tinkering/Mosslax", name: "Mosslax" }, { path: "F:/Tinkering/Purrca", name: "Purrca" }, { path: "F:/Code/Notes", name: "Notes" }] };
         case "get_worktrees": return [{ path: "F:/Tinkering/Mosslax", name: "Mosslax", isMain: true }];
         case "list_conversations": return [];
         case "get_snapshot": return { selection: { project: "F:/Tinkering/Mosslax", worktree: "F:/Tinkering/Mosslax", agent: "pi", conversation: "", fork: false }, busy: !!S.busy, running: true, items };

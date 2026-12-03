@@ -14,15 +14,30 @@ impl Agent {
         g.questions.insert(key.clone(), how);
         self.push(g, "question", title.to_string(), json!({ "questionId": key, "status": "pending", "message": message, "fields": fields }));
         g.streaming = None;
-        if !g.chat_open {
+        if !g.seen() {
             g.unread = true;
         }
         self.emit_status(g);
     }
 
-    /// Your answer (`None`: you skipped it), to whichever agent asked.
+    #[cfg(test)]
     pub fn answer_question(&self, id: &str, answer: Option<Value>) -> Result<(), String> {
+        self.answer_question_in(None, id, answer)
+    }
+
+    /// Answer a question in one open chat. No chat ID means the shown chat;
+    /// no answer means the question was skipped.
+    pub fn answer_question_in(&self, chat: Option<u64>, id: &str, answer: Option<Value>) -> Result<(), String> {
         let mut g = lock(&self.inner);
+        if !g.enter(chat) {
+            return Err(CLOSED.into());
+        }
+        let result = self.answer_question_here(&mut g, id, answer);
+        g.leave();
+        result
+    }
+
+    fn answer_question_here(&self, g: &mut Inner, id: &str, answer: Option<Value>) -> Result<(), String> {
         let how = g.questions.remove(id).ok_or("That question has already been answered or is no longer needed.")?;
         let a = answer.clone().unwrap_or(Value::Null);
         match how["by"].as_str().unwrap_or("") {
@@ -33,7 +48,7 @@ impl Agent {
                     (Some(_), Some("confirm")) => r["confirmed"] = json!(a["answer"].as_bool().unwrap_or(false)),
                     (Some(_), _) => r["value"] = a["answer"].clone(),
                 }
-                write_line(&mut g, &r)?;
+                write_line(g, &r)?;
             }
             "claude" => {
                 let rid = how["requestId"].as_str().unwrap_or("").to_string();
@@ -52,7 +67,7 @@ impl Agent {
                         json!({ "behavior": "allow", "updatedInput": input })
                     }
                 };
-                write_line(&mut g, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": rid, "response": response } }))?;
+                write_line(g, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": rid, "response": response } }))?;
             }
             "acp" => {
                 let result = match &answer {
@@ -73,19 +88,19 @@ impl Agent {
                         json!({ "action": "accept", "content": content })
                     }
                 };
-                let _ = write_line(&mut g, &json!({ "jsonrpc": "2.0", "id": how["id"], "result": result }));
+                let _ = write_line(g, &json!({ "jsonrpc": "2.0", "id": how["id"], "result": result }));
             }
             _ => return Err("Nobody is waiting for that answer.".into()),
         }
         g.last_activity = Instant::now();
         let said = answer.as_ref().and_then(|a| a.as_object()).map(|o| o.values().map(spoken).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
         if let Some(item) = g.items.iter().rev().find(|i| i.role == "question" && i.meta["questionId"] == id).map(|i| i.id) {
-            self.update(&mut g, item, |i| {
+            self.update(g, item, |i| {
                 i.meta["status"] = json!(if answer.is_some() { "answered" } else { "skipped" });
                 i.meta["answer"] = json!(said.unwrap_or_default());
             });
         }
-        self.emit_status(&g);
+        self.emit_status(g);
         Ok(())
     }
 

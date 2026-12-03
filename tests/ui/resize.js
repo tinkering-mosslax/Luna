@@ -40,7 +40,12 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   };
   const frames = (p, ms) => p.evaluate((ms) => new Promise((res) => {
     const out = [], t0 = performance.now();
-    const f = () => { const g = document.getElementById('glass').getBoundingClientRect(); out.push([g.width, g.height]); if (performance.now() - t0 < ms) requestAnimationFrame(f); else res(out); };
+    const f = (t) => {
+      const g = document.getElementById('glass').getBoundingClientRect();
+      out.push([g.width, g.height, t - t0]);
+      if (t - t0 < ms) requestAnimationFrame(f);
+      else res(out);
+    };
     requestAnimationFrame(f);
   }), ms);
   const saved = (p) => p.evaluate(() => (window.__calls || []).filter((c) => c[0] === 'save_settings').map((c) => c[1].settings));
@@ -95,12 +100,21 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     g = await geo(p);
     check('never smaller than it can be read in', g.w === 300 && g.fits, g);
     // double-click an edge: its own size again, smoothly
+    const startHeight = g.h;
     const [x, y] = await grip(p, 'n');
     await p.mouse.dblclick(x, y);
     const reset = await frames(p, 800);
     g = await geo(p);
     check('double-click: its own size again', g.w === 340 && g.h === 488, g);
-    check('getting there smoothly', reset.every((f, i) => i === 0 || (Math.abs(f[0] - reset[i - 1][0]) < 12 && Math.abs(f[1] - reset[i - 1][1]) < 40 && f[1] <= reset[i - 1][1] + 0.01)), reset.map((f) => f.map(Math.round)));
+    // A delayed frame can move farther. Allow for elapsed time up to the spring's 32 ms step cap.
+    const smooth = reset.every(([w, h, t], i) => {
+      if (!i) return true;
+      const [prevW, prevH, prevT] = reset[i - 1];
+      const scale = Math.max(1, Math.min(32, t - prevT) / (1000 / 60));
+      return Math.abs(w - prevW) < 12 * scale && prevH - h < 40 * scale && h <= prevH + 0.01;
+    });
+    const intermediateHeights = new Set(reset.filter(([, h]) => h > g.h + 1 && h < startHeight - 1).map(([, h]) => Math.round(h)));
+    check('getting there smoothly', smooth && intermediateHeights.size >= 3, reset.map((f) => f.map(Math.round)));
     check('and its own size is what is kept', JSON.stringify((await saved(p)).pop()) === JSON.stringify({ chatWidth: 0, chatHeight: 0 }), '');
     // the place you can take hold of it is clickable (inside the region Luna's app is told)
     const reg = await p.evaluate(() => (window.__calls || []).filter((c) => c[0] === 'bubble_region').pop()[1]);

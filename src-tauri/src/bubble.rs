@@ -215,9 +215,7 @@ pub(crate) fn open_chat_window(app: &AppHandle) -> Result<(), String> {
     open_bubble(app, "chat")
 }
 
-/// Open Luna's bubble on the chat, or straight on Settings (from her menu).
-/// The bubble window exists but is hidden, warmed up while Luna's menu is out so that
-/// choosing Chat shows it instantly (a browser view takes a moment to start).
+/// A previously shown bubble can be tucked away and reused when Luna's menu is used again.
 pub(crate) static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
@@ -245,20 +243,11 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
         return Ok(());
     }
-    let w = build_bubble(app, mode, true)?;
+    // First open creates the visible window with its mode in the initialization script.
+    // Creating it on hover could race this click and send bubble-show before JS was ready.
+    let w = build_bubble(app, mode)?;
     bubble_shown(app, &w);
     Ok(())
-}
-
-/// Warm the bubble up, hidden, so it can appear the moment it's asked for.
-pub(crate) fn prewarm_bubble(app: &AppHandle) {
-    if app.get_webview_window("chat").is_some() {
-        return;
-    }
-    if build_bubble(app, "chat", false).is_ok() {
-        PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
-        free_unused_bubble_later(app);
-    }
 }
 
 pub(crate) static PREWARM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -277,16 +266,15 @@ pub(crate) fn free_unused_bubble_later(app: &AppHandle) {
     });
 }
 
-pub(crate) fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWindow, String> {
+fn build_bubble(app: &AppHandle, mode: &str) -> Result<WebviewWindow, String> {
     place_chat_afresh();
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| p.2.key());
     let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: CHAT_W / 2.0, room: CHAT_H });
     let init = format!(
-        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_HIDDEN = {};",
+        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {};",
         serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
-        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into()),
-        !visible
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into())
     );
     // The chat is Luna's speech bubble: a transparent stage with the bubble drawn in it,
     // no frame, no title bar, no taskbar button.
@@ -300,8 +288,8 @@ pub(crate) fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        .visible(visible)
-        .focused(visible)
+        .visible(true)
+        .focused(true)
         .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y, _)) = place {
         // a first guess in logical pixels; corrected to exact physical pixels right below

@@ -20,7 +20,7 @@ pub struct Conversation {
     pub id: String,
     pub title: String,
     pub updated_ms: u64,
-    /// Written to in the last 2 minutes: it may be open in Orca right now.
+    /// Written to in the last 2 minutes.
     pub recent: bool,
 }
 
@@ -518,7 +518,7 @@ pub fn conversation_mtime(agent: &str, cwd: &str, id: &str) -> Option<u64> {
     p.is_file().then(|| mtime_ms(&p))
 }
 
-/// Folders that already have conversations (used when Orca's list can't be read).
+/// Local folders that already have conversations.
 pub fn folders_with_conversations() -> Vec<String> {
     let mut out = vec![];
     for root in [claude_projects_dir(), pi_sessions_dir()] {

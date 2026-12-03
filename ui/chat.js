@@ -38,6 +38,9 @@
   let busy = false;
   let waiting = false;
   let items = new Map(); // id -> item
+  // every chat open now (each carries on while you're in another), and the one on screen
+  let openChats = [];
+  let chatId = null;
   let noteTimer = null;
 
   // ---------- light or dark ----------
@@ -237,6 +240,7 @@
 
   // ---------- rendering messages ----------
   function renderItem(item) {
+    const chat = chatId; // its buttons answer in the chat it's in
     const el = document.createElement("div");
     el.dataset.id = item.id;
     const meta = item.meta || {};
@@ -285,7 +289,7 @@
             b.onclick = async () => {
               actions.querySelectorAll("button").forEach((x) => (x.disabled = true));
               try {
-                await invoke("answer_permission", { requestId: meta.requestId, decision });
+                await invoke("answer_permission", { chat, requestId: meta.requestId, decision });
               } catch (e) {
                 showNote(String(e));
                 actions.querySelectorAll("button").forEach((x) => (x.disabled = false));
@@ -349,6 +353,7 @@
   // A question's fields, and your answer back to the agent. One choice and nothing more to
   // say: a tap is the answer. Otherwise choose and type, then Send (or Skip).
   function questionForm(meta) {
+    const chat = chatId;
     const fields = meta.fields || [];
     const box = document.createElement("div");
     box.className = "q-form";
@@ -356,7 +361,7 @@
     const controls = () => box.querySelectorAll("button, input, textarea");
     const answer = (a) => {
       controls().forEach((x) => (x.disabled = true));
-      invoke("answer_question", { id: meta.questionId, answer: a }).catch((e) => {
+      invoke("answer_question", { chat, id: meta.questionId, answer: a }).catch((e) => {
         showNote(String(e));
         controls().forEach((x) => (x.disabled = false));
       });
@@ -534,31 +539,34 @@
     const p = projects.find((x) => x.path === sel.project);
     const w = worktrees.find((x) => x.path === sel.worktree);
     const c = conversations.find((x) => x.id === sel.conversation);
-    if (!p) {
-      els.summaryText.innerHTML = "Choose a project";
+    if (!sel.project) {
+      els.summaryText.textContent = "Choose a project";
       return;
     }
+    const projectName = p ? p.name : lastPart(sel.project);
     const name = shortName(sel.agent);
     const conv = sel.conversation ? (c ? c.title : "Current Conversation") : "New Conversation";
     // the worktree too, so you always know which copy of the project she's working in
-    const wt = w && w.name !== p.name ? ` · ${esc(w.name)}` : "";
-    els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(p.name)}${wt}`;
-    els.summary.title = `${agentName(sel.agent)} › ${p.name} › ${w ? w.name : ""} › ${conv}`;
+    const wt = w && w.name !== projectName ? ` · ${esc(w.name)}` : "";
+    els.summaryText.innerHTML = `<b>${esc(name)}</b> · ${esc(projectName)}${wt}`;
+    els.summary.title = `${agentName(sel.agent)} › ${projectName} › ${w ? w.name : ""} › ${conv}`;
   }
 
   function renderProjects() {
     els.project.innerHTML = "";
-    if (projects.length === 0) els.project.append(option("", "No projects yet. Add one below"));
-    const groups = { orca: "From Orca", added: "Added by you", found: "Folders with conversations" };
-    for (const [src, label] of Object.entries(groups)) {
-      const list = projects.filter((p) => p.source === src);
-      if (!list.length) continue;
-      const g = document.createElement("optgroup");
-      g.label = label;
-      for (const p of list) g.append(option(p.path, p.name, p.path, true));
-      els.project.append(g);
+    const hasCurrent = projects.some((p) => p.path === sel.project);
+    if (!hasCurrent) {
+      const placeholder = option("", projects.length ? "Choose a project" : "No projects yet. Add one below");
+      placeholder.disabled = true;
+      placeholder.hidden = projects.length > 0;
+      els.project.append(placeholder);
     }
-    els.project.value = sel.project;
+    for (const p of projects) {
+      const o = option(p.path, p.name, p.path, true);
+      o.dataset.deletable = "1";
+      els.project.append(o);
+    }
+    els.project.value = hasCurrent ? sel.project : "";
   }
 
   function renderWorktrees() {
@@ -610,7 +618,7 @@
     els.conversation.append(option("", "New Conversation"));
     const canDelete = !!(agents.find((a) => a.id === sel.agent) || {}).canDelete;
     for (const c of conversations) {
-      const o = option(c.id, c.title, rel(c.updatedMs) + (c.recent ? " · open in Orca" : ""));
+      const o = option(c.id, c.title, rel(c.updatedMs) + (c.recent ? " · recently active" : ""));
       if (canDelete) o.dataset.deletable = "1";
       els.conversation.append(o);
     }
@@ -619,6 +627,96 @@
     }
     els.conversation.value = sel.conversation;
     renderSummary();
+    renderOpenChats();
+  }
+
+  // ---------- open chats ----------
+  // Listed chats may be live or restored from saved history. Removal only hides the row.
+  function chatTitle(c) {
+    const s = c.selection || {};
+    const conv = s.agent === sel.agent && s.worktree === sel.worktree && conversations.find((x) => x.id === s.conversation);
+    return conv ? conv.title : c.title;
+  }
+  function renderOpenChats() {
+    const ul = $("open-chats");
+    // something for you in a listed chat you're not in: a small dot on the chip
+    els.summary.classList.toggle("attn", openChats.some((c) => c.id !== chatId && (c.unread || c.waitingForYou)));
+    $("open-chats-empty").hidden = openChats.length > 0;
+    ul.replaceChildren();
+    for (const c of openChats) {
+      const here = c.id === chatId;
+      const li = document.createElement("li");
+      li.className = "open-chat" + (here ? " current" : "");
+      const pick = document.createElement("button");
+      pick.className = "open-chat-pick";
+      pick.innerHTML = '<span class="bubble-name"><span></span><small></small></span><span class="chat-state"></span>';
+      pick.querySelector(".bubble-name > span").textContent = chatTitle(c);
+      const s = c.selection || {};
+      const where = projects.find((p) => p.path === s.project);
+      pick.querySelector("small").textContent = `${c.agentName} · ${where ? where.name : lastPart(s.worktree || "")}`;
+      const [state, label] = c.waitingForYou ? ["ask", "Needs you"] : c.busy ? ["working", "Working"] : c.unread ? ["unread", "New reply"] : ["", ""];
+      const st = pick.querySelector(".chat-state");
+      st.className = "chat-state " + state;
+      st.textContent = label;
+      if (here) pick.setAttribute("aria-current", "true");
+      pick.addEventListener("click", () => switchChat(c.id));
+      li.append(pick);
+      const x = document.createElement("button");
+      x.className = "icon-btn danger";
+      x.title = "Remove from Open chats";
+      x.setAttribute("aria-label", `Remove ${chatTitle(c)} from Open chats`);
+      x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      x.addEventListener("click", async () => {
+        try {
+          const snap = await invoke("close_chat", { chat: c.id });
+          if (snap.chats) {
+            openChats = snap.chats;
+            renderOpenChats();
+          }
+        } catch (e) {
+          showNote(String(e), 4000);
+        }
+      });
+      li.append(x);
+      ul.append(li);
+    }
+  }
+  async function switchChat(id) {
+    try {
+      const snap = await invoke("show_chat", { chat: id });
+      if (snap.chat !== chatId) await useSnapshot(snap);
+    } catch (e) {
+      return showNote(String(e), 4000);
+    }
+    setPicker(false);
+  }
+  const pendingIn = (list) => (list || []).some((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");
+  // a chat put on screen (switched to, or started): its words, and where it is in the pickers
+  async function useSnapshot(snap) {
+    const before = sel;
+    chatId = snap.chat;
+    if (snap.chats) openChats = snap.chats;
+    sel = snap.selection;
+    busy = snap.busy;
+    waiting = pendingIn(snap.items);
+    renderAll(snap.items || []);
+    renderStatus();
+    if (before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent) await showWhere();
+    else renderConversations();
+    updateNote();
+  }
+  // the pickers show the project, worktree, agent and conversation of the chat on screen
+  async function showWhere() {
+    renderProjects();
+    await loadWorktrees();
+    if (sel.worktree && !worktrees.some((w) => w.path === sel.worktree)) {
+      worktrees.push({ path: sel.worktree, name: lastPart(sel.worktree) });
+      renderWorktrees();
+    }
+    els.worktree.value = sel.worktree;
+    renderAgents();
+    await loadConversations();
+    renderAgentSetup();
   }
 
   // "Keep" and the thing to confirm, the same in every inline question in Luna
@@ -646,8 +744,7 @@
     if (sel.conversation === id) {
       // it was the open one: on to a new conversation
       setTimeout(() => {
-        els.conversation.value = "";
-        els.conversation.dispatchEvent(new Event("change"));
+        applySelection({ ...sel, conversation: "" }).catch((e) => showNote(String(e), 4000));
       }, 240);
     } else if (o) setTimeout(() => o.remove(), 240);
     return true;
@@ -657,7 +754,6 @@
     try {
       const res = await invoke("get_projects");
       projects = res.projects;
-      $("orca-path-row").hidden = res.orcaFound !== false;
     } catch (e) {
       projects = [];
     }
@@ -674,14 +770,13 @@
     renderConversations();
   }
 
-  async function applySelection() {
+  async function applySelection(selection = sel) {
     renderAgents();
     renderSummary();
-    const snap = await invoke("select", { selection: sel });
-    sel = snap.selection;
-    busy = snap.busy;
-    renderAll(snap.items);
-    renderStatus();
+    const snap = await invoke("select", { selection });
+    // (already on screen, if its "reset" came first)
+    if (snap.chat == null || snap.chat !== chatId) await useSnapshot(snap);
+    else sel = snap.selection;
     updateNote();
     renderAgentSetup();
   }
@@ -709,11 +804,17 @@
     await loadConversations();
     await applySelection();
   });
-  els.conversation.addEventListener("change", async () => {
-    sel.conversation = els.conversation.value;
-    renderConversations();
-    await applySelection();
-  });
+  async function enterConversation(selection) {
+    try {
+      await applySelection(selection);
+      setPicker(false);
+    } catch (e) {
+      renderConversations();
+      showNote(String(e), 4000);
+    }
+  }
+  els.conversation.addEventListener("change", () =>
+    enterConversation({ ...sel, conversation: els.conversation.value }));
   // ---------- every conversation, from the Conversation list ----------
   // Its search looks everywhere as you type: this folder's by title or by what was said, and
   // every other agent's and project's below (Pi's and Claude Code's by what was said, the
@@ -734,28 +835,16 @@
   }
   // a path's last part: a file's name, a folder's name
   const lastPart = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
-  const samePath = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+  const pathKey = (p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const samePath = (a, b) => pathKey(a) === pathKey(b);
   // open a result: its agent, the project it's in (or its folder), its worktree, itself
   async function openFound(f) {
-    const inside = (p) => samePath(f.cwd, p.path) || f.cwd.toLowerCase().startsWith(p.path.replace(/[\\/]+$/, "").toLowerCase() + (f.cwd.includes("\\") ? "\\" : "/"));
-    let project = projects.find(inside);
-    if (!project) {
-      project = { path: f.cwd, name: lastPart(f.cwd), source: "found" };
-      projects.push(project);
-      renderProjects();
-    }
-    sel = { ...sel, agent: f.agent, project: project.path };
-    els.project.value = project.path;
-    await loadWorktrees();
-    if (!worktrees.some((w) => samePath(w.path, f.cwd))) {
-      worktrees.push({ path: f.cwd, name: lastPart(f.cwd) });
-      renderWorktrees();
-    }
-    sel.worktree = (worktrees.find((w) => samePath(w.path, f.cwd)) || {}).path || f.cwd;
-    sel.conversation = f.id;
-    els.worktree.value = sel.worktree;
-    await loadConversations();
-    await applySelection();
+    const cwd = pathKey(f.cwd);
+    const project = projects.find((p) => cwd === pathKey(p.path) || cwd.startsWith(pathKey(p.path) + "/"));
+    return enterConversation({
+      ...sel, agent: f.agent, project: project ? project.path : f.cwd,
+      worktree: f.cwd, conversation: f.id,
+    });
   }
 
   // the Conversation list's finds from everywhere: matches here (by what was said), and the rest
@@ -781,10 +870,7 @@
   function setPicker(open, { still } = {}) {
     els.context.classList.toggle("open", open);
     els.summary.setAttribute("aria-expanded", String(open));
-    if (open) {
-      loadConversations();
-      showProjectSettings();
-    }
+    if (open) loadConversations();
     if (!still) retarget();
   }
   els.summary.addEventListener("click", () => setPicker(!pickerOpen()));
@@ -960,7 +1046,7 @@
       send();
     }
   });
-  els.send.addEventListener("click", () => (busy && !somethingToSend() ? invoke("stop_agent") : send()));
+  els.send.addEventListener("click", () => (busy && !somethingToSend() ? invoke("stop_agent", { chat: chatId }) : send()));
 
   async function send() {
     const text = els.input.value;
@@ -978,7 +1064,7 @@
     // a command may change what the agent offers (or what its settings are on)
     if (text.startsWith("/")) commands = null;
     try {
-      await invoke("send_message", { text, files });
+      await invoke("send_message", { chat: chatId, text, files });
     } catch (e) {
       showNote(String(e), 6000);
     }
@@ -1071,6 +1157,12 @@
   }
   listen("chat", (e) => {
     const p = e.payload || {};
+    if (p.chats) {
+      openChats = p.chats;
+      renderOpenChats();
+    }
+    // the rest is about one chat: only the one on screen is drawn ("reset": a chat put on screen)
+    if (p.kind !== "reset" && p.chat != null && chatId != null && p.chat !== chatId) return;
     if (p.kind === "item") {
       // "/copy" and the like: what the agent gave to copy goes on the clipboard
       if (p.item.meta && p.item.meta.copy && !items.has(p.item.id)) navigator.clipboard.writeText(p.item.meta.copy).catch(() => {});
@@ -1091,12 +1183,7 @@
       }
     }
     if (!els.approve.hidden && (p.kind === "item" || p.kind === "reset")) queueMicrotask(renderApprove);
-    if (p.kind === "reset") {
-      sel = p.snapshot.selection;
-      busy = p.snapshot.busy;
-      renderAll(p.snapshot.items);
-      renderStatus();
-    }
+    if (p.kind === "reset") useSnapshot({ chat: p.chat, ...p.snapshot });
     if (p.kind === "status") {
       // a reply landed while you were looking elsewhere: a small nudge, not a pop-up
       if (busy && !p.busy && !document.hasFocus()) nudge();
@@ -1109,7 +1196,7 @@
         renderConversations();
       }
       renderStatus();
-      if (p.unread && document.hasFocus()) invoke("mark_read");
+      if (p.unread && document.hasFocus()) invoke("mark_read", { chat: chatId });
     }
   });
   listen("settings-changed", (e) => {
@@ -1126,7 +1213,7 @@
   // ---------- the bubble: size, shape, where Luna is ----------
   let closing = false;
   // false while the bubble is warmed up but not on screen yet (or tucked away by Back)
-  let shown = !window.__LUNA_HIDDEN;
+  let shown = true;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const sheetOpen = () => pickerOpen() || !els.settings.hidden;
   const widgetBody = $("widget-body");
@@ -1492,7 +1579,6 @@
   $("btn-picker-close").addEventListener("click", () => setPicker(false));
 
   // ---------- settings ----------
-  let extraFolders = [];
   // your own bubbles in Luna's menu (as many as she holds: `maxShortcuts`, from Luna)
   const maxShortcuts = () => settings.maxShortcuts;
   let shortcuts = [];
@@ -1959,17 +2045,6 @@
       showNote(String(e), 5000);
     }
   }
-  function renderExtra() {
-    const ul = $("extra-list");
-    ul.innerHTML = "";
-    for (const f of extraFolders) {
-      removableRow(ul, f, f, () => {
-        extraFolders = extraFolders.filter((x) => x !== f);
-        renderExtra();
-        saveProjects({ extraProjects: extraFolders });
-      });
-    }
-  }
   // Settings' switches, and the setting each one is
   const SWITCHES = [
     ["set-wander", "wander"],
@@ -2035,35 +2110,34 @@
     if (pickerOpen()) return setPicker(false);
     goBackToLuna();
   });
-  // Projects and Orca live with the chat: changes apply straight away
-  async function saveProjects(patch) {
-    if (!(await saveSettings(patch))) return showProjectSettings();
-    settings = await invoke("get_settings");
+  async function removeProject(path) {
+    const extraProjects = (settings.extraProjects || []).filter((p) => !samePath(p, path));
+    const hiddenProjects = [...(settings.hiddenProjects || []).filter((p) => !samePath(p, path)), path];
+    if (!(await saveSettings({ extraProjects, hiddenProjects }))) return "Couldn't remove the project";
+    // Removing a project doesn't interrupt the chat you're in or any background chat.
     await loadProjects();
+    return true;
   }
-  // Windows' folder picker: the folder becomes a project you can choose above
+
   async function addFolder() {
-    let v = null;
+    let path;
     try {
-      v = await invoke("pick_folder");
-    } catch (_) {}
-    if (!v || extraFolders.includes(v)) return;
-    extraFolders.push(v);
-    renderExtra();
-    await saveProjects({ extraProjects: extraFolders });
-    // and it's chosen straight away
-    if (projects.some((p) => p.path === v)) {
-      els.project.value = v;
+      path = await invoke("pick_folder");
+    } catch (e) {
+      return showNote(String(e), 4000);
+    }
+    if (!path) return;
+    const extraProjects = [...(settings.extraProjects || []).filter((p) => !samePath(p, path)), path];
+    const hiddenProjects = (settings.hiddenProjects || []).filter((p) => !samePath(p, path));
+    if (!(await saveSettings({ extraProjects, hiddenProjects }))) return;
+    await loadProjects();
+    const project = projects.find((p) => samePath(p.path, path));
+    if (project && project.path !== sel.project) {
+      els.project.value = project.path;
       els.project.dispatchEvent(new Event("change"));
     }
   }
   $("btn-add-folder").addEventListener("click", addFolder);
-  $("set-orca-path").addEventListener("change", (e) => saveProjects({ orcaPath: e.target.value.trim() }));
-  function showProjectSettings() {
-    extraFolders = [...(settings.extraProjects || [])];
-    renderExtra();
-    $("set-orca-path").value = settings.orcaPath || "";
-  }
   $("btn-home").addEventListener("click", () => invoke("bring_cat_back"));
   let chosenSize = 1;
   function setSize(v) {
@@ -2166,47 +2240,39 @@
       list.className = "select-list";
       list.setAttribute("role", "listbox");
       let opts = [];
-      for (const node of sel.children) {
-        const group = node.tagName === "OPTGROUP";
-        if (group) {
-          const g = document.createElement("div");
-          g.className = "grp";
-          g.textContent = node.label;
-          list.append(g);
+      for (const o of sel.options) {
+        if (o.hidden) continue;
+        const d = document.createElement("div");
+        d.className = "opt";
+        d.setAttribute("role", "option");
+        d.innerHTML = `${TICK}<span class="opt-text"><span></span><small></small></span>`;
+        d.querySelector(".opt-text > span").textContent = o.textContent;
+        d.dataset.label = o.textContent;
+        const small = d.querySelector("small");
+        if (o.dataset.path) small.classList.add("path");
+        if (o.dataset.detail) {
+          const b = document.createElement("bdi");
+          b.dir = "ltr";
+          b.textContent = o.dataset.detail;
+          small.append(b);
+        } else small.remove();
+        d.title = o.dataset.detail ? `${o.textContent}\n${o.dataset.detail}` : o.textContent;
+        d.setAttribute("aria-selected", String(o.value === sel.value));
+        if (o.disabled) d.setAttribute("aria-disabled", "true");
+        d.dataset.value = o.value;
+        d.addEventListener("pointermove", () => setActive(opts.indexOf(d)));
+        d.addEventListener("click", () => choose(d));
+        if (extra.onDelete && o.dataset.deletable) {
+          const del = document.createElement("button");
+          del.className = "icon-btn opt-del danger";
+          del.setAttribute("aria-label", extra.deleteLabel || "Delete");
+          del.title = extra.deleteLabel || "Delete";
+          del.innerHTML = TRASH;
+          del.addEventListener("click", (e) => (e.stopPropagation(), askDelete(d, o)));
+          d.append(del);
         }
-        for (const o of group ? node.children : [node]) {
-          const d = document.createElement("div");
-          d.className = "opt";
-          d.setAttribute("role", "option");
-          d.innerHTML = `${TICK}<span class="opt-text"><span></span><small></small></span>`;
-          d.querySelector(".opt-text > span").textContent = o.textContent;
-          d.dataset.label = o.textContent;
-          const small = d.querySelector("small");
-          if (o.dataset.path) small.classList.add("path");
-          if (o.dataset.detail) {
-            const b = document.createElement("bdi");
-            b.dir = "ltr";
-            b.textContent = o.dataset.detail;
-            small.append(b);
-          } else small.remove();
-          d.title = o.dataset.detail ? `${o.textContent}\n${o.dataset.detail}` : o.textContent;
-          d.setAttribute("aria-selected", String(o.value === sel.value));
-          if (o.disabled) d.setAttribute("aria-disabled", "true");
-          d.dataset.value = o.value;
-          d.addEventListener("pointermove", () => setActive(opts.indexOf(d)));
-          d.addEventListener("click", () => choose(d));
-          if (extra.onDelete && o.dataset.deletable) {
-            const del = document.createElement("button");
-            del.className = "icon-btn opt-del danger";
-            del.setAttribute("aria-label", "Delete");
-            del.title = "Delete";
-            del.innerHTML = TRASH;
-            del.addEventListener("click", (e) => (e.stopPropagation(), askDelete(d, o)));
-            d.append(del);
-          }
-          opts.push(d);
-          list.append(d);
-        }
+        opts.push(d);
+        list.append(d);
       }
       // a search at the top (every word you type has to appear); `extra.more(q)` looks further
       // afield as you type, and what it finds joins the list: matches among these, and rows
@@ -2299,8 +2365,11 @@
         const was = [...d.childNodes];
         d.classList.add("asking");
         d.replaceChildren();
-        const [keep, del] = confirmButtons("Delete", true);
-        d.insertAdjacentHTML("beforeend", `<span class="opt-ask">Delete this one?</span>`);
+        const [keep, del] = confirmButtons(extra.deleteLabel || "Delete", true);
+        const question = document.createElement("span");
+        question.className = "opt-ask";
+        question.textContent = extra.deleteQuestion || "Delete this one?";
+        d.append(question);
         d.append(keep, del);
         const back = () => {
           d.classList.remove("asking");
@@ -2360,13 +2429,15 @@
         sel.value = d.dataset.value;
         closeList(true);
         if (changed) sel.dispatchEvent(new Event("change"));
+        else if (extra.onReselect) extra.onReselect(d.dataset.value);
       }
       const step = (dir) => {
         for (let i = active + dir; i >= 0 && i < opts.length; i += dir) if (!opts[i].hidden) return setActive(i);
       };
       openList = { list, btn, keys(e) {
-        // in the search, Space types a space
+        // Let search type spaces and dropdown action buttons handle their own activation.
         if (e.target === query && e.key === " ") return;
+        if (e.target.closest?.("button") && list.contains(e.target) && (e.key === "Enter" || e.key === " ")) return;
         if (e.key === "ArrowDown") step(1);
         else if (e.key === "ArrowUp") step(-1);
         else if (e.key === "Enter" || e.key === " ") opts[active] && choose(opts[active]);
@@ -2389,9 +2460,14 @@
   document.addEventListener("pointerdown", (e) => {
     if (openList && !openList.list.contains(e.target) && !openList.btn.contains(e.target)) closeList();
   }, true);
-  for (const id of ["sel-project", "sel-worktree"]) enhanceSelect($(id));
-  // conversations: the same dropdown, with a search once there are many, and delete
-  enhanceSelect(els.conversation, { search: 0, placeholder: "Search all conversations", onDelete: deleteConversation, more: findEverywhere });
+  enhanceSelect(els.project, {
+    onDelete: removeProject, deleteLabel: "Remove", deleteQuestion: "Remove from Luna?",
+  });
+  enhanceSelect(els.worktree);
+  enhanceSelect(els.conversation, {
+    search: 0, placeholder: "Search all conversations", onDelete: deleteConversation, more: findEverywhere,
+    onReselect: (id) => enterConversation({ ...sel, conversation: id }),
+  });
 
   // ---------- widgets: the bubbles you added ----------
   // Each one is built from what it points at, never from which app it is: a site shows what
@@ -3020,6 +3096,14 @@
     setPicker(false, { still: true });
     const w = /^widget:(\d+)(:signed-in)?$/.exec(mode || "");
     if (!w) closeWidget();
+    // "Needs OK" for a chat you're not in: that chat
+    const asking = mode === "approve" && !pendingAsks().length && openChats.find((c) => c.waitingForYou && c.id !== chatId);
+    if (asking) {
+      try {
+        const snap = await invoke("show_chat", { chat: asking.id });
+        if (snap.chat !== chatId) await useSnapshot(snap);
+      } catch (_) {}
+    }
     // "Needs OK" with nothing waiting any more (it was answered meanwhile): the chat
     if (mode === "approve" && !pendingAsks().length) mode = "chat";
     els.approve.hidden = mode !== "approve";
@@ -3081,6 +3165,8 @@
     try { agents = await invoke("get_agents"); } catch (_) {}
     await loadProjects();
     const snap = await invoke("get_snapshot");
+    chatId = snap.chat;
+    openChats = snap.chats || [];
     sel = snap.selection;
     busy = snap.busy;
     waiting = (snap.items || []).some((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");

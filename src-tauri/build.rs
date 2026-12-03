@@ -14,6 +14,8 @@ const COMMANDS: &[&str] = &[
     "list_conversations",
     "search_conversations",
     "select",
+    "show_chat",
+    "close_chat",
     "get_snapshot",
     "send_message",
     "stop_agent",

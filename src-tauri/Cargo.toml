@@ -1,7 +1,7 @@
 [package]
 name = "luna"
 version = "0.1.0"
-description = "A fluffy desktop cat that lets you chat with Claude Code or Pi in your Orca projects"
+description = "A desktop cat that lets you chat with coding agents in your project folders"
 edition = "2021"
 
 [lib]
@@ -13,19 +13,22 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-fontdue = "0.9"
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 base64 = "0.23"
 ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "proxy-from-env"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
 dirs = "5"
 png = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+# Luna's native text renderer ships on Windows and is exercised by tests on Linux.
+[target.'cfg(not(windows))'.dev-dependencies]
+fontdue = "0.9"
+
 [target.'cfg(windows)'.dependencies]
+fontdue = "0.9"
 winreg = "0.52"
 rfd = "0.15"
 windows-sys = { version = "0.61", features = [

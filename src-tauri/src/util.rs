@@ -132,45 +132,6 @@ pub fn one_line(s: &str, max: usize) -> String {
     }
 }
 
-/// Is the Orca desktop app running? Cached for 15 s so repeated checks stay cheap.
-pub fn orca_running() -> bool {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    if let Ok(c) = CACHE.lock() {
-        if let Some((at, v)) = *c {
-            if at.elapsed() < Duration::from_secs(15) {
-                return v;
-            }
-        }
-    }
-    let running = check_orca_process();
-    if let Ok(mut c) = CACHE.lock() {
-        *c = Some((Instant::now(), running));
-    }
-    running
-}
-
-fn check_orca_process() -> bool {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("tasklist");
-        cmd.args(["/FI", "IMAGENAME eq Orca.exe", "/NH", "/FO", "CSV"]);
-        hide_console(&mut cmd);
-        cmd.output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"orca.exe\""))
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        Command::new("pgrep")
-            .args(["-x", "-i", "orca"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-}
-
 /// Seconds since your last keyboard/mouse input (0 where unknown).
 pub fn user_idle_secs() -> f64 {
     #[cfg(windows)]

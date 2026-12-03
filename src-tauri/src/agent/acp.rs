@@ -478,7 +478,7 @@ impl Agent {
         // its title says what it wants to do ("Edit main.rs"): that's the whole question
         self.push(g, "permission", title, json!({ "requestId": key, "status": "pending", "canAlways": can_always }));
         g.streaming = None;
-        if !g.chat_open {
+        if !g.seen() {
             g.unread = true;
         }
         self.emit_status(g);

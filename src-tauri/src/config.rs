@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Selection {
-    /// Project folder (the Orca project / repo root).
+    /// Project folder selected in Luna.
     pub project: String,
     /// Worktree folder the agent runs in. Conversations are tied to this folder.
     pub worktree: String,
@@ -14,6 +14,14 @@ pub struct Selection {
     pub agent: String,
     /// Empty = new conversation. Claude and Codex: session id. Pi: session file path.
     pub conversation: String,
+}
+
+/// A saved entry in Open chats. Running agents and transcripts are not stored here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedOpenChat {
+    pub selection: Selection,
+    pub title: String,
 }
 
 /// One of your own bubbles in Luna's menu: a link (an app, a folder or a website), or a
@@ -71,8 +79,11 @@ pub struct Config {
     /// A site's player's own size, once you've sized it (0: as big as the player).
     pub player_width: f64,
     pub player_height: f64,
-    /// Extra project folders added by hand (on top of Orca's list).
+    /// Project folders added by hand.
     pub extra_projects: Vec<String>,
+    /// Folders removed from Luna, even if they still have saved chats.
+    pub hidden_projects: Vec<String>,
+    pub open_chats: Vec<SavedOpenChat>,
     /// Optional full paths to the agent programs.
     pub claude_path: String,
     pub pi_path: String,
@@ -174,6 +185,8 @@ impl Default for Config {
             player_width: 0.0,
             player_height: 0.0,
             extra_projects: vec![],
+            hidden_projects: vec![],
+            open_chats: vec![],
             claude_path: String::new(),
             pi_path: String::new(),
             orca_path: String::new(),

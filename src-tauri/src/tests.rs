@@ -49,36 +49,19 @@ fn wait_until<F: Fn(&Snapshot) -> bool>(a: &SharedAgent, secs: u64, f: F) -> Sna
 }
 
 #[test]
-fn reads_orca_project_list_from_sqlite() {
-    let root = temp_dir("orca");
-    let _env = env_lock();
-    std::env::set_var("XDG_CONFIG_HOME", &root);
-    let orca = root.join("orca");
-    let prof = orca.join("profiles").join("p1");
-    std::fs::create_dir_all(&prof).unwrap();
-    std::fs::write(orca.join("orca-profile-index.json"), r#"{"schemaVersion":1,"activeProfileId":"p1","profiles":[]}"#).unwrap();
-    let real = temp_dir("orca-proj");
-    let repos = serde_json::json!([
-        { "id": "a", "path": real.to_string_lossy(), "displayName": "Second Brain", "kind": "git" },
-        { "id": "b", "path": "/does/not/exist", "displayName": "Gone" },
-        { "id": "c", "path": real.to_string_lossy(), "displayName": "Remote", "connectionId": "ssh-1" }
-    ]);
-    let conn = rusqlite::Connection::open(prof.join("profile-state.db")).unwrap();
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL; CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, domain_version INTEGER NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL);",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO profile_state_documents VALUES ('repos', ?1, 1, 1, 0, 'x')",
-        [repos.to_string()],
-    )
-    .unwrap();
-    // Keep the connection open (like a running Orca) while we read.
-    let list = projects::list_projects(&[]);
-    assert_eq!(list.projects.len(), 1, "{:?}", list);
-    assert_eq!(list.projects[0].name, "Second Brain");
-    assert_eq!(list.projects[0].source, "orca");
-    drop(conn);
+fn the_startup_conversation_is_listed_even_in_older_settings() {
+    let last = Selection {
+        project: "example".into(),
+        agent: "pi".into(),
+        conversation: "saved-session.jsonl".into(),
+        ..Default::default()
+    };
+    let a = new_agent(Config { last: last.clone(), ..Default::default() });
+    let snap = a.snapshot();
+    assert_eq!(snap.chats.len(), 1);
+    assert_eq!(snap.chats[0].id, snap.chat);
+    assert_eq!(snap.chats[0].selection, last);
+    a.shutdown();
 }
 
 #[test]
@@ -452,13 +435,34 @@ for line in sys.stdin:
     // its conversations, as it lists them; opening one plays it back
     let list = a.conversations().unwrap();
     assert_eq!((list[0].id.as_str(), list[0].title.as_str()), ("s1", "Fix the login"));
+    // (the chat on screen is s1 itself, and an open chat is shown as it is: close it first)
+    assert!(a.close_conversation("custom:acp", "s1"));
     let snap = a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:acp".into(), conversation: "s1".into() });
     let said: Vec<&str> = snap.items.iter().map(|i| i.text.as_str()).collect();
     assert_eq!(said, ["Opening this conversation…"]);
+    assert_eq!(snap.chats.len(), 1, "opening a saved chat lists it before sending");
     let s = wait_until(&a, 20, |s| s.items.len() >= 2 && !s.items.iter().any(|i| i.role == "info"));
     let told: Vec<(&str, &str)> = s.items.iter().map(|i| (i.role.as_str(), i.text.as_str())).collect();
     assert_eq!(told, [("user", "earlier question"), ("assistant", "earlier answer")]);
     assert!(s.items.iter().all(|i| i.meta["history"] == true), "and \"Opening…\" is gone once it's told");
+    let blank = a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:acp".into(), ..Default::default() });
+    assert_eq!(blank.chats.len(), 1, "blank chats are not added");
+    a.shutdown();
+    let a = new_agent(crate::config::load());
+    let restored = a.snapshot();
+    assert_eq!(restored.chats.len(), 1);
+    assert!(!restored.chats[0].busy && restored.items.is_empty());
+    let restored_id = restored.chats[0].id;
+    assert_eq!(restored.chats[0].selection.conversation, "s1");
+    a.show_chat(restored_id).unwrap();
+    let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "earlier answer"));
+    a.unlist_chat(restored_id);
+    let removed = crate::config::load();
+    assert!(removed.open_chats.is_empty());
+    assert!(removed.last.conversation.is_empty(), "removal must not resurrect the shown chat on startup");
+    let reopened = a.select(s.selection);
+    assert_eq!(reopened.chat, restored_id);
+    assert_eq!(reopened.chats.len(), 1);
     // it says it can delete: it's asked to
     a.acp_delete("s1").unwrap();
     assert_eq!(std::fs::read_to_string(work.join("agent-cli.deleted")).unwrap(), "s1");
@@ -990,6 +994,128 @@ for line in sys.stdin:
     assert_eq!(r[0], format!("text+image+resource_link: first file://{}", notes.display()));
     assert_eq!(r[1], "text: second");
     assert!(a.snapshot().items.iter().all(|i| i.meta.get("queued").is_none()), "and then that it went");
+    a.shutdown();
+}
+
+/// Open chats carry on side by side: one keeps working (and keeps what you sent it
+/// meanwhile) while you talk in another, and Stop or an answer only reaches its own chat.
+#[cfg(unix)]
+#[test]
+fn open_chats_carry_on_side_by_side() {
+    use crate::config::CustomAgent;
+    let _env = isolate_config();
+    let work = temp_dir("side-by-side");
+    let cwd = work.to_string_lossy().to_string();
+    // each run is its own session; "slow" takes a while, "ask" asks first (always as
+    // request 7, so both chats have a request with the same id)
+    let script = custom_agent_script(&work, r#"
+import json
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+session = "s%d" % os.getpid()
+def say(text, i, stop="end_turn"):
+    if text:
+        out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+    out({"jsonrpc": "2.0", "id": i, "result": {"stopReason": stop}})
+lines = iter(sys.stdin)
+for line in lines:
+    m = json.loads(line)
+    method, i, p = m.get("method"), m.get("id"), m.get("params", {})
+    if method == "initialize":
+        out({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        out({"jsonrpc": "2.0", "id": i, "result": {"sessionId": session}})
+    elif method == "session/prompt":
+        text = p["prompt"][0]["text"]
+        if text.startswith("slow"):
+            time.sleep(2)
+        if text.startswith("ask"):
+            out({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {"sessionId": session, "toolCall": {"title": "Edit " + text}, "options": [{"optionId": "y", "kind": "allow_once"}, {"optionId": "n", "kind": "reject_once"}]}})
+            for line in lines:
+                r = json.loads(line)
+                if r.get("id") == 7 and "method" not in r:
+                    o = r["result"]["outcome"]
+                    if o["outcome"] == "cancelled":
+                        say("", i, "cancelled")
+                    else:
+                        say(("allowed " if o["optionId"] == "y" else "denied ") + text, i)
+                    break
+        else:
+            say("done: " + text, i)
+"#);
+    let a = new_agent(Config { custom_agents: vec![CustomAgent { id: "q".into(), name: "Side".into(), command: script, args: String::new() }], ..Default::default() });
+    let here = Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "custom:q".into(), ..Default::default() };
+    let said = |s: &Snapshot| s.items.iter().filter(|i| i.role == "assistant").map(|i| i.text.clone()).collect::<Vec<_>>();
+    let pending = |s: &Snapshot| s.items.iter().filter(|i| i.role == "permission" && i.meta["status"] == "pending").map(|i| i.meta["requestId"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    let working = |s: &Snapshot, chat: u64| s.chats.iter().any(|c| c.id == chat && c.busy);
+
+    // A: a slow reply, and a message sent while it works (Luna holds it)
+    let first = a.select(here.clone());
+    assert!(first.chats.is_empty(), "a blank new chat isn't listed");
+    let chat_a = first.chat;
+    a.send("slow one".into(), vec![]).unwrap();
+    assert!(a.snapshot().chats.iter().any(|c| c.id == chat_a), "the first send lists the chat");
+    wait_until(&a, 20, |s| !s.selection.conversation.is_empty());
+    assert_eq!(crate::config::load().open_chats.len(), 1, "the provider session is saved even before the reply");
+    a.send("after".into(), vec![]).unwrap();
+    assert_eq!(a.snapshot().items.iter().rfind(|i| i.role == "user").unwrap().meta["queued"], true);
+
+    // B: a new conversation while A works; B is answered first, and A carries on
+    let b = a.select(here.clone());
+    let chat_b = b.chat;
+    assert_ne!(chat_b, chat_a);
+    assert!(b.items.is_empty());
+    assert!(working(&b, chat_a), "A carries on in the background");
+    a.send("quick".into(), vec![]).unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy && !said(s).is_empty());
+    assert_eq!(said(&s), ["done: quick"]);
+    assert!(working(&s, chat_a), "B was answered while A still worked");
+
+    // back to A: its reply, and then the one it held, each in A only
+    wait_until(&a, 20, |s| s.chats.iter().any(|c| c.id == chat_a && !c.busy && c.unread));
+    let back = a.show_chat(chat_a).unwrap();
+    assert_eq!(back.chat, chat_a);
+    assert_eq!(said(&back), ["done: slow one", "done: after"]);
+    assert!(back.items.iter().all(|i| i.text != "quick" && i.meta.get("queued").is_none()));
+    assert_eq!(back.chats.len(), 2, "B stays open: you said something in it");
+
+    // an approval in each, with the same request id: an answer goes to its own chat
+    a.send("ask a".into(), vec![]).unwrap();
+    wait_until(&a, 20, |s| !pending(s).is_empty());
+    a.show_chat(chat_b).unwrap();
+    a.send("ask b".into(), vec![]).unwrap();
+    let s = wait_until(&a, 20, |s| !pending(s).is_empty());
+    assert_eq!(pending(&s), ["7"]);
+    a.answer_permission_in(Some(chat_b), "7", "deny").unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert_eq!(said(&s).last().unwrap(), "denied ask b");
+    let s = a.snapshot();
+    assert!(working(&s, chat_a) && s.chats.iter().any(|c| c.id == chat_a && c.waiting_for_you), "A still waits for you");
+
+    // Stop in B leaves A's approval waiting
+    a.send("ask again".into(), vec![]).unwrap();
+    wait_until(&a, 20, |s| !pending(s).is_empty());
+    a.interrupt_in(Some(chat_b));
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert!(s.items.iter().any(|i| i.text == "Stopped."));
+    let s = a.show_chat(chat_a).unwrap();
+    assert_eq!(pending(&s), ["7"], "Stop in B left A as it was");
+    a.answer_permission_in(Some(chat_a), "7", "allow").unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert_eq!(said(&s).last().unwrap(), "allowed ask a");
+
+    // Removing a working B only hides its row; its pending approval and reply survive.
+    a.send_in(Some(chat_b), "ask b again".into(), vec![]).unwrap();
+    let shown = a.show_chat(chat_b).unwrap();
+    assert_eq!(shown.chat, chat_b);
+    wait_until(&a, 20, |s| !pending(s).is_empty());
+    let removed = a.unlist_chat(chat_b);
+    assert_eq!(removed.chat, chat_b);
+    assert_eq!(removed.chats.len(), 1);
+    assert!(removed.busy);
+    a.answer_permission_in(Some(chat_b), "7", "allow").unwrap();
+    let s = wait_until(&a, 20, |s| !s.busy);
+    assert_eq!(said(&s).last().unwrap(), "allowed ask b again");
+    assert!(s.chats.iter().all(|c| c.id != chat_b));
     a.shutdown();
 }
 

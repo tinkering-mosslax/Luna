@@ -43,7 +43,7 @@ const KINDS = UI + '/kinds';
 
 
   for (const scheme of ['dark', 'light']) {
-    const ctx = await b.newContext({ viewport: { width: 680, height: 900 }, colorScheme: scheme, deviceScaleFactor: 2 });
+    const ctx = await b.newContext({ viewport: { width: 680, height: 900 }, colorScheme: scheme, deviceScaleFactor: 1 });
     await serveKinds(ctx);
     const p = await ctx.newPage();
     const errs = [];
@@ -53,7 +53,6 @@ const KINDS = UI + '/kinds';
     await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0' }));
     await p.waitForTimeout(1200);
     const f = p.frame({ url: /luna-kind/ });
-    f.on = undefined;
     const file = () => p.evaluate(() => window.__kept.text);
     const pills = () => f.$$eval('#tabs > *', (l) => l.map((e) => (e.tagName === 'INPUT' ? '[' + e.value + ']' : e.getAttribute('aria-selected') === 'true' ? '*' + e.innerText.replace(/\s+/g, ' ').trim() : e.innerText.replace(/\s+/g, ' ').trim() || '+')));
     const open = () => f.$$eval('#open li .text', (l) => l.map((e) => e.textContent));

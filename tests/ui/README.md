@@ -12,6 +12,8 @@ node run.js          # all of them
 node bubbles.js      # one
 ```
 
-`tabs.js` and `due.js` click inside the to-do list's sealed page. The headless browser now
-and then doesn't pass a quick second click into it (after a right-click, or within a
-double-click), so either can fail once in a while; run it again.
+`tabs.js`, `due.js`, and `kinds.js` use 1× device scaling for pointer tests inside the
+to-do list's sandboxed iframe. On Windows, the headless Chromium runs at 2× scaling
+lost clicks before they reached the frame, even with the full Chromium binary. These
+tests still send real browser clicks; high-DPI interaction in the Windows app should
+be checked separately in WebView2.

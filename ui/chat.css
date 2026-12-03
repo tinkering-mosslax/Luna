@@ -557,6 +557,8 @@ textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflo
 #summary-text b { font-weight: 600; color: var(--text); }
 .chip .chev { width: 12px; height: 12px; flex: none; opacity: 0.7; transition: transform 0.16s var(--move); }
 .chip[aria-expanded="true"] .chev { transform: rotate(180deg); }
+/* a chat you're not in has a reply for you, or needs you */
+.chip.attn::after { content: ""; flex: none; width: 6px; height: 6px; margin-left: 2px; border-radius: 50%; background: var(--accent-text); }
 .status {
   display: flex;
   align-items: center;
@@ -912,6 +914,21 @@ select option { color: #1d1d22; }
 .group > .folder-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
 .group > .folder-list:empty { display: none; }
 .group > .folder-list > li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the chats open now: which one you're in, and which are working, have a reply or need you */
+.open-chats-box { display: contents; }
+.open-chats-box > .group-title:first-child { margin-top: 4px; }
+.open-chats-empty { margin: 0; padding: 8px 10px; color: var(--muted); font-size: var(--fs-label); }
+.group > .open-chats > li { padding: 0 4px 0 0; gap: 2px; }
+.open-chats .open-chat-pick { flex: 1; min-width: 0; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 10px; border: 0; border-radius: 9px; background: none; font: inherit; font-size: var(--fs-ui); color: inherit; text-align: left; cursor: pointer; }
+.open-chats li.current { background: var(--well); }
+.open-chats li.current .bubble-name > span { font-weight: 600; }
+.chat-state { flex: none; display: flex; align-items: center; gap: 5px; font-size: var(--fs-label); font-weight: 600; color: var(--muted); }
+.chat-state:empty { display: none; }
+.chat-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.chat-state.working, .chat-state.unread { color: var(--accent-text); }
+.chat-state.ask { color: var(--text); }
+.chat-state.working::before { animation: pulse 1.2s ease-in-out infinite; }
+.open-chats .icon-btn { width: 26px; height: 26px; }
 /* the bubbles in her menu: a name, and what it opens (or that it's been removed) */
 .bubble-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .bubble-name small { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

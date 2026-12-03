@@ -124,6 +124,33 @@ fn sync_cat_agent(n: &NativeCat, payload: &Value) {
     }
 }
 
+/// What Luna herself shows of a chat event: every open chat together (working if any is;
+/// a reply or a question waiting in any of them), and the agent of the chat on screen.
+fn luna_view(payload: &Value) -> Value {
+    let mut v = payload.clone();
+    let chats = payload["chats"].as_array().or(payload["snapshot"]["chats"].as_array()).cloned().unwrap_or_default();
+    let any = |k: &str| json!(chats.iter().any(|c| c[k] == true));
+    match payload["kind"].as_str() {
+        Some("status") => {
+            for k in ["busy", "unread", "waitingForYou"] {
+                v[k] = any(k);
+            }
+            if payload["shown"] == false {
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("agentName");
+                }
+            }
+        }
+        Some("reset") => {
+            for k in ["busy", "unread", "waitingForYou"] {
+                v["snapshot"][k] = any(k);
+            }
+        }
+        _ => {}
+    }
+    v
+}
+
 /// Agent status → native cat (working dots, "Reply" and "Needs OK" bubbles).
 #[cfg(windows)]
 fn sync_cat_status(n: &NativeCat, payload: &Value) {
@@ -135,10 +162,12 @@ fn sync_cat_status(n: &NativeCat, payload: &Value) {
         ),
         Some("reset") => {
             let snap = &payload["snapshot"];
-            let waiting = snap["items"]
-                .as_array()
-                .map(|a| a.iter().any(|i| (i["role"] == "permission" || i["role"] == "question") && i["meta"]["status"] == "pending"))
-                .unwrap_or(false);
+            let waiting = snap["waitingForYou"].as_bool().unwrap_or_else(|| {
+                snap["items"]
+                    .as_array()
+                    .map(|a| a.iter().any(|i| (i["role"] == "permission" || i["role"] == "question") && i["meta"]["status"] == "pending"))
+                    .unwrap_or(false)
+            });
             (snap["busy"].as_bool().unwrap_or(false), snap["unread"].as_bool().unwrap_or(false), waiting)
         }
         _ => return,
@@ -245,12 +274,11 @@ fn show_luna_menu(app: AppHandle) {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn menu_action(app: &AppHandle, i: usize) {
     match i {
-        99 => {
-            prewarm_bubble(app);
-            warm_site_pages(app);
-        }
+        99 => warm_site_pages(app),
         0 => {
-            let _ = open_bubble(app, "chat");
+            if let Err(e) = open_chat_window(app) {
+                util::log(&format!("Chat menu could not open the bubble: {e}"));
+            }
         }
         1 => {
             if let Err(e) = open_in_orca(app.clone()) {
@@ -342,16 +370,14 @@ fn bubble_region(app: AppHandle, x: f64, y: f64, w: f64, h: f64, width: Option<f
 
 #[tauri::command]
 fn get_projects(agent: State<SharedAgent>) -> projects::ProjectList {
-    let (extra, orca_path) = {
+    let (extra, hidden) = {
         let g = lock(&agent.inner);
-        (g.cfg.extra_projects.clone(), g.cfg.orca_path.clone())
+        (g.cfg.extra_projects.clone(), g.cfg.hidden_projects.clone())
     };
-    let mut list = projects::list_projects(&extra);
-    list.orca_found = util::find_orca(&orca_path).0.is_some();
-    list
+    projects::list_projects(&extra, &hidden)
 }
 
-/// Windows' own folder picker (adding a project that isn't in Orca; where a bubble keeps
+/// Windows' own folder picker (adding a project; where a bubble keeps
 /// its file). None if cancelled.
 #[tauri::command]
 async fn pick_folder(title: Option<String>) -> Option<String> {
@@ -496,22 +522,14 @@ async fn delete_conversation(state: State<'_, SharedAgent>, agent: String, cwd: 
 }
 
 fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str) -> R<()> {
-    let (kind, current) = {
-        let g = lock(&state.inner);
-        if g.busy && g.sel.conversation == id {
-            return Err("She's still answering in that one. Stop her first.".into());
-        }
-        let current = (g.sel.conversation == id).then(|| g.sel.clone());
-        (setup::conversation_kind(&g.cfg, agent), current)
-    };
-    // the one you're in: on to a new conversation first, so its agent lets go of the file
-    // (that takes Windows a moment, so try again for a little while)
-    let tries = if let Some(sel) = current {
-        state.select(Selection { conversation: String::new(), ..sel });
-        8
-    } else {
-        1
-    };
+    if state.conversation_busy(agent, id) {
+        return Err("She's still answering in that one. Stop her first.".into());
+    }
+    let kind = setup::conversation_kind(&lock(&state.inner).cfg, agent);
+    // open in a chat: that chat is closed first (the one on screen makes way for a new
+    // conversation), so its agent lets go of the file (that takes Windows a moment, so try
+    // again for a little while)
+    let tries = if state.close_conversation(agent, id) { 8 } else { 1 };
     // Pi's and Claude Code's are their files; an agent you added deletes its own
     let delete = || if kind == "acp" { state.acp_delete(id) } else { sessions::delete_conversation(kind, cwd, id) };
     let mut result = delete();
@@ -530,6 +548,18 @@ fn select(agent: State<SharedAgent>, selection: Selection) -> Snapshot {
     agent.select(selection)
 }
 
+/// Show one of the open chats (the one you leave carries on).
+#[tauri::command]
+fn show_chat(agent: State<SharedAgent>, chat: u64) -> R<Snapshot> {
+    agent.show_chat(chat)
+}
+
+/// Remove a picker entry; its conversation and any ongoing reply remain intact.
+#[tauri::command]
+fn close_chat(agent: State<SharedAgent>, chat: u64) -> Snapshot {
+    agent.unlist_chat(chat)
+}
+
 #[tauri::command]
 fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
     agent.snapshot()
@@ -537,30 +567,31 @@ fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
 
 /// Your message, and what you attached (pictures are read and sent off the main thread).
 #[tauri::command]
-async fn send_message(agent: State<'_, SharedAgent>, text: String, files: Option<Vec<agent::Attachment>>) -> R<()> {
+/// Each goes to the chat it was done in (`chat`; none: the one on screen).
+async fn send_message(agent: State<'_, SharedAgent>, chat: Option<u64>, text: String, files: Option<Vec<agent::Attachment>>) -> R<()> {
     let a = agent.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || a.send(text, files.unwrap_or_default())).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || a.send_in(chat, text, files.unwrap_or_default())).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn stop_agent(agent: State<SharedAgent>) {
-    agent.interrupt();
+fn stop_agent(agent: State<SharedAgent>, chat: Option<u64>) {
+    agent.interrupt_in(chat);
 }
 
 #[tauri::command]
-fn answer_permission(agent: State<SharedAgent>, request_id: String, decision: String) -> R<()> {
-    agent.answer_permission(&request_id, &decision)
+fn answer_permission(agent: State<SharedAgent>, chat: Option<u64>, request_id: String, decision: String) -> R<()> {
+    agent.answer_permission_in(chat, &request_id, &decision)
 }
 
 /// Your answer to a question the agent asked (`answer`: none if you skipped it).
 #[tauri::command]
-fn answer_question(agent: State<SharedAgent>, id: String, answer: Option<Value>) -> R<()> {
-    agent.answer_question(&id, answer)
+fn answer_question(agent: State<SharedAgent>, chat: Option<u64>, id: String, answer: Option<Value>) -> R<()> {
+    agent.answer_question_in(chat, &id, answer)
 }
 
 #[tauri::command]
-fn mark_read(agent: State<SharedAgent>) {
-    agent.mark_read();
+fn mark_read(agent: State<SharedAgent>, chat: Option<u64>) {
+    agent.mark_read(chat);
 }
 
 #[tauri::command]
@@ -580,7 +611,7 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         let mut merged = serde_json::to_value(&g.cfg).map_err(|e| e.to_string())?;
         if let (Some(m), Some(s)) = (merged.as_object_mut(), settings.as_object()) {
             for (k, v) in s {
-                if m.contains_key(k) && k != "last" {
+                if m.contains_key(k) && k != "last" && k != "openChats" {
                     m.insert(k.clone(), v.clone());
                 }
             }
@@ -595,9 +626,8 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         config::save(&g.cfg);
     }
     if restart_agent {
-        // New permission mode / program path takes effect on the next message.
-        let sel = lock(&agent.inner).sel.clone();
-        agent.select(sel);
+        // New permission mode / program path takes effect on each chat's next message.
+        agent.restart_agents();
     }
     let _ = app.emit_to("chat", "settings-changed", get_settings(agent.clone()));
     sync_cat_settings(&app);
@@ -619,8 +649,8 @@ fn open_in_orca(app: AppHandle) -> R<()> {
     // Orca opens on the same worktree, in a chat with the same agent (Pi or Claude Code)
     let orca_agent = matches!(sel.agent.as_str(), "pi" | "claude").then(|| sel.agent.clone());
     util::open_in_orca(exe, cli, sel.worktree.clone(), orca_agent)?;
-    // Re-selecting closes Luna's agent process; the conversation is saved and Orca picks it up.
-    agent.select(sel);
+    // Luna's agent for this chat stops; the conversation is saved and Orca picks it up.
+    agent.reopen();
     close_chat_window(&app);
     let slot = app.state::<NativeSlot>().0.clone();
     say(&slot, "See you in Orca!".into(), Duration::from_millis(2600));
@@ -850,15 +880,16 @@ pub fn run() {
             let agent = Agent::new(
                 Box::new(move |event, payload| {
                     if event == "chat" {
+                        let luna = luna_view(&payload);
                         #[cfg(windows)]
                         if let Some(n) = cat_slot.get() {
-                            sync_cat_status(n, &payload);
-                            sync_cat_agent(n, &payload);
+                            sync_cat_status(n, &luna);
+                            sync_cat_agent(n, &luna);
                         }
-                        voice.on_chat_event(&payload);
+                        voice.on_chat_event(&luna);
                         // a reply waiting for you: its gist, for her "Reply" bubble
                         #[cfg(windows)]
-                        if let (Some(n), Some(unread)) = (cat_slot.get(), payload["unread"].as_bool()) {
+                        if let (Some(n), Some(unread)) = (cat_slot.get(), luna["unread"].as_bool()) {
                             n.set_reply(if unread { voice.reply_gist() } else { None });
                         }
                     }
@@ -956,6 +987,8 @@ pub fn run() {
             list_conversations,
             search_conversations,
             select,
+            show_chat,
+            close_chat,
             get_snapshot,
             send_message,
             stop_agent,
