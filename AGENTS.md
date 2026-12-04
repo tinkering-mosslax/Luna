@@ -20,8 +20,9 @@
    what should keep working, what was verified, and what wasn't. Add a regression
    test for a bug fix when practical. For visual or interaction changes, include a
    screenshot or short clip when useful and check affected behavior in the Windows
-   app when browser tests cannot prove it. Wait for required GitHub checks, complete
-   the documentation pass below, and get approval before merging.
+   app when browser tests cannot prove it. Wait for **Rust tests** and **Browser tests**
+   on GitHub, complete the documentation pass below, and get approval before merging.
+   Don't bypass a failing or missing check to merge a change.
    Every completed merge is a Luna update: record it in the PR and record shipped
    changes in the changelog. A merge does not publish a download; see the
    [release guide](docs/releasing.md) for which updates need one.
