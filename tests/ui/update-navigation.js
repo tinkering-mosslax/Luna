@@ -18,6 +18,13 @@ const release = { version: '0.1.1', url: 'https://example.test/luna-release' };
       window.__LUNA_MODE = location.search === '?cold' ? 'settings:update' : 'chat';
       window.__LUNA_PREWARM = location.search === '?warm';
       ${mock}
+      const invoke = window.__TAURI__.core.invoke;
+      window.__TAURI__.core.invoke = async (cmd, args) => {
+        if (cmd === 'update_info' && window.__holdVersion) {
+          await new Promise((resolve) => { window.__releaseVersion = resolve; });
+        }
+        return invoke(cmd, args);
+      };
       window.__TAURI__.event.emit = async (event) => { if (event === 'bubble-ready') window.__warmed = true; };
       </script><script src="chat.js"></script>`));
     const p = await browser.newPage({ viewport: { width: 600, height: 460 }, reducedMotion: 'reduce' });
@@ -56,6 +63,21 @@ const release = { version: '0.1.1', url: 'https://example.test/luna-release' };
     await p.locator('#btn-update').click();
     assert.deepEqual(await p.evaluate(() => window.__calls.find(([name]) => name === 'open_link')), ['open_link', { url: release.url }]);
     console.log('PASS update request scrolls existing Settings; only the download button opens the release');
+    await p.goto('file://' + file);
+    await p.locator('#bubble.live #input').waitFor();
+    await p.evaluate(() => { window.__holdVersion = true; });
+    // Do not await the listener: its version request deliberately has not resolved.
+    await p.evaluate(() => { window.__emit('bubble-show', { mode: 'settings:update' }); });
+    await p.waitForFunction(() => typeof window.__releaseVersion === 'function');
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));
+    await p.locator('#bubble.live #input').waitFor();
+    await p.evaluate(() => {
+      window.__releaseVersion();
+      return new Promise((resolve) => setTimeout(resolve, 0)); // drain the completed request's microtasks
+    });
+    assert.equal(await p.locator('#settings').evaluate((e) => e.hidden), true);
+    assert.equal(await p.locator('#bubble.live #input').isVisible(), true);
+    console.log('PASS a delayed update request cannot replace a newer Chat');
     console.log('ALL PASS');
   } finally {
     await browser.close();

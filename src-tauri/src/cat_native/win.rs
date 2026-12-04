@@ -75,7 +75,6 @@ struct Speech {
     seq: u64,
     text: String,
     dur: Duration,
-    action: Option<Status>,
 }
 
 fn reply_teaser(agent: &str, preview: Option<&str>) -> String {
@@ -91,6 +90,7 @@ pub struct Shared {
     rect: Mutex<CatRect>,
     home: Mutex<bool>,
     speech: Mutex<Speech>,
+    update_request: Mutex<Option<String>>,
     /// The selected agent's name, a fallback for status words.
     agent: Mutex<String>,
     /// Things she might say when you rest the pointer on her (from the companion).
@@ -144,17 +144,16 @@ impl Shared {
     }
     /// Show a speech bubble for a while.
     pub fn say(&self, text: String, dur: Duration) {
-        self.speak(text, dur, None);
-    }
-    pub fn announce_update(&self) {
-        self.speak("A new version of me is out. Click for Settings.".into(), Duration::from_secs(8), Some(Status::Update));
-    }
-    fn speak(&self, text: String, dur: Duration, action: Option<Status>) {
         if let Ok(mut s) = self.speech.lock() {
             s.seq += 1;
             s.text = text;
             s.dur = dur;
-            s.action = action;
+        }
+        self.wake();
+    }
+    pub fn announce_update(&self, version: String) {
+        if let Ok(mut request) = self.update_request.lock() {
+            *request = Some(version);
         }
         self.wake();
     }
@@ -329,6 +328,7 @@ pub struct Handlers {
     pub on_reorder: Box<dyn Fn(Vec<usize>) + Send + Sync>,
     /// Her status bubble was clicked (or her, while she's frantic about something due).
     pub on_status: Box<dyn Fn(Status) + Send + Sync>,
+    pub on_update_shown: Box<dyn Fn(String) + Send + Sync>,
     /// Files dropped on her: their paths.
     pub on_files: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -400,7 +400,6 @@ struct Bubble {
     text: String,
     since: Instant,
     until: Instant,
-    action: Option<Status>,
 }
 
 const STATUS_MORPH_TIME: f64 = 0.22;
@@ -485,6 +484,7 @@ struct State {
     /// Rendered text (coverage mask) cache: (text, dpi) → (mask, w, h)
     glyph_cache: Vec<CachedGlyphs>,
     speech_seq: u64,
+    update_notice: crate::updates::Notice,
     last_key: Option<(View, String, i32, i32)>,
     pressed: Option<(POINT, (f64, f64))>,
     dragging: bool,
@@ -1037,6 +1037,13 @@ impl State {
         self.menu_hits.iter().position(|(cx, cy, r)| (x as f64 - cx).hypot(y as f64 - cy) <= r + 2.0)
     }
 
+    fn update_shown(&mut self) {
+        if let Some(version) = self.update_notice.acknowledge() {
+            let cb = self.cb.clone();
+            std::thread::spawn(move || (cb.on_update_shown)(version));
+        }
+    }
+
     fn take_inputs(&mut self, now: Instant) {
         if self.leaving.is_some() {
             return;
@@ -1055,7 +1062,7 @@ impl State {
                 replies.clear_timed();
             }
             self.brain.begin_farewell(now, !self.reduced_motion);
-            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600), action: None });
+            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600) });
             self.last_key = None;
             return;
         }
@@ -1090,12 +1097,15 @@ impl State {
             }
         }
         self.was_chat_open = self.inputs.chat_open;
+        if let Some(version) = self.shared.update_request.lock().ok().and_then(|mut request| request.take()) {
+            self.update_notice.queue(version);
+        }
         if let Ok(sp) = self.shared.speech.lock() {
             if sp.seq != self.speech_seq {
                 self.speech_seq = sp.seq;
                 // Never over her open chat. The farewell owns its own line.
                 if !self.hidden && !self.inputs.chat_open {
-                    self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur, action: sp.action });
+                    self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur });
                 }
             }
         }
@@ -1224,6 +1234,7 @@ impl State {
             && (self.dragging
                 || self.brain.animating(now)
                 || self.status_visual.as_ref().is_some_and(|v| v.morph.is_some())
+                || self.update_notice.animating(now)
                 || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
                 || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
                 || self.status_since.map(|(_, t)| now - t < Duration::from_millis(350)).unwrap_or(false)
@@ -1460,9 +1471,12 @@ impl State {
             (base_x as f64, base_y as f64, cw as f64, ch as f64), head_x, self.area, dpi, self.carried_above));
         let dots = dots_shape.map(|(shape, side)| (side, shape.w + 6.0 * dpi));
         let reply_label = if unread > 1 { format!("{unread} replies") } else { "Reply".into() };
+        let update_age = self.update_notice.advance(now, show_status && !self.hidden
+            && !self.inputs.chat_open && !Brain::working(&self.inputs)
+            && status.is_none() && self.menu.is_none() && !self.dragging);
         let spoken = self.bubble.as_ref().filter(|_| !working_dots && !notification);
-        let is_spoken = spoken.is_some();
-        let target = spoken.and_then(|b| b.action).or(status);
+        let is_spoken = update_age.is_some() || spoken.is_some();
+        let target = if update_age.is_some() { Some(Status::Update) } else { status };
         let on_status = self.status_hover && target.is_some();
         // (never over her open chat)
         let hover_ok = self.leaving.is_none() && self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
@@ -1476,7 +1490,14 @@ impl State {
             Dots,
             Pill { status: Status, text: String },
         }
-        let over = if working_dots {
+        let over = if let Some(age) = update_age {
+            let t = age.as_secs_f64();
+            let fade = age.saturating_sub(crate::updates::Notice::HOLD).as_secs_f64()
+                / crate::updates::Notice::FADE.as_secs_f64();
+            let (rise, opacity) = if self.reduced_motion { (0.0, 1.0) }
+                else { (((1.0 - settle(t, 0.3)) * 6.0 * dpi).round(), smoothstep(t / 0.16) * (1.0 - smoothstep(fade))) };
+            Some(Over::Words { text: "A new version of me is out. Click for Settings.".into(), rise, opacity })
+        } else if working_dots {
             // The shortcut is a real click target, not an ambient hover line.
             self.label = None;
             self.hover_line = None;
@@ -1990,22 +2011,28 @@ impl State {
         }
         self.cat_box = (cx, cy, cw, ch);
 
-        unsafe {
+        let fade_value = self.fade_value(now);
+        let painted = unsafe {
             let s = self.surface.as_ref().unwrap();
             let screen = GetDC(std::ptr::null_mut());
             let dst = POINT { x: left, y: top };
             let size = SIZE { cx: ww, cy: wh };
             let src = POINT { x: 0, y: 0 };
-            let fade = (self.fade_value(now) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let fade = (fade_value * 255.0).round().clamp(0.0, 255.0) as u8;
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: fade, AlphaFormat: AC_SRC_ALPHA as u8 };
-            UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA);
+            let ok = UpdateLayeredWindow(self.hwnd, screen, &dst, &size, s.dc, &src, 0, &blend, ULW_ALPHA) != 0;
             ReleaseDC(std::ptr::null_mut(), screen);
+            ok
+        };
+        if painted && !self.window_hidden && target == Some(Status::Update)
+            && text_mask.is_some() && shape.is_some_and(|sh| sh.opacity * fade_value >= 0.5) {
+            self.update_shown();
         }
         if let Ok(mut r) = self.shared.rect.lock() {
             let a = self.area;
             *r = CatRect { x: base_x, y: base_y, w: cw, h: ch, work: (a.x as i32, a.y as i32, a.w as i32, a.h as i32), scale: self.dpi };
         }
-        self.last_key = Some(key);
+        self.last_key = painted.then_some(key);
     }
 }
 
@@ -2183,8 +2210,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if let Status::Finished(chat) = target {
                             if let Ok(mut replies) = s.shared.replies.lock() { replies.dismiss(chat); }
                         }
-                        if target == Status::Update && s.bubble.as_ref().is_some_and(|b| b.action == Some(target)) {
-                            s.bubble = None;
+                        if target == Status::Update && s.status_target == Some(Status::Update) {
+                            s.update_shown();
+                            s.update_notice.dismiss();
                         }
                         if !s.inputs.waiting || !matches!(target, Status::Alert | Status::Finished(_)) {
                             status_click = Some((target, s.cb.clone()));
@@ -2326,7 +2354,8 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         hwnd: AtomicIsize::new(0),
         rect: Mutex::new(CatRect::default()),
         home: Mutex::new(false),
-        speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO, action: None }),
+        speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
+        update_request: Mutex::new(None),
         agent: Mutex::new(String::new()),
         hover_lines: Mutex::new(Vec::new()),
         replies: Mutex::new(ReplyNotices::default()),
@@ -2410,6 +2439,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
                 bubble: None,
                 glyph_cache: Vec::new(),
                 speech_seq: 0,
+                update_notice: crate::updates::Notice::default(),
                 last_key: None,
                 pressed: None,
                 dragging: false,

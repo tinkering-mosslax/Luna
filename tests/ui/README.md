@@ -32,7 +32,9 @@ The suite reports a pass only if the script exits successfully and ends with
   removal in the native reply queue.
 - `update-navigation.js` simulates the native update request for cold, prewarmed,
   Chat, and already-open Settings views. It checks that Version is visible and only the
-  **Get version …** button opens the release link. Rust geometry tests check dot
+  **Get version …** button opens the release link, and a delayed update request cannot
+  replace a newer Chat request. Rust tests also check that an interrupted notice waits
+  for a clear moment and is acknowledged once. Rust geometry tests check dot
   centering, pointer coverage and space for both labels during the native changeover;
   actual Windows hover, timing feel and announcement clicks still need a desktop check.
 - `music-volume.js` exercises the real site bridge on a synthetic page. It checks that

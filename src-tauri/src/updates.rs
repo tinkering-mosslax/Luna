@@ -23,6 +23,76 @@ pub struct Release {
     pub url: String,
 }
 
+/// A notice can wait behind panels or chat activity without counting as announced.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct Notice {
+    pending: Option<String>,
+    since: Option<std::time::Instant>,
+}
+
+#[cfg(any(windows, test))]
+impl Notice {
+    pub(crate) const HOLD: Duration = Duration::from_secs(8);
+    pub(crate) const FADE: Duration = Duration::from_millis(220);
+
+    pub(crate) fn queue(&mut self, version: String) {
+        self.pending = Some(version);
+        self.since = None;
+    }
+
+    pub(crate) fn advance(&mut self, now: std::time::Instant, clear: bool) -> Option<Duration> {
+        if !clear || self.since.is_some_and(|t| now - t >= Self::HOLD + Self::FADE) {
+            self.since = None;
+        }
+        if !clear {
+            return None;
+        }
+        if self.pending.is_some() && self.since.is_none() {
+            self.since = Some(now);
+        }
+        self.since.map(|t| now - t)
+    }
+
+    /// Called only after a visible paint (or a click on the visible notice).
+    pub(crate) fn acknowledge(&mut self) -> Option<String> {
+        if self.since.is_some() { self.pending.take() } else { None }
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.since = None;
+    }
+
+    pub(crate) fn animating(&self, now: std::time::Instant) -> bool {
+        self.since.is_some_and(|t| now - t < Self::FADE || now - t >= Self::HOLD)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn notice_waits_for_a_clear_frame_and_is_acknowledged_only_once() {
+    use std::time::Instant;
+    let mut notice = Notice::default();
+    let now = Instant::now();
+    notice.queue("1.2.3".into());
+    assert_eq!(notice.advance(now, false), None);
+    assert_eq!(notice.acknowledge(), None);
+    let later = now + Duration::from_secs(60);
+    assert_eq!(notice.advance(later, true), Some(Duration::ZERO));
+    // Higher-priority work interrupts the entrance before a visible frame.
+    assert_eq!(notice.advance(later + Duration::from_millis(50), false), None);
+    assert_eq!(notice.acknowledge(), None);
+    let clear = later + Duration::from_secs(10);
+    assert_eq!(notice.advance(clear, true), Some(Duration::ZERO));
+    assert!(notice.animating(clear));
+    assert_eq!(notice.acknowledge().as_deref(), Some("1.2.3"));
+    assert_eq!(notice.acknowledge(), None);
+    assert!(notice.advance(clear + Duration::from_secs(1), true).is_some());
+    assert_eq!(notice.advance(clear + Notice::HOLD + Notice::FADE, true), None);
+    notice.dismiss();
+    assert_eq!(notice.advance(clear + Duration::from_secs(20), true), None);
+}
+
 /// The newer release found last, if any.
 static NEWER: Mutex<Option<Release>> = Mutex::new(None);
 
