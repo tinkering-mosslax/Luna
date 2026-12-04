@@ -199,9 +199,10 @@ your agents can all change it, and Luna's list follows along.
   shown if Luna can't find them).
 - **Your agents.** Adding Codex, Gemini CLI, OpenCode, Aider, or any other.
 - **Version.** The version you have. When a newer one is on her
-  [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, Luna says so once.
-  She first checks about a minute after launch, then once a day. Nothing is downloaded or
-  installed by itself.
+  [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, it appears here
+  right away. Luna announces it once, when she is visible and isn't busy with a chat or
+  a higher-priority notice. She checks about a minute after launch, then once a day.
+  Nothing is downloaded or installed by itself.
 
 The tray icon (near the clock) has the rest: open the chat, open Orca, roam, start with
 Windows, and quit.

@@ -44,6 +44,7 @@
   const drafts = new Map(); // unsent text and files belong to the chat they were composed in
   let repliesOnly = false;
   let panelChanging = false;
+  let panelRequest = 0; // Only the latest navigation may show a panel.
   let noteTimer = null;
   const itemByRow = new WeakMap();
 
@@ -768,10 +769,12 @@
       ul.append(li);
     }
   }
-  async function switchChat(id, notice = false) {
+  async function switchChat(id, notice = false, request = panelRequest) {
     try {
       const snap = await invoke("show_chat", notice ? { chat: id, notice } : { chat: id });
+      if (request !== panelRequest) return false;
       if (snap.chat !== chatId) await useSnapshot(snap);
+      if (request !== panelRequest) return false;
     } catch (e) {
       if (!notice) showNote(String(e), 4000);
       return false;
@@ -1696,6 +1699,7 @@
   }
   function closeBubble() {
     if (closing || !shown) return;
+    panelRequest++;
     closing = true;
     reportChatView();
     closeList();
@@ -2241,10 +2245,17 @@
     const body = els.settings.querySelector(".sheet-body");
     body.scrollTop = body.scrollHeight;
   }
-  async function openSettings(toVersion) {
-    settings = await invoke("get_settings");
+  async function openSettings(toVersion, request) {
+    const version = invoke("update_info").catch(() => null);
+    const prefs = await invoke("get_settings");
+    const info = toVersion ? await version : null;
+    if (request !== panelRequest) return;
+    settings = prefs;
     showSettings();
-    const version = invoke("update_info").then(showVersion, () => {});
+    if (info) showVersion(info);
+    else if (!toVersion) version.then((value) => {
+      if (value && request === panelRequest) showVersion(value);
+    });
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts()).map((x) => ({ ...x }));
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
@@ -2253,7 +2264,6 @@
     loadLooks();
     renderCustomAgents();
     agentNote("Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.");
-    if (toVersion) await version;
     els.settings.hidden = false;
     retarget();
   }
@@ -2665,7 +2675,7 @@
     els.widget.hidden = true;
     useSize("bubble");
   }
-  async function openWidget(index, justSignedIn = false) {
+  async function openWidget(index, justSignedIn, request) {
     closeWidget();
     let info;
     try {
@@ -2673,6 +2683,7 @@
     } catch (e) {
       info = { name: "", widget: { kind: "missing" }, error: String(e) };
     }
+    if (request !== panelRequest) return;
     widget = { index, info, signedInAt: justSignedIn ? performance.now() : 0 };
     $("widget-title").textContent = info.name || "";
     const open = $("btn-widget-open");
@@ -3243,6 +3254,7 @@
   // loaded (hidden), so coming back to the chat is instant and nothing is lost.
   const goBackToLuna = () => {
     if (closing || !shown) return;
+    panelRequest++;
     closing = true;
     reportChatView();
     closeList();
@@ -3260,7 +3272,7 @@
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
-  async function present(mode, toVersion = false) {
+  async function present(mode, toVersion = false, request = ++panelRequest) {
     panelChanging = true;
     reportChatView();
     sinking++; // (a close still on its way in is called off)
@@ -3275,9 +3287,11 @@
     if (asking) {
       try {
         const snap = await invoke("show_chat", { chat: asking.id });
+        if (request !== panelRequest) return;
         if (snap.chat !== chatId) await useSnapshot(snap);
       } catch (_) {}
     }
+    if (request !== panelRequest) return;
     // "Needs OK" with nothing waiting any more (it was answered meanwhile): the chat
     if (mode === "approve" && !pendingAsks().length) mode = "chat";
     els.approve.hidden = mode !== "approve";
@@ -3289,17 +3303,18 @@
     } else if (mode === "settings") {
       settingsFromMenu = true;
       bubbleEl.classList.add("solo");
-      await openSettings(toVersion);
+      await openSettings(toVersion, request);
     } else if (w) {
       settingsFromMenu = false;
       bubbleEl.classList.add("solo");
       els.settings.hidden = true;
-      await openWidget(Number(w[1]), !!w[2]);
+      await openWidget(Number(w[1]), !!w[2], request);
     } else {
       settingsFromMenu = false;
       bubbleEl.classList.remove("solo");
       els.settings.hidden = true;
     }
+    if (request !== panelRequest) return;
     if (mode === "replies" || mode === "reply-gone") {
       setPicker(true, { still: true, replies: true });
       if (mode === "reply-gone") showReplyError();
@@ -3323,6 +3338,7 @@
   let readyToShow = false;
   let earlyShow = null;
   async function showBubble(p) {
+    const request = ++panelRequest;
     let mode = p.mode || "chat";
     const toVersion = mode === "settings:update";
     if (toVersion) mode = "settings";
@@ -3331,7 +3347,9 @@
     if (working) {
       // Use the chat the dots pointed to when clicked, even if it has since finished.
       // If it was removed, leave the current panel alone rather than opening another chat.
-      if (!await switchChat(Number(working[1]), true)) {
+      const available = await switchChat(Number(working[1]), true, request);
+      if (request !== panelRequest) return;
+      if (!available) {
         if (shown && bubbleEl.classList.contains("live")) showNote("That chat is no longer available.");
         else {
           shown = false;
@@ -3345,8 +3363,9 @@
       const target = reply[1] ? Number(reply[1]) : unread.length === 1 ? unread[0].id : null;
       // A timed notice is exact. A lingering notice only switches for a single unread chat.
       // Validate even the current ID, in case the chat was unlisted during the click.
-      mode = target === null ? "replies" : await switchChat(target, true) ? "chat" : "reply-gone";
+      mode = target === null ? "replies" : await switchChat(target, true, request) ? "chat" : "reply-gone";
     }
+    if (request !== panelRequest) return;
     // chosen from her menu while it's out already showing just that: nothing to change
     const now = !els.approve.hidden ? "approve" : !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : repliesOnly ? "replies" : "chat";
     if (shown && !closing && bubbleEl.classList.contains("live") && mode.replace(/:signed-in$/, "") === now) {
@@ -3359,7 +3378,8 @@
     closing = false;
     shown = true;
     if (p.anchor) setAnchor(p.anchor);
-    await present(mode, toVersion);
+    await present(mode, toVersion, request);
+    if (request !== panelRequest) return;
     if (mode === "chat" && !sel.project) setPicker(true);
     takeDropped();
   }

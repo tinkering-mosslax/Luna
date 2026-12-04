@@ -64,9 +64,12 @@ behavior and the [release guide](releasing.md) for building and packaging it.
   missing or unlisted chat shows a message instead of switching to another transcript.
   While the pointer is on a native status pill, the glass and its hit area stay
   under the pointer as the preview reflows. Only the content crossfades.
-- **Update announcement.** The native speech bubble carries a Settings action only
-  for the release notice. It uses the same cached WebView open path as other panels;
-  `settings:update` opens Settings and scrolls to Version without opening a browser.
+- **Update announcement.** The checker makes a discovered release available in Settings
+  immediately. The native cat holds the notice separately from regular speech until
+  Luna is visible, her panel is closed, and no higher-priority status needs the spot.
+  The app records the version as announced after a visible frame, not at discovery.
+  `settings:update` uses the cached WebView, opens Settings at Version, and does not
+  open a browser. A delayed panel response cannot reveal Settings over a newer request.
 
 ## What survives a restart
 

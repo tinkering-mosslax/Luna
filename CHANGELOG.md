@@ -5,7 +5,8 @@
 - Center the working dots and ease between status bubbles and reply previews without
   flickering under the pointer. The transition respects Windows' animation setting.
 - Click a new-version announcement to open **Settings → Version**. The release page
-  still opens only when you choose **Get version …**.
+  still opens only when you choose **Get version …**. Luna waits to announce it if
+  she's busy, and a delayed notice click won't override your next panel choice.
 
 ## 0.1.5
 

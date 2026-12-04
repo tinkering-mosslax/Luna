@@ -869,14 +869,14 @@ pub fn run() {
             let told_app = handle.clone();
             updates::start(move |r| {
                 let _ = told_app.emit_to("chat", "update-available", r);
-                let Some(agent) = told_app.try_state::<SharedAgent>() else { return };
-                let mut g = lock(&agent.inner);
-                if g.cfg.update_told != r.version {
-                    g.cfg.update_told = r.version.clone();
-                    config::save(&g.cfg);
-                    #[cfg(windows)]
-                    if let Some(n) = native_cat(&told_app) {
-                        n.announce_update();
+                #[cfg(windows)]
+                {
+                    let Some(agent) = told_app.try_state::<SharedAgent>() else { return };
+                    let unseen = lock(&agent.inner).cfg.update_told != r.version;
+                    if unseen {
+                        if let Some(n) = native_cat(&told_app) {
+                            n.announce_update(r.version.clone());
+                        }
                     }
                 }
             });
@@ -919,6 +919,7 @@ pub fn run() {
                 let start = cfg.cat_x.zip(cfg.cat_y);
                 let voice = companion.clone();
                 let (h5, h6, h7) = (handle.clone(), handle.clone(), handle.clone());
+                let update_app = handle.clone();
                 let handlers = cat_native::Handlers {
                     on_click: Box::new(move || toggle_chat_window(&h1)),
                     on_focus_chat: Box::new(move || focus_chat_window(&h7)),
@@ -936,6 +937,15 @@ pub fn run() {
                         cat_native::Status::Dots => {
                             if let Some(chat) = h5.state::<SharedAgent>().working_chat() {
                                 let _ = open_bubble(&h5, &format!("working:{chat}"));
+                            }
+                        }
+                    }),
+                    on_update_shown: Box::new(move |version| {
+                        if let Some(agent) = update_app.try_state::<SharedAgent>() {
+                            let mut g = lock(&agent.inner);
+                            if updates::newer().is_some_and(|r| r.version == version) && g.cfg.update_told != version {
+                                g.cfg.update_told = version;
+                                config::save(&g.cfg);
                             }
                         }
                     }),
