@@ -65,10 +65,11 @@ The restored selection is listed at startup, even for an older settings file wit
 saved list. Other saved entries don't start agent processes in the background; their
 history opens when selected. Opening the same agent conversation in the same worktree
 does not duplicate it. Clicking **×** unlists the entry without deleting its history
-or interrupting its reply. If that was the selected chat, it stays on screen for now,
-but it isn't reopened and re-added on the next launch. The Tauri command named
-`close_chat` performs this unlist operation; **Stop** and **Delete conversation** are
-separate actions.
+or interrupting its reply. If it was selected, `agent.rs` selects a blank conversation
+with the same agent, project and worktree, broadcasts the new snapshot, and saves that
+selection. It remains selected whether the bubble is hidden and shown again or Luna
+is restarted. Removing another entry leaves the selected chat alone. The Tauri command
+`close_chat` performs this operation; **Stop** and **Delete conversation** are separate.
 
 ## Projects and Orca
 

@@ -702,7 +702,7 @@
   }
 
   // ---------- open chats ----------
-  // Listed chats may be live or restored from saved history. Removal only hides the row.
+  // Removal unlists a chat; if it was selected, a blank conversation takes its place.
   function chatTitle(c) {
     const s = c.selection || {};
     const conv = s.agent === sel.agent && s.worktree === sel.worktree && conversations.find((x) => x.id === s.conversation);
@@ -740,7 +740,8 @@
       x.addEventListener("click", async () => {
         try {
           const snap = await invoke("close_chat", { chat: c.id });
-          if (snap.chats) {
+          if (snap.chat != null && snap.chat !== chatId) await useSnapshot(snap);
+          else if (snap.chats) {
             openChats = snap.chats;
             renderOpenChats();
           }

@@ -20,7 +20,8 @@ The suite reports a pass only if the script exits successfully and ends with
 `ALL PASS`. Run an individual script for the full error if the summary is not enough.
 
 - `open-chats.js` checks switching, chat-specific actions, work continuing in the
-  background, project removal, and the list staying visible when empty.
+  background, project removal, the list staying visible when empty, and reopening after
+  removing the current chat and leaving via Back or an outside click.
 - `search.js` checks the solid search surface and that choosing a result closes the
   picker and shows the destination.
 - `theme.js` checks the contrast of secondary labels and destructive actions over

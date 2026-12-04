@@ -17,6 +17,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     const A = { id: 1, selection: { ...here, conversation: 'a.jsonl' }, title: 'Tidy the logs', agentName: 'Pi', busy: true, unread: false, waitingForYou: false };
     const B = { id: 2, selection: { ...here, conversation: 'b.jsonl' }, title: 'Write the README', agentName: 'Pi', busy: false, unread: true, waitingForYou: false };
     let nextChat = 3;
+    let active = A.id;
     let hidden = [];
     window.__MOCK = {
       handle(cmd, args) {
@@ -31,13 +32,23 @@ const UI = path.join(__dirname, '..', '..', 'ui');
         ].filter((p) => !hidden.includes(p.path)) };
         if (cmd === 'select') {
           const { selection } = args;
-          return { chat: nextChat++, chats: [A, B], selection, busy: false,
+          active = nextChat++;
+          return { chat: active, chats: [A, B], selection, busy: false,
             items: selection.conversation ? [{ id: 99, role: 'assistant', text: 'Saved reply', meta: {} }] : [] };
         }
-        if (cmd === 'close_chat') return { chats: args.chat === A.id ? [B] : [] };
+        if (cmd === 'close_chat') {
+          if (args.chat === A.id && active === A.id) {
+            active = nextChat++;
+            return { chat: active, chats: [B], selection: { ...here, conversation: '' }, busy: false, items: [] };
+          }
+          return { chats: args.chat === A.id ? [B] : [] };
+        }
         if (cmd === 'get_snapshot') return { chat: 1, chats: [A, B], selection: A.selection, busy: true, running: true, unread: false, agentName: 'Pi', items: [{ id: 1, role: 'user', text: 'tidy the logs', meta: {} }] };
-        if (cmd === 'show_chat' && args.chat === 2) return { chat: 2, chats: [{ ...A }, { ...B, unread: false }], selection: B.selection, busy: false, running: true, unread: false, agentName: 'Pi',
-          items: [{ id: 10, role: 'user', text: 'write the readme', meta: {} }, { id: 11, role: 'assistant', text: 'Here it is.', meta: {} }, { id: 12, role: 'permission', text: 'README.md', meta: { requestId: '7', tool: 'Write', status: 'pending' } }] };
+        if (cmd === 'show_chat' && args.chat === 2) {
+          active = B.id;
+          return { chat: active, chats: [{ ...A }, { ...B, unread: false }], selection: B.selection, busy: false, running: true, unread: false, agentName: 'Pi',
+            items: [{ id: 10, role: 'user', text: 'write the readme', meta: {} }, { id: 11, role: 'assistant', text: 'Here it is.', meta: {} }, { id: 12, role: 'permission', text: 'README.md', meta: { requestId: '7', tool: 'Write', status: 'pending' } }] };
+        }
       },
     };`;
   fs.writeFileSync(page, fs.readFileSync(UI + '/chat.html', 'utf8').replace('<script src="chat.js"></script>', `<script>${setup};window.__LUNA_ANCHOR={side:'above',tail:190};${mock}</script><script src="chat.js"></script>`));
@@ -141,6 +152,27 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.getByRole('button', { name: 'Remove Write the README from Open chats' }).click();
   await p.locator('#open-chats-empty').waitFor({ state: 'visible' });
   check('Open chats stays visible when empty', await p.locator('#open-chats li').count() === 0);
+
+  const isNewConversation = async () => !(await texts()).length && (await p.getAttribute(picker, 'title')).endsWith('› New Conversation');
+  for (const leave of ['Back', 'outside click']) {
+    await p.reload();
+    await p.click(picker);
+    await removeA.click();
+    await removeA.waitFor({ state: 'detached' });
+    check(`removing the current chat starts a new conversation (${leave})`, await isNewConversation(), await texts());
+    // If the picker is open, its own Back returns to the transcript first.
+    if (await p.locator('#context').evaluate((e) => e.classList.contains('open'))) await p.click('#btn-picker-close');
+    if (leave === 'Back') await p.click('#btn-back');
+    else await p.mouse.click(1, 1);
+    const command = leave === 'Back' ? 'back_to_menu' : 'tuck_away';
+    await p.waitForFunction((cmd) => window.__calls.some(([c]) => c === cmd), command);
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));
+    await p.waitForSelector('#bubble.live');
+    check(`reopening after ${leave} stays in the new conversation`, await isNewConversation(), await texts());
+    await p.click(picker);
+    check(`the removed row stays gone and the other chat stays listed (${leave})`,
+      await removeA.count() === 0 && await p.getByRole('button', { name: 'Remove Write the README from Open chats' }).count() === 1);
+  }
 
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));

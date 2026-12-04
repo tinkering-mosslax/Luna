@@ -548,7 +548,7 @@ fn show_chat(agent: State<SharedAgent>, chat: u64) -> R<Snapshot> {
     agent.show_chat(chat)
 }
 
-/// Remove a picker entry; its conversation and any ongoing reply remain intact.
+/// Remove a picker entry and replace it with a blank chat if it was selected.
 #[tauri::command]
 fn close_chat(agent: State<SharedAgent>, chat: u64) -> Snapshot {
     agent.unlist_chat(chat)

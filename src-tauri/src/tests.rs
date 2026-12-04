@@ -469,13 +469,16 @@ for line in sys.stdin:
     assert_eq!(restored.chats[0].selection.conversation, "s1");
     a.show_chat(restored_id).unwrap();
     let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "earlier answer"));
-    a.unlist_chat(restored_id);
+    let blank = a.unlist_chat(restored_id);
+    assert_ne!(blank.chat, restored_id);
+    assert!(blank.items.is_empty());
     let removed = crate::config::load();
     assert!(removed.open_chats.is_empty());
     assert!(removed.last.conversation.is_empty(), "removal must not resurrect the shown chat on startup");
     let reopened = a.select(s.selection);
-    assert_eq!(reopened.chat, restored_id);
+    assert_ne!(reopened.chat, blank.chat);
     assert_eq!(reopened.chats.len(), 1);
+    wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "earlier answer"));
     // it says it can delete: it's asked to
     a.acp_delete("s1").unwrap();
     assert_eq!(std::fs::read_to_string(work.join("agent-cli.deleted")).unwrap(), "s1");
@@ -1101,19 +1104,29 @@ for line in lines:
     let s = wait_until(&a, 20, |s| !s.busy);
     assert_eq!(said(&s).last().unwrap(), "allowed ask a");
 
-    // Removing a working B only hides its row; its pending approval and reply survive.
+    // Removing the current chat makes way for a new conversation without stopping B.
     a.send_in(Some(chat_b), "ask b again".into(), vec![]).unwrap();
     let shown = a.show_chat(chat_b).unwrap();
     assert_eq!(shown.chat, chat_b);
     wait_until(&a, 20, |s| !pending(s).is_empty());
     let removed = a.unlist_chat(chat_b);
-    assert_eq!(removed.chat, chat_b);
-    assert_eq!(removed.chats.len(), 1);
-    assert!(removed.busy);
+    assert_ne!(removed.chat, chat_b);
+    assert_eq!(removed.chats.iter().map(|c| c.id).collect::<Vec<_>>(), [chat_a]);
+    assert_eq!(removed.selection, here);
+    assert!(removed.items.is_empty() && !removed.busy);
+    assert_eq!(a.snapshot().chat, removed.chat, "the new conversation stays selected");
+    let saved = crate::config::load();
+    assert_eq!(saved.last, here, "restart also starts in the new conversation");
+    assert_eq!(saved.open_chats.len(), 1);
+
     a.answer_permission_in(Some(chat_b), "7", "allow").unwrap();
-    let s = wait_until(&a, 20, |s| !s.busy);
-    assert_eq!(said(&s).last().unwrap(), "allowed ask b again");
+    let s = wait_until(&a, 20, |s| !s.any_working);
+    assert_eq!(s.chat, removed.chat, "B's reply does not change the selected chat");
+    assert!(s.items.is_empty());
     assert!(s.chats.iter().all(|c| c.id != chat_b));
+    let b = a.select(shown.selection);
+    assert_eq!(b.chat, chat_b, "B can still be opened explicitly");
+    assert_eq!(said(&b).last().unwrap(), "allowed ask b again");
     a.shutdown();
 }
 
