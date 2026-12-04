@@ -63,9 +63,9 @@ can turn that off in the tray menu).
 - **She gets to work.** While any chat's agent is working, she flips open a little laptop
   and types, whether her chat is open or not. The working dots stay clickable
   alongside her shortcuts and when another chat is open, unless a higher-priority
-  notice needs the spot. Click them to open the working chat. If several are working,
-  they open the one you viewed most recently among those still working. The dots
-  aren't shown when you're already looking at that conversation.
+  notice needs the spot. They skip the chat you're looking at and open the most
+  recently visited chat that's still working elsewhere. If only the chat you're
+  looking at is working, the dots stay hidden.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
   **Reply** or **Needs OK** pill above her. A timed **Reply** opens the chat that just
   finished; point at it for a short preview. **Needs OK** takes priority until the

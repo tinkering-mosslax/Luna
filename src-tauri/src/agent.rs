@@ -349,12 +349,13 @@ impl Inner {
     }
 
     fn working_target(&self) -> Option<u64> {
-        self.chats.iter().filter(|(_, chat)| chat.listed && chat.busy && !chat.waiting_for_you())
+        self.chats.iter()
+            .filter(|&(&id, chat)| Some(id) != self.visible_chat && chat.listed && chat.busy && !chat.waiting_for_you())
             .max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
     }
 
     fn working_elsewhere(&self) -> bool {
-        self.working_target().is_some_and(|id| self.visible_chat != Some(id))
+        self.working_target().is_some()
     }
 
     fn chat_list(&self) -> Vec<ChatInfo> {
@@ -695,7 +696,7 @@ impl Agent {
         self.emit_reset(g);
     }
 
-    /// The most recently visited open conversation that's still working.
+    /// The most recently visited open conversation that's still working outside the focused transcript.
     #[cfg(any(windows, test))]
     pub fn working_chat(&self) -> Option<u64> {
         lock(&self.inner).working_target()
@@ -2201,7 +2202,7 @@ mod outbox_tests {
     }
 
     #[test]
-    fn working_dots_target_the_last_visited_chat_thats_still_working() {
+    fn working_dots_target_the_last_visited_working_chat_outside_the_focused_transcript() {
         let _config = isolate_config();
         let a = Agent::new(Box::new(|_, _| {}), Config::default());
         let pi = Selection { agent: "pi".into(), worktree: "w".into(), ..Default::default() };
@@ -2220,9 +2221,15 @@ mod outbox_tests {
         assert!(a.snapshot().working_elsewhere, "work is available beside an idle chat");
         a.show_chat(first.chat).unwrap();
         a.mark_read(Some(first.chat));
-        assert!(!a.snapshot().working_elsewhere, "don't duplicate the focused working transcript");
+        assert!(a.snapshot().working_elsewhere, "keep the shortcut when both the focused chat and another chat are working");
+        assert_eq!(a.working_chat(), Some(second.chat), "skip the focused transcript at click time too");
+        lock(&a.inner).chats.get_mut(&second.chat).unwrap().busy = false;
+        assert!(!a.snapshot().working_elsewhere, "hide the shortcut when only the focused chat is working");
+        assert_eq!(a.working_chat(), None);
         a.mark_read(None);
         assert!(a.snapshot().working_elsewhere, "the shortcut returns when the transcript is no longer focused");
+        assert_eq!(a.working_chat(), Some(first.chat));
+        lock(&a.inner).chats.get_mut(&second.chat).unwrap().busy = true;
         // A blank chat isn't listed once you leave it; open a fresh idle chat.
         let idle = a.select(pi);
 

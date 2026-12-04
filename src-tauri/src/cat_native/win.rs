@@ -1454,7 +1454,7 @@ impl State {
             self.label = None;
             self.hover_line = None;
             match status {
-                Some(Status::Dots) => Some(Over::Dots),
+                Some(Status::Dots) => unreachable!("working dots are handled before hover and speech"),
                 Some(Status::Alert) => Some(Over::Pill { status: Status::Alert, text: reply_label }),
                 Some(status @ Status::Finished(_)) => Some(Over::Pill { status, text: "Reply".into() }),
                 Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK".into() }),
@@ -1507,7 +1507,7 @@ impl State {
         }
         let theme = BubbleTheme::new(self.dark);
 
-        // content: text mask and padding, or the dots
+        // Text metrics apply only to words and labels; the dots already have a shape.
         let mut text_mask = None;
         let (cw_, ch_, pad_x, pad_y) = match &over {
             Some(Over::Words { text, .. }) => {
@@ -1521,8 +1521,7 @@ impl State {
                 // room for the coloured dot in front of the word
                 (w_ as f64 + 12.0 * dpi, h_ as f64, 11.0 * dpi, 7.0 * dpi)
             }
-            Some(Over::Dots) => (24.0 * dpi, 14.0 * dpi, 11.0 * dpi, 7.0 * dpi),
-            None => (0.0, 0.0, 0.0, 0.0),
+            Some(Over::Dots) | None => (0.0, 0.0, 0.0, 0.0),
         };
         // padding on whole pixels: with whole-pixel text, the words sit exactly centred
         let (pad_x, pad_y) = (pad_x.round(), pad_y.round());
