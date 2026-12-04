@@ -237,7 +237,10 @@ the right directory.
 
 - [Architecture](docs/architecture.md): chat routing and persistence, projects, and window launch.
 - [Releasing](docs/releasing.md): versioning, verification, and the update button.
-- [Agent instructions](AGENTS.md): required documentation review at the end of each update.
+- [Development workflow](AGENTS.md#required-one-folder-and-branch-per-update): one folder
+  and branch per update, review before merging, and cleanup after the merge.
+- [Documentation pass](AGENTS.md#required-documentation-pass-before-closing-an-update):
+  required before closing each update.
 - [Changelog](CHANGELOG.md): shipped changes and release verification.
 
 ### Code layout
