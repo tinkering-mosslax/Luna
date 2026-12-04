@@ -386,13 +386,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn asks_the_tool_itself_whether_it_is_signed_in_and_how() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("luna-status-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let tool = |name: &str, body: &str| {
             let p = dir.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::tests::write_executable_fixture(&p, format!("#!/bin/sh\n{body}\n"));
             p.display().to_string()
         };
         let yes = tool("yes-tool", "echo 'WARNING: something'; echo 'Logged in using ChatGPT'; exit 0");

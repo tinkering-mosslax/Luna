@@ -16,6 +16,28 @@ fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
+/// Write the script in a separate process. A sibling test can fork while the
+/// harness has a file open for writing; even a close-on-exec descriptor can
+/// keep the script busy until that child execs.
+#[cfg(unix)]
+pub(crate) fn write_executable_fixture(path: &std::path::Path, body: impl AsRef<[u8]>) {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "umask 077; exec cat > \"$1\"", "fixture-writer"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let written = writer.stdin.take().unwrap().write_all(body.as_ref());
+    let status = writer.wait().unwrap();
+    written.unwrap();
+    assert!(status.success(), "could not write fixture at {}: {status}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Tests that point environment variables somewhere take turns: the variables are shared by
 /// the whole test run, so two at once would read each other's folders.
 pub fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -172,12 +194,11 @@ fn pi_rpc_basics() {
 #[cfg(unix)]
 #[test]
 fn pi_streaming_with_fake_pi() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = isolate_config();
     let work = temp_dir("fakepi-work");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
-    std::fs::write(
+    write_executable_fixture(
         &script,
         r#"#!/usr/bin/env python3
 import json, sys
@@ -202,9 +223,7 @@ for line in sys.stdin:
     elif c["type"] == "extension_ui_response":
         sys.stderr.write("got ui response cancelled=%s\n" % c.get("cancelled"))
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let cfg = Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() };
     let a = new_agent(cfg);
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
@@ -228,12 +247,11 @@ for line in sys.stdin:
 #[cfg(unix)]
 #[test]
 fn pi_commands_and_settings_come_from_pi() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = isolate_config();
     let work = temp_dir("fakepi-skills");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
-    std::fs::write(
+    write_executable_fixture(
         &script,
         r#"#!/usr/bin/env python3
 import json, sys
@@ -263,9 +281,7 @@ for line in sys.stdin:
         out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "got: " + c["message"]}})
         out({"type": "agent_settled", "aborted": False})
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let cfg = Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() };
     let a = new_agent(cfg);
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
@@ -299,12 +315,11 @@ for line in sys.stdin:
 #[cfg(unix)]
 #[test]
 fn claude_commands_come_from_claude_code() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = isolate_config();
     let work = temp_dir("fakeclaude");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-claude");
-    std::fs::write(
+    write_executable_fixture(
         &script,
         r#"#!/usr/bin/env python3
 import json, sys
@@ -325,9 +340,7 @@ for line in sys.stdin:
         out({"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "ran " + text}]}})
         out({"type": "result", "is_error": False, "result": "ran " + text})
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let cfg = Config { claude_path: script.to_string_lossy().to_string(), ..Default::default() };
     let a = new_agent(cfg);
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "claude".into(), ..Default::default() });
@@ -508,12 +521,11 @@ fn pi_session_files_are_listed_and_read() {
 #[cfg(unix)]
 #[test]
 fn agents_do_not_inherit_orca_identity() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = isolate_config();
     let work = temp_dir("env-work");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
-    std::fs::write(
+    write_executable_fixture(
         &script,
         r#"#!/usr/bin/env python3
 import json, os, sys
@@ -527,9 +539,7 @@ for line in sys.stdin:
         out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "env:" + seen}})
         out({"type": "agent_settled", "aborted": False})
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     std::env::set_var("ORCA_PANE_KEY", "tab-123");
     std::env::set_var("ORCA_AGENT_HOOK_PORT", "4567");
     let a = new_agent(Config { pi_path: script.to_string_lossy().to_string(), ..Default::default() });
@@ -590,13 +600,12 @@ fn large_claude_conversation_title_and_history() {
 #[test]
 fn voice_never_deadlocks_the_agent() {
     use crate::companion::{Companion, Prefs};
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex, OnceLock};
     let _env = isolate_config();
     let work = temp_dir("voice-work");
     let cwd = work.to_string_lossy().to_string();
     let script = work.join("fake-pi");
-    std::fs::write(
+    write_executable_fixture(
         &script,
         r#"#!/usr/bin/env python3
 import json, sys
@@ -609,9 +618,7 @@ for line in sys.stdin:
         out({"type": "message_update", "usage": {}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "hi"}})
         out({"type": "agent_settled", "aborted": False})
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let agent_slot: Arc<OnceLock<SharedAgent>> = Arc::new(OnceLock::new());
     let said: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
@@ -653,10 +660,8 @@ for line in sys.stdin:
 
 #[cfg(unix)]
 fn custom_agent_script(dir: &std::path::Path, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("agent-cli");
-    std::fs::write(&p, format!("#!/usr/bin/env python3\nimport sys, time, os\n{body}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_fixture(&p, format!("#!/usr/bin/env python3\nimport sys, time, os\n{body}\n"));
     p.to_string_lossy().to_string()
 }
 
@@ -774,15 +779,13 @@ fn the_real_pi_lists_its_commands_and_settings() {
 #[test]
 fn agents_you_add_delete_their_conversations_their_own_way() {
     use crate::config::CustomAgent;
-    use std::os::unix::fs::PermissionsExt;
     let _env = env_lock();
     let bin = temp_dir("own-delete-bin");
     let work = temp_dir("own-delete-work");
     let cwd = work.to_string_lossy().to_string();
     // a stand-in "opencode": deletes s1 (and says nothing), refuses anything else
     let tool = bin.join("opencode");
-    std::fs::write(&tool, "#!/bin/sh\n[ \"$1 $2 $3\" = \"session delete s1\" ] && touch deleted-$3 && exit 0\necho \"Session not found: $3\" >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_fixture(&tool, "#!/bin/sh\n[ \"$1 $2 $3\" = \"session delete s1\" ] && touch deleted-$3 && exit 0\necho \"Session not found: $3\" >&2\nexit 1\n");
     let path = std::env::var("PATH").unwrap_or_default();
     std::env::set_var("PATH", format!("{}:{path}", bin.display()));
     let oc = CustomAgent { id: "oc".into(), name: "OpenCode".into(), command: "opencode".into(), args: "acp".into() };
@@ -817,7 +820,6 @@ fn agents_you_add_delete_their_conversations_their_own_way() {
 #[test]
 fn agents_questions_are_asked_and_answered_in_the_chat() {
     use crate::config::CustomAgent;
-    use std::os::unix::fs::PermissionsExt;
     let _env = isolate_config();
     let work = temp_dir("questions");
     let cwd = work.to_string_lossy().to_string();
@@ -828,7 +830,7 @@ fn agents_questions_are_asked_and_answered_in_the_chat() {
 
     // Pi: an extension's choice
     let pi = work.join("fake-pi");
-    std::fs::write(&pi, r#"#!/usr/bin/env python3
+    write_executable_fixture(&pi, r#"#!/usr/bin/env python3
 import json, sys
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 for line in sys.stdin:
@@ -839,8 +841,7 @@ for line in sys.stdin:
     elif c["type"] == "extension_ui_response":
         out({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "deploying to " + c.get("value", "nowhere")}})
         out({"type": "agent_settled"})
-"#).unwrap();
-    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#);
     let a = new_agent(Config { pi_path: pi.to_string_lossy().to_string(), ..Default::default() });
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
     a.send("ship it".into(), vec![]).unwrap();
@@ -858,7 +859,7 @@ for line in sys.stdin:
 
     // Claude Code: AskUserQuestion, answered with its options (or your own words)
     let claude = work.join("fake-claude");
-    std::fs::write(&claude, r#"#!/usr/bin/env python3
+    write_executable_fixture(&claude, r#"#!/usr/bin/env python3
 import json, sys
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 for line in sys.stdin:
@@ -870,8 +871,7 @@ for line in sys.stdin:
         r = c["response"]["response"]
         out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": r["behavior"] + ": " + json.dumps(r.get("updatedInput", {}).get("answers"))}}})
         out({"type": "result", "is_error": False})
-"#).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#);
     let a = new_agent(Config { claude_path: claude.to_string_lossy().to_string(), ..Default::default() });
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "claude".into(), ..Default::default() });
     a.send("set it up".into(), vec![]).unwrap();
@@ -922,7 +922,6 @@ for line in sys.stdin:
 fn messages_while_it_works_and_what_you_attach() {
     use crate::agent::Attachment;
     use crate::config::CustomAgent;
-    use std::os::unix::fs::PermissionsExt;
     let _env = isolate_config();
     let work = temp_dir("while-busy");
     let cwd = work.to_string_lossy().to_string();
@@ -938,7 +937,7 @@ fn messages_while_it_works_and_what_you_attach() {
 
     // Pi: the second message steers the first; the picture goes as an image, the file as its path
     let pi = work.join("fake-pi");
-    std::fs::write(&pi, r#"#!/usr/bin/env python3
+    write_executable_fixture(&pi, r#"#!/usr/bin/env python3
 import json, sys
 def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 for line in sys.stdin:
@@ -951,8 +950,7 @@ for line in sys.stdin:
         out({"type": "agent_settled"})
     else:
         out({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "%d image(s); %s" % (len(c.get("images", [])), c["message"].replace("\n", " | "))}})
-"#).unwrap();
-    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#);
     let a = new_agent(Config { pi_path: pi.to_string_lossy().to_string(), ..Default::default() });
     a.select(Selection { project: cwd.clone(), worktree: cwd.clone(), agent: "pi".into(), ..Default::default() });
     a.send("look".into(), files()).unwrap();
