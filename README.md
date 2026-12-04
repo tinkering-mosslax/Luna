@@ -61,9 +61,11 @@ can turn that off in the tray menu).
   when a long task finishes, sums up the day in the evening, and now and then reminds you
   to stretch or drink water. Each kind of chatter has its own switch in Settings.
 - **She gets to work.** While any chat's agent is working, she flips open a little laptop
-  and types, whether her chat is open or not. Clicking the working dots opens the
-  working chat. If several are working, it opens the one you viewed most recently
-  among those still working.
+  and types, whether her chat is open or not. The working dots stay clickable
+  alongside her shortcuts and when another chat is open, unless a higher-priority
+  notice needs the spot. Click them to open the working chat. If several are working,
+  they open the one you viewed most recently among those still working. The dots
+  aren't shown when you're already looking at that conversation.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
   **Reply** or **Needs OK** pill above her. A timed **Reply** opens the chat that just
   finished; point at it for a short preview. **Needs OK** takes priority until the

@@ -292,6 +292,55 @@ pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DotsSide { Above, Below, Left, Right }
+
+/// Keep the working shortcut out of the carried panel. With no panel, use the ordinary
+/// speech spot. On a screen edge, a compact pill beside Luna is still clickable.
+pub fn working_dots_shape(cat: (f64, f64, f64, f64), head_x: f64, a: Area, dpi: f64, panel_above: Option<bool>) -> (BubbleShape, DotsSide) {
+    let (x, y, w, h) = cat;
+    let mut sh = speech_bubble((24.0 * dpi, 14.0 * dpi), ((11.0 * dpi).round(), (7.0 * dpi).round()),
+        head_x, y, h, a, dpi, 1.0, 1.0);
+    let speech_side = if sh.y < y { DotsSide::Above } else { DotsSide::Below };
+    match panel_above {
+        None => return (sh, speech_side),
+        Some(false) if speech_side == DotsSide::Above => return (sh, DotsSide::Above),
+        Some(true) => {
+            let tip = (y + h + 2.0 * dpi).round();
+            let below = tip + (6.0 * dpi).round();
+            if below + sh.h <= a.y + a.h {
+                sh.y = below;
+                sh.tip.1 = tip;
+                return (sh, DotsSide::Below);
+            }
+        }
+        _ => {}
+    }
+    let left = x - a.x > a.x + a.w - (x + w);
+    let beside = if left { x - sh.w - 6.0 * dpi } else { x + w + 6.0 * dpi };
+    sh.x = beside.clamp(a.x, (a.x + a.w - sh.w).max(a.x)).round();
+    sh.y = (y + (h - sh.h) / 2.0).clamp(a.y, (a.y + a.h - sh.h).max(a.y)).round();
+    sh.tail_w = 0.0;
+    sh.tip = (sh.x + sh.w / 2.0, sh.y + sh.h / 2.0);
+    (sh, if left { DotsSide::Left } else { DotsSide::Right })
+}
+
+#[cfg(test)]
+#[test]
+fn working_dots_fit_between_luna_and_the_available_screen_space() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    let center = (400.0, 300.0, 60.0, 48.0);
+    assert_eq!(working_dots_shape(center, 430.0, a, 1.0, None).1, DotsSide::Above);
+    assert_eq!(working_dots_shape(center, 430.0, a, 1.0, Some(true)).1, DotsSide::Below);
+    let bottom = (730.0, 552.0, 60.0, 48.0);
+    let (sh, side) = working_dots_shape(bottom, 760.0, a, 1.0, Some(true));
+    assert_eq!(side, DotsSide::Left);
+    assert!(sh.x >= a.x && sh.x + sh.w < bottom.0 && sh.y + sh.h <= a.y + a.h);
+    let top = (10.0, 0.0, 60.0, 48.0);
+    assert_eq!(working_dots_shape(top, 40.0, a, 1.0, None).1, DotsSide::Below);
+    assert_eq!(working_dots_shape(top, 40.0, a, 1.0, Some(false)).1, DotsSide::Right);
+}
+
 /// Draw a text coverage mask (from GDI) at (x, y) in bubble space, scaled with the bubble.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool) {

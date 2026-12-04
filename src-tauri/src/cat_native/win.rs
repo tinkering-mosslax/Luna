@@ -851,19 +851,31 @@ impl State {
     /// Which side of her the menu's row goes on: the other side of her from her open chat
     /// (or a site's page), never over it, or either side of her when there's no room
     /// there; otherwise under her, or over her when there's no room under her.
-    fn menu_side(&self, shown: usize) -> MenuSide {
+    fn menu_side(&self, shown: usize, dots: Option<(DotsSide, f64)>) -> MenuSide {
         let (cx, cy, cw, ch) = self.cat_box;
         let (ui, a) = (self.ui(), self.area);
         let d = MENU_D * ui;
         let room_below = (cy + ch) as f64 + 10.0 * ui + d + 20.0 * ui <= a.y + a.h;
         let room_above = cy as f64 - 8.0 * ui - d - 20.0 * ui >= a.y;
-        let (above, beside_her) = match self.carried_above.filter(|_| self.inputs.chat_open) {
-            Some(true) => (false, !room_below),
-            Some(false) => (true, !room_above),
-            None => (!room_below, false),
+        let panel = self.carried_above.filter(|_| self.inputs.chat_open);
+        let (above, beside_her) = match (panel, dots.map(|p| p.0)) {
+            // The panel and dots have already claimed the two vertical positions.
+            (Some(_), Some(DotsSide::Above | DotsSide::Below)) => (false, true),
+            (Some(true), _) | (None, Some(DotsSide::Above)) => (false, !room_below),
+            (Some(false), _) | (None, Some(DotsSide::Below)) => (true, !room_above),
+            (None, _) => (!room_below, false),
         };
-        let beside = beside_her.then(|| menu_left_count(shown, (cx as f64, cw as f64), (a.x, a.w), d, 10.0 * ui));
+        let cat = Self::menu_span(cx as f64, cw as f64, dots);
+        let beside = beside_her.then(|| menu_left_count(shown, cat, (a.x, a.w), d, 10.0 * ui));
         MenuSide { above, beside }
+    }
+
+    fn menu_span(x: f64, w: f64, dots: Option<(DotsSide, f64)>) -> (f64, f64) {
+        match dots {
+            Some((DotsSide::Left, pad)) => (x - pad, w + pad),
+            Some((DotsSide::Right, pad)) => (x, w + pad),
+            _ => (x, w),
+        }
     }
 
     fn open_menu(&mut self, now: Instant) {
@@ -894,7 +906,14 @@ impl State {
         for (place, &item) in order.iter().enumerate() {
             slot[item] = place as f64;
         }
-        let side = self.menu_side(order.len());
+        let dots = if self.status_target == Some(Status::Dots) {
+            let (x, y, w, h) = self.cat_box;
+            let dpi = self.ui();
+            let (shape, side) = working_dots_shape((x as f64, y as f64, w as f64, h as f64),
+                x as f64 + w as f64 / 2.0, self.area, dpi, self.carried_above);
+            Some((side, shape.w + 6.0 * dpi))
+        } else { None };
+        let side = self.menu_side(order.len(), dots);
         self.menu = Some(Menu {
             since: now,
             closing: None,
@@ -1086,7 +1105,8 @@ impl State {
                 let idle = now - m.last_active > Duration::from_secs(8);
                 let mut pt = POINT { x: 0, y: 0 };
                 unsafe { GetCursorPos(&mut pt) };
-                let mine = self.menu_hit(pt.x, pt.y).is_some() || {
+                let mine = self.menu_hit(pt.x, pt.y).is_some()
+                    || (self.status_target == Some(Status::Dots) && self.on_status(pt.x, pt.y)) || {
                     let (x, y, w, h) = self.cat_box;
                     pt.x >= x && pt.x < x + w && pt.y >= y && pt.y < y + h
                 };
@@ -1152,7 +1172,7 @@ impl State {
             d = d.min(b.until.saturating_duration_since(now).max(Duration::from_millis(15)));
         }
         // the working dots breathe smoothly (25 fps is plenty for that, and cheap)
-        if self.bubble.is_none() && matches!(self.brain.status(&self.inputs), Some(Status::Dots)) {
+        if self.status_target == Some(Status::Dots) {
             d = d.min(Duration::from_millis(40));
         }
         // while the menu is out, follow the pointer at full frame rate
@@ -1346,6 +1366,7 @@ impl State {
         let cx = base_x + view.dx;
         let base_y = self.brain.pos.1.round() as i32;
         let cy = base_y + view.dy;
+        self.carry(base_x, base_y, cw, ch);
 
         // What appears above her head: something she says, a hover hint, or her status.
         let dpi = self.ui();
@@ -1364,7 +1385,13 @@ impl State {
                 .or_else(|| (grouped && show_status).then_some(Status::Alert))
                 .or_else(|| view.status.map(|(st, _)| st))
         };
+        let working_dots = status == Some(Status::Dots);
         let notification = matches!(status, Some(Status::Ask | Status::Finished(_) | Status::Alert));
+        // Anchor to her resting position, not the animated head.
+        let head_x = (base_x + cw / 2) as f64;
+        let dots_shape = working_dots.then(|| working_dots_shape(
+            (base_x as f64, base_y as f64, cw as f64, ch as f64), head_x, self.area, dpi, self.carried_above));
+        let dots = dots_shape.map(|(shape, side)| (side, shape.w + 6.0 * dpi));
         let reply_label = if unread > 1 { format!("{unread} replies") } else { "Reply".into() };
         let on_status = self.status_hover && status.is_some();
         // (never over her open chat)
@@ -1379,14 +1406,19 @@ impl State {
             Dots,
             Pill { status: Status, text: String },
         }
-        let over = if let Some(b) = self.bubble.as_ref().filter(|_| !notification) {
+        let over = if working_dots {
+            // The shortcut is a real click target, not an ambient hover line.
+            self.label = None;
+            self.hover_line = None;
+            Some(Over::Dots)
+        } else if let Some(b) = self.bubble.as_ref().filter(|_| !notification) {
             let t = (now - b.since).as_secs_f64();
             let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
             let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
             Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
         } else if hover_ok || (on_status && (notification || self.menu.is_none())) {
             let text = match status {
-                Some(Status::Dots) => "A chat is working…".into(),
+                Some(Status::Dots) => unreachable!("working dots use their own pill"),
                 // what it said, so you know whether to open it now
                 Some(Status::Alert) if unread > 1 => format!("{unread} unread chats — choose a reply"),
                 Some(Status::Alert) => "Open the unread reply".into(),
@@ -1444,13 +1476,13 @@ impl State {
             Some(Over::Words { text, rise, opacity }) => {
                 format!("{text}|{rise}|{}", (opacity * 255.0) as i32)
             }
-            Some(Over::Dots) => format!("dots|{}", (phase * 25.0) as i64),
+            Some(Over::Dots) => format!("dots|{}|{:?}|{on_status}", (phase * 25.0) as i64, dots.map(|p| p.0)),
             Some(Over::Pill { status, text }) => format!("{status:?}|{text}"),
             None => String::new(),
         };
         // the row's side follows her chat opening or closing: it turns round her to it
         if let Some(shown) = self.menu.as_ref().filter(|m| m.closing.is_none() && m.drag.is_none()).map(|m| m.order.len()) {
-            let want = self.menu_side(shown);
+            let want = self.menu_side(shown, dots);
             if let Some(m) = self.menu.as_mut().filter(|m| m.side != want) {
                 m.turning = Some((m.side, now));
                 m.side = want;
@@ -1470,15 +1502,11 @@ impl State {
         // a status pill fading in changes every frame for a moment
         let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
         let key = (view.clone(), format!("{sig}|{status:?}|{status_fade}|{}|{:?}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
-        self.carry(base_x, base_y, cw, ch);
         if self.last_key.as_ref() == Some(&key) {
             return;
         }
         let theme = BubbleTheme::new(self.dark);
 
-        // where the tail points: the middle of her, not her head, so turning to look
-        // around doesn't make her words jump from side to side
-        let head_x = (base_x + cw / 2) as f64;
         // content: text mask and padding, or the dots
         let mut text_mask = None;
         let (cw_, ch_, pad_x, pad_y) = match &over {
@@ -1493,8 +1521,7 @@ impl State {
                 // room for the coloured dot in front of the word
                 (w_ as f64 + 12.0 * dpi, h_ as f64, 11.0 * dpi, 7.0 * dpi)
             }
-            // exactly as tall as a line of her words, so every bubble she shows matches
-            Some(Over::Dots) => (24.0 * dpi, self.glyphs("Mrrp", 13.0, 400).map(|g| g.2 as f64).unwrap_or(14.0 * dpi), 11.0 * dpi, 7.0 * dpi),
+            Some(Over::Dots) => (24.0 * dpi, 14.0 * dpi, 11.0 * dpi, 7.0 * dpi),
             None => (0.0, 0.0, 0.0, 0.0),
         };
         // padding on whole pixels: with whole-pixel text, the words sit exactly centred
@@ -1510,7 +1537,13 @@ impl State {
             };
             // pressed, the status bubble dips a pixel toward her (whole pixels: crisp)
             let press = if self.status_pressed.is_some() && !matches!(o, Over::Words { .. }) { dpi.round().max(1.0) } else { 0.0 };
-            let mut sh = speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity);
+            let mut sh = if let Some((mut shape, side)) = dots_shape {
+                shape.opacity = opacity;
+                if matches!(side, DotsSide::Left | DotsSide::Right) { return shape; }
+                shape
+            } else {
+                speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity)
+            };
             // When chat is above Luna, use the space below her for notifications
             // if it fits. This keeps them out of the way of the chat text.
             if notification && self.carried_above == Some(true) {
@@ -1537,7 +1570,7 @@ impl State {
 
         self.status_target = status.filter(|_| self.status_hit.is_some());
         if let Ok(mut hit) = self.shared.notification_hit.lock() {
-            *hit = if notification { self.status_hit } else { None };
+            *hit = if notification || working_dots { self.status_hit } else { None };
         }
 
         // the menu: three round bubbles in a row under her (or over her near the bottom)
@@ -1599,9 +1632,10 @@ impl State {
             let half = (shown as f64 - 1.0) / 2.0 * (d + gap) + d / 2.0;
             let mid = (cx as f64 + cw as f64 / 2.0).clamp(a.x + half + 8.0 * dpi, (a.x + a.w - half - 8.0 * dpi).max(a.x));
             let c = (shown as f64 - 1.0) / 2.0;
+            let span = Self::menu_span(cx as f64, cw as f64, dots);
             m.places = (0..shown)
                 .map(|p| match m.side.beside {
-                    Some(left) => beside_x(p as f64, left, (cx as f64, cw as f64), d, gap),
+                    Some(left) => beside_x(p as f64, left, span, d, gap),
                     None => mid + (p as f64 - c) * (d + gap),
                 })
                 .collect();
@@ -1612,7 +1646,7 @@ impl State {
                 let out = 7.0 * dpi * (1.0 - u_ * u_).max(0.0);
                 let row_y = if side.above { cy as f64 - 8.0 * dpi - d / 2.0 } else { (cy + ch) as f64 + 8.0 * dpi + d / 2.0 };
                 match side.beside {
-                    Some(left) => (beside_x(s, left, (cx as f64, cw as f64), d, gap), cy as f64 + ch as f64 * 0.55),
+                    Some(left) => (beside_x(s, left, span, d, gap), cy as f64 + ch as f64 * 0.55),
                     None => (mid + (s - c) * (d + gap), row_y + if side.above { -out } else { out }),
                 }
             };
@@ -1807,7 +1841,9 @@ impl State {
                         let wave = 0.5 + 0.5 * (std::f64::consts::TAU * (phase / 1.2) - i as f64 * 0.9).sin();
                         let r = 2.6 * dpi * (0.85 + 0.15 * wave);
                         let (px, py) = (tx + 4.0 * dpi + i as f64 * 8.0 * dpi, sh.y + sh.h / 2.0);
-                        paint_dot(&mut cv, px, py, r, theme.muted, 0.35 + 0.65 * wave);
+                        let (ink, alpha) = if on_status { (theme.ink, 0.75 + 0.25 * wave) }
+                            else { (theme.muted, 0.35 + 0.65 * wave) };
+                        paint_dot(&mut cv, px, py, r, ink, alpha);
                     }
                 }
             }
@@ -1927,7 +1963,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             with_state(|s| {
-                if let Some(i) = s.menu_hit(pt.x, pt.y) {
+                let working_hit = s.status_target == Some(Status::Dots) && s.on_status(pt.x, pt.y);
+                if let Some(i) = (!working_hit).then(|| s.menu_hit(pt.x, pt.y)).flatten() {
                     // pressing a menu bubble, not Luna: a click, or held and moved, a drag
                     // to rearrange the row
                     let centre = s.menu_hits.get(i).map(|h| (h.0, h.1)).unwrap_or((pt.x as f64, pt.y as f64));

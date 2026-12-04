@@ -58,6 +58,7 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub busy: bool,
     pub any_working: bool,
+    pub working_elsewhere: bool,
     pub running: bool,
     pub unread: bool,
     /// What Luna calls the chosen agent (as in the chat's "Ask Claude").
@@ -347,6 +348,15 @@ impl Inner {
         self.chats.values().any(|c| c.busy && !c.waiting_for_you())
     }
 
+    fn working_target(&self) -> Option<u64> {
+        self.chats.iter().filter(|(_, chat)| chat.listed && chat.busy && !chat.waiting_for_you())
+            .max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
+    }
+
+    fn working_elsewhere(&self) -> bool {
+        self.working_target().is_some_and(|id| self.visible_chat != Some(id))
+    }
+
     fn chat_list(&self) -> Vec<ChatInfo> {
         self.chats
             .iter()
@@ -527,6 +537,7 @@ impl Agent {
             "shown": g.cur == g.shown,
             "busy": g.busy,
             "anyWorking": g.any_working(),
+            "workingElsewhere": g.working_elsewhere(),
             "unread": g.unread,
             "waitingForYou": g.waiting_for_you(),
             "selection": g.sel,
@@ -687,9 +698,7 @@ impl Agent {
     /// The most recently visited open conversation that's still working.
     #[cfg(any(windows, test))]
     pub fn working_chat(&self) -> Option<u64> {
-        let g = lock(&self.inner);
-        g.chats.iter().filter(|(_, chat)| chat.listed && chat.busy && !chat.waiting_for_you())
-            .max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
+        lock(&self.inner).working_target()
     }
 
     /// Show an open chat by its id. Restored entries open only when selected.
@@ -833,14 +842,17 @@ impl Agent {
     /// The focused transcript has been shown, or lost visibility (`None`).
     pub fn mark_read(&self, chat: Option<u64>) {
         let mut g = lock(&self.inner);
+        let had_dots = g.working_elsewhere();
         g.visible_chat = chat.filter(|id| *id == g.shown);
         g.leave();
-        if g.seen() && g.unread {
+        let read = g.seen() && g.unread;
+        if read {
             g.unread = false;
             g.save_chats();
+        }
+        if read || had_dots != g.working_elsewhere() {
             self.emit_status(&g);
         }
-        g.leave();
     }
 
     /// Settings an agent starts with have changed: each chat's agent restarts with them on
@@ -1968,6 +1980,7 @@ fn snapshot(g: &Inner) -> Snapshot {
         items: g.items.clone(),
         busy: g.busy,
         any_working: g.any_working(),
+        working_elsewhere: g.working_elsewhere(),
         running: g.proc.is_some(),
         unread: g.unread,
         agent_name: g.cfg.spoken_name(&g.sel.agent),
@@ -2195,7 +2208,7 @@ mod outbox_tests {
         let first = a.select(Selection { conversation: "first".into(), ..pi.clone() });
         let second = a.select(Selection { conversation: "second".into(), ..pi.clone() });
         a.show_chat(first.chat).unwrap();
-        let idle = a.select(pi);
+        let idle = a.select(pi.clone());
         {
             let mut g = lock(&a.inner);
             g.chats.get_mut(&first.chat).unwrap().busy = true;
@@ -2203,12 +2216,22 @@ mod outbox_tests {
         }
         assert_eq!(a.snapshot().chat, idle.chat);
         assert_eq!(a.working_chat(), Some(first.chat), "prefer last visit, not last created or last open");
+        a.mark_read(Some(idle.chat));
+        assert!(a.snapshot().working_elsewhere, "work is available beside an idle chat");
+        a.show_chat(first.chat).unwrap();
+        a.mark_read(Some(first.chat));
+        assert!(!a.snapshot().working_elsewhere, "don't duplicate the focused working transcript");
+        a.mark_read(None);
+        assert!(a.snapshot().working_elsewhere, "the shortcut returns when the transcript is no longer focused");
+        // A blank chat isn't listed once you leave it; open a fresh idle chat.
+        let idle = a.select(pi);
 
         lock(&a.inner).chats.get_mut(&first.chat).unwrap()
             .pending_perms.insert("permission".into(), Value::Null);
         assert_eq!(a.working_chat(), Some(second.chat), "waiting for input isn't working");
         a.unlist_chat(second.chat);
         assert_eq!(a.working_chat(), None, "don't open an unrelated or unlisted chat");
+        assert!(!a.snapshot().working_elsewhere, "no clickable dots for unlisted work");
         assert_eq!(a.snapshot().chat, idle.chat);
     }
 

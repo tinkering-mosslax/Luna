@@ -41,10 +41,14 @@ behavior and the [release guide](releasing.md) for building and packaging it.
 - The native status uses aggregate agent state. `anyWorking` (any chat busy and not
   waiting for you) drives her laptop animation, whichever chat is on screen and whether
   the bubble is open. The picker shows per-chat **Working**, **New reply**, and **Needs
-  you**. Clicking the working dots chooses the most recently visited listed chat
-  that is still working at click time. It skips idle chats, chats waiting for input,
-  and removed entries. An approval or question belongs to its chat even if another
-  agent uses the same request ID.
+  you**. The separate `workingElsewhere` flag means the most recently visited
+  listed chat that is still working is not the focused transcript. This lets the
+  dots stay clickable while her menu or another chat is open without changing the
+  laptop animation or duplicating the visible chat. Hover changes the dots'
+  emphasis, not their click target. Higher-priority notices still come first.
+  At click time Luna skips idle chats, chats waiting for input, and removed entries.
+  An approval or question belongs to its chat even if another agent uses the same
+  request ID.
 - **Finished replies.** `chat.js` reports the visible, focused transcript with
   `mark_read`, and clears that report when a different panel, picker, or window takes
   over. The backend checks the active chat and window; just having a bubble open does
@@ -115,5 +119,8 @@ changes and any ad transitions for brief spikes, then quit and relaunch with the
 profile to check actual playback and the saved level. Switch away from an existing
 chat and back via the agent buttons, then check that **New Conversation** still opens
 an empty chat. Leave two chats working, visit one, visit an idle third chat, and tuck
-the panel away. The dots should return to the last visited working chat. Click outside
-an open panel and check the closing motion plays.
+the panel away. Hover Luna and then the dots; the dots should stay in place and
+return to the last visited working chat when clicked. Repeat with the idle chat still
+open, and check that the dots have room near the top and bottom screen edges and
+are not duplicated over the focused working chat. Click outside an open panel and
+check the closing motion plays.
