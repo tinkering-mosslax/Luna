@@ -306,7 +306,7 @@ impl Inner {
     fn save_chats(&mut self) {
         let shown = &self.chats[&self.shown];
         self.cfg.last = shown.sel.clone();
-        // Removing the shown chat leaves it on screen now, but must not reopen it on restart.
+        // Only a listed conversation should be restored as selected on restart.
         if !shown.listed {
             self.cfg.last.conversation.clear();
         }
@@ -662,15 +662,21 @@ impl Agent {
         Ok(snapshot(&g))
     }
 
-    /// Remove a chat from the picker without interrupting its agent or touching history.
-    pub fn unlist_chat(&self, chat: u64) -> Snapshot {
+    /// Unlist a chat without interrupting its agent or touching history. If it was shown,
+    /// select a new conversation so reopening the bubble does not bring it back.
+    pub fn unlist_chat(self: &Arc<Self>, chat: u64) -> Snapshot {
         let mut g = lock(&self.inner);
         g.leave();
         if let Some(entry) = g.chats.get_mut(&chat) {
             entry.listed = false;
-            self.drop_if_idle(&mut g, chat);
-            g.save_chats();
-            self.emit_status(&g);
+            if chat == g.shown {
+                let sel = Selection { conversation: String::new(), ..g.sel.clone() };
+                self.reselect(&mut g, sel);
+            } else {
+                self.drop_if_idle(&mut g, chat);
+                g.save_chats();
+                self.emit_status(&g);
+            }
         }
         snapshot(&g)
     }

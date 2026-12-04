@@ -1,5 +1,11 @@
 # Luna changelog
 
+## Unreleased
+
+- Removing the current chat from **Open chats** switches to a new conversation, so
+  reopening Chat after **Back** or an outside click doesn't bring back the removed chat.
+  Its saved history is not deleted.
+
 ## [0.1.3](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.3) — 2026-12-04
 
 - Open to-dos sort by due time by default. Drag a task's six-dot grip or right-click to

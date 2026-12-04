@@ -89,7 +89,9 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   the agent can reopen are remembered across restarts; their agents don't restart in the
   background. If Luna starts in a saved conversation, it's already listed. **New reply**
   stays until you've seen that chat, across restarts too. Clicking **×**
-  removes an entry without deleting its history or interrupting its reply.
+  removes an entry without deleting its history or interrupting its reply. If you remove
+  the current chat, Luna switches to a **New Conversation** with the same agent and
+  worktree and keeps it selected when you reopen Chat.
 - **Reading and copying.** Highlight part of a message and right-click for **Copy selection**,
   or right-click without a selection for **Copy message**. Click anywhere in
   the chat and start typing: it goes into the message box.
