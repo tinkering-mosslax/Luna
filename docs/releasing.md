@@ -9,20 +9,14 @@ A push to `main` or a draft release alone doesn't make the button appear.
 
 ## Updates and releases
 
-Every completed merge is an update. The pull request records what changed and how it
-was verified. Updates that change what users install or run belong in a versioned
-release and the changelog; documentation, CI, and other development-only updates do
-not need a new download. Publishing is a separate step after release verification;
-keep the previous release available.
+Record shipped changes in the changelog. Documentation and CI changes do not need
+an installer. Publishing is separate from merging; keep previous releases available.
 
 ## Prepare and verify
 
-1. Follow the [development workflow](../AGENTS.md#required-one-folder-and-branch-per-update).
-   Prepare the version bump on the update branch before merging, or in a dedicated
-   release PR. Build from the intended merged commit in a clean worktree. Keep release
-   checkouts and verification files together under `Development Files/Release vX.Y.Z/`,
-   or inside the existing update folder when releasing a single update. Never ship
-   a preview executable or a build from a dirty tree.
+1. Follow the [contribution checks](../AGENTS.md#contributing-changes). Prepare the
+   version bump in a pull request and build from the intended merged commit in a clean
+   worktree. Never ship a preview executable or a build from a dirty tree.
 2. Bump the version in [`src-tauri/Cargo.toml`](../src-tauri/Cargo.toml) and
    [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json), and update the root Luna
    package version in [`src-tauri/Cargo.lock`](../src-tauri/Cargo.lock). Use that

@@ -1,40 +1,14 @@
 # Instructions for agents working on Luna
 
-## Required: one folder and branch per update
+## Contributing changes
 
-1. **Start from current `origin/main`.** Before editing, create a named branch for
-   each new feature or standalone update, such as `feature/chat-scrolling` or
-   `fix/chat-scroll-jump`. Check it out in a Git worktree under
-   `Development Files/<Update Name>/worktree/` (`Development Files/` sits beside
-   the main `source/` checkout). Keep `main` free of in-progress update work.
-   Keep unrelated updates in their own folders and branches.
-2. **Keep iterations together.** Use the same branch and update folder for each
-   iteration of that update. Commit source and tests in the worktree; keep local
-   preview builds, screenshots, and logs under the update folder, not in Git.
-   For example, chat scrolling uses `Development Files/Chat Scrolling/` with
-   `worktree/`, `previews/v01/`, `previews/v02/`, and `verification/` as needed.
-   Use a separate checkout in the same update folder if concurrent tests write files
-   into the source tree while a build reads it. Shared tool caches and published
-   installer ZIPs can stay in their existing locations.
-3. **Review before merging.** Open a pull request into `main`. Describe what changed,
-   what should keep working, what was verified, and what wasn't. Add a regression
-   test for a bug fix when practical. For visual or interaction changes, include a
-   screenshot or short clip when useful and check affected behavior in the Windows
-   app when browser tests cannot prove it. Wait for **Rust tests** and **Browser tests**
-   on GitHub, complete the documentation pass below, and get approval before merging.
-   Don't bypass a failing or missing check to merge a change.
-   Every completed merge is a Luna update: record it in the PR and record shipped
-   changes in the changelog. A merge does not publish a download; see the
-   [release guide](docs/releasing.md) for which updates need one.
-4. **Delete the merged branch, not unfinished work.** After verifying the merge
-   in `main` (including the PR's merged status if it was squash-merged), check for
-   uncommitted work and remove the feature worktree. Then delete the merged
-   branch locally and, if pushed, on GitHub. For a squash merge, Git may not
-   recognize the old branch tip as merged; verify the PR and its merged changes
-   before deleting it. Never force-remove a dirty worktree or delete an unmerged
-   branch as routine cleanup. Review leftover previews and logs before removing
-   the update folder, and check that no running copy, shortcut, or sign-in task
-   points inside it.
+- Open a pull request into `main`. Describe what changed, how you verified it, and
+  what remains unverified. Add a regression test for bug fixes where practical.
+- For interaction changes, check affected behavior in the Windows app when browser
+  tests cannot prove it. Include a screenshot or short clip when useful.
+- The **Rust tests** and **Browser tests** checks must pass before merging. See the
+  [README](README.md#tests) for local commands and the [release guide](docs/releasing.md)
+  for packaging and verification.
 
 ## Required: documentation pass before closing an update
 
