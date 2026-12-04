@@ -1,6 +1,6 @@
 # Luna changelog
 
-## Unreleased
+## [0.1.4](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.4) — 2026-12-04
 
 - Removing the current chat from **Open chats** switches to a new conversation, so
   reopening Chat after **Back** or an outside click doesn't bring back the removed chat.
