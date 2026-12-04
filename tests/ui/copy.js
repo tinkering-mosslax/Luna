@@ -1,4 +1,4 @@
-// code in a reply has a Copy: there when you point at it, copies exactly the code, ticks
+// Copy code, whole messages, or just the highlighted text.
 const path = require('path');
 const OUT = path.join(__dirname, 'out'); // (screenshots, for a look)
 require('fs').mkdirSync(OUT, { recursive: true });
@@ -47,10 +47,29 @@ const UI = path.join(__dirname, '..', '..', 'ui');
       await p.waitForFunction((text) => window.__copied === text, expected);
       check(`right-click copies the whole ${selector} message`, !(await menu.isVisible()));
     }
+    const selected = 'with python soccer.py';
+    const point = await p.locator('.msg.assistant p').last().evaluate((p) => {
+      const range = document.createRange();
+      range.setStart(p.firstChild, 7); // "with " + the rendered inline code (without backticks)
+      range.setEnd(p.querySelector('code').firstChild, 'python soccer.py'.length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const { x, y, height } = range.getClientRects()[0];
+      return { x: x + 3, y: y + height / 2 };
+    });
+    await p.mouse.click(point.x, point.y, { button: 'right' });
+    const copySelection = p.getByRole('button', { name: 'Copy selection' });
+    await copySelection.click();
+    await p.waitForFunction((text) => window.__copied === text, selected);
+    check('right-click copies just the highlighted text across inline Markdown', !(await copySelection.isVisible()));
+    await p.evaluate(() => getSelection().removeAllRanges());
     await p.locator('.msg.user').click({ button: 'right' });
     await menu.waitFor();
+    check('Copy takes focus when it opens', await menu.evaluate((el) => document.activeElement === el));
     await p.keyboard.press('Escape');
-    check('Escape dismisses the copy menu without closing chat', !(await menu.isVisible()) && await p.locator('#input').isVisible());
+    check('Escape dismisses Copy and returns to the composer', !(await menu.isVisible()) &&
+      await p.locator('#input').evaluate((el) => document.activeElement === el));
     await p.locator('.msg.user').click();
     await p.keyboard.type('ready to type');
     check('plain click focuses composer and keeps the first keystroke', (await p.locator('#input').inputValue()) === 'ready to type');

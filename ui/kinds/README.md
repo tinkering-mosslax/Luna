@@ -83,7 +83,7 @@ her kit:
 | `luna.say(text)` | a few words from Luna, under the page |
 | `luna.hop()` | Luna hops, for something worth a little celebration |
 | `await luna.poof(el)` | deleting: `el` goes up in a puff of her pixel dust and its space closes up (then take it out) |
-| `luna.menu(at, items)` | a small menu at the pointer (`at`: a right-click's event) or under a button (`at`: the element); items `{ label, act, danger }`, a danger one (deleting) in red |
+| `luna.menu(at, items)` | a small menu at the pointer (`at`: a right-click's event) or under a button (`at`: the element); items `{ label, act, danger }`, a danger one (deleting) in red. Arrow keys move through actions; Esc closes the menu and returns focus to its opener. |
 
 Your page is sealed off. It can't reach the internet, other files or the agents, and it can
 only read and write its own bubble's file. Put everything it needs (scripts, styles,

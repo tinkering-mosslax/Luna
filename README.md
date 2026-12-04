@@ -90,7 +90,8 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   background. If Luna starts in a saved conversation, it's already listed. **New reply**
   stays until you've seen that chat, across restarts too. Clicking **×**
   removes an entry without deleting its history or interrupting its reply.
-- **Reading and copying.** Right-click any message for **Copy message**. Click anywhere in
+- **Reading and copying.** Highlight part of a message and right-click for **Copy selection**,
+  or right-click without a selection for **Copy message**. Click anywhere in
   the chat and start typing: it goes into the message box.
 - **Everything your agent offers.** Type `/` for what the agent can do: its skills,
   commands and prompt templates, and its settings (`/model`, `/effort`, `/mode`…) with their
@@ -133,10 +134,23 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 A to-do list is a plain Markdown checklist (in `Documents\Luna`), so you, an editor and
 your agents can all change it, and Luna's list follows along.
 
-- **Tabs.** Each `## heading` is a tab. Right-click a tab or a to-do (or use **⋯**) to
-  rename or delete it.
+- **Tabs.** Each `## heading` is a tab. Right-click a tab or use **⋯** to rename or
+  delete it. Right-click a task for task actions.
+- **Order.** Open tasks appear earliest due first in each tab, with untimed tasks at the
+  bottom. Luna saves that order when you change the list. To set a custom order, drag the
+  six-dot grip at the right of a task. It appears on hover or keyboard focus; press **↑** or
+  **↓** while it has focus to move the task one step. Click the grip (or **⋯** where a
+  task can't move) or right-click the row for task actions. A custom tab keeps the
+  relative order of existing tasks. New dated or timed tasks still go before the first
+  later or untimed task; new untimed tasks go last. Choose **Sort by time** from a task
+  or the tab's **⋯** menu to sort the whole tab again.
+  Custom order is saved in the checklist with a `<!-- Luna: manual order -->` comment.
 - **Ticking off.** Tick one and Luna knocks it off with a paw; tick the last one and she
-  hops. Delete one and it goes up in a puff of her pixel dust.
+  hops. Choose **Delete** from a task's menu and it goes up in a puff of her pixel dust.
+  **Undo** can restore the
+  most recently deleted task for eight seconds (the timer pauses while you point at the
+  notice or focus it). It restores that task without undoing other edits. It doesn’t
+  restore a deleted tab or survive an external reload of the checklist.
 - **Repeating.** Any to-do can repeat: Daily, Weekdays, Weekly or Monthly (type "every day",
   or pick it from its row). Ticked, it's done for now, says when it's back, and Luna
   brings it back unticked the next time round.
@@ -184,9 +198,9 @@ Luna is monochrome, in light or dark. Red marks delete or remove actions.
 
 ## Light on your PC
 
-- Luna is drawn natively from 19×15-pixel frames. Hovering over her doesn't create the
-  Chat window. Opening it does; when you tuck it away, it can be reused briefly, or
-  kept longer if there's a draft.
+- Luna is drawn natively from 19×15-pixel frames. She prepares the Chat window in the
+  background at startup and keeps it ready while she runs. Tucking it away leaves your
+  draft in place.
 - She moves in step with your display; when she's still, her thread sleeps until her next
   blink.
 - She stays visible over full-screen videos and games, but keeps quiet while one is running.

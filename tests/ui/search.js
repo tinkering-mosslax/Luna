@@ -42,6 +42,8 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(500);
     v = await visible();
     check('then: what was said here too, and everywhere else under Elsewhere', v[0].startsWith('Weekly groceries') && v[1].startsWith('Shipping labels') && v[2].toLowerCase() === 'elsewhere' && v[3] === 'Fix the checkout total Claude Code · Purrca · 1h ago …the total forgot the shipping fee; fixed in cart.rs.' && v[4].startsWith('Shipping notes Pi · notes · 3d ago'), v);
+    const surface = await p.locator('.select-list').evaluate((el) => getComputedStyle(el).backgroundColor);
+    check(`${scheme}: search results use a solid surface`, /^rgb\(/.test(surface), surface);
     await p.screenshot({ path: OUT + `/search-${scheme}.png` });
     await p.fill('.select-list .list-search input', 'zzz');
     await p.waitForTimeout(500);

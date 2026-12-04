@@ -58,6 +58,8 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(250);
     const tiles = await p.$$eval('#bubble-card .tile strong', (l) => l.map((e) => e.textContent));
     check(`${scheme}: + is a gallery of what a bubble can be`, JSON.stringify(tiles) === JSON.stringify(['Website', 'App', 'To-do list', 'Make your own']), tiles);
+    const glyphs = await p.locator('#bubble-card .tile-face svg').evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
+    check(`${scheme}: To-do has a checklist icon, distinct from App`, glyphs[2].includes('m5 7') && glyphs[1] !== glyphs[2], glyphs);
     await p.screenshot({ path: OUT + `/bubbles-gallery-${scheme}.png` });
     // a website: its address, that's all
     await p.click('#bubble-card .tile:nth-child(1)');

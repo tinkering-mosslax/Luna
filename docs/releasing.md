@@ -14,12 +14,17 @@ A push to `main` or a draft release alone doesn't make the button appear.
 2. Bump the version in [`src-tauri/Cargo.toml`](../src-tauri/Cargo.toml) and
    [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json), and update the root Luna
    package version in [`src-tauri/Cargo.lock`](../src-tauri/Cargo.lock). Use that
-   version in the Git tag (for example, `v0.1.1`).
+   version in the Git tag (for example, `v0.1.1`). If a built-in bubble changed,
+   also raise its own `kind.json` version; the app version alone does not replace a
+   widget already installed in the user's kinds folder. For the to-do widget,
+   the Rust upgrade test starts from a copy of the previous manifest and a stale
+   page in a temporary folder, then checks which page is served after installation.
 3. Run the Rust tests (`cargo test --locked` from `src-tauri`) and the full
    [browser suite](../tests/ui/README.md). Build the Windows x64 executable using the
    [README's build instructions](../README.md#building). On a memory-constrained
    machine, `-j 1` runs one build job at a time; keep temporary build output on a
-   drive with room.
+   drive with room. Use separate checkouts for the browser tests and the Windows build:
+   browser tests briefly write fixture pages into `ui/`, which the build also reads.
 4. Create a zip with these files at its root:
    - `Luna.exe` and `WebView2Loader.dll` from the same build output
    - `Install-Luna.ps1`, `Uninstall-Luna.ps1`, and `README.txt` from

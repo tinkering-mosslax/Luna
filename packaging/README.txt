@@ -20,7 +20,9 @@ UPDATE
   Run Install-Luna.ps1 from the new release, the same way. It updates Luna
   in place, in whichever folder she is already in (it says which, and why),
   and replaces only the files that come in this zip. Your settings and
-  to-do lists stay as they are. You can also unzip the new release straight
+  to-do lists stay as they are. If you have a preview and an everyday copy,
+  use -InstallDir (as shown above) to choose your everyday folder explicitly.
+  You can also unzip the new release straight
   over her folder and run Install-Luna.ps1 from there.
   Settings > Version shows when a new version is out.
 

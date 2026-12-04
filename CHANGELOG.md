@@ -1,5 +1,21 @@
 # Luna changelog
 
+## [0.1.3](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.3) — 2026-12-04
+
+- Open to-dos sort by due time by default. Drag a task's six-dot grip or right-click to
+  move it up or down and save a custom order for that tab. Choose **Sort by time** to switch
+  back. New timed tasks insert by date and time even in custom tabs, and new untimed
+  tasks go last. Times and repeat labels align in shared columns. The held task follows
+  the pointer while nearby rows glide around its landing slot, unless reduced motion is
+  on. The grip hides immediately when released. A brief **Undo** notice can restore
+  the last deleted task without rolling back other edits. Click the grip (or **⋯** when a
+  task can't move) to find **Delete** and the other task actions.
+- Right-click highlighted text in a chat message to copy just that selection. Without a
+  selection, **Copy message** still copies the whole message.
+- Secondary text and destructive confirmations are easier to read. Menus and search
+  results are solid over the glass, and widget menus open with keyboard focus and a
+  short glide rather than scaling. The bubble gallery gives To-do its own checklist icon.
+
 ## [0.1.2](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.2) — 2026-12-03
 
 - Luna takes out a little laptop and types while any chat's agent works, chat open or

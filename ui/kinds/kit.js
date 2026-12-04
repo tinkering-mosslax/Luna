@@ -42,8 +42,12 @@
   // A small menu of things to do, opened at the pointer (`at`: a mouse event, say from
   // right-clicking) or under a button (`at`: that element). Items: { label, act, danger }:
   // a danger one (deleting) is red. A click elsewhere, Esc or scrolling (the wheel) puts it away.
-  let shownMenu = null;
+  let shownMenu = null, menuTrigger = null;
   function menu(at, items) {
+    const byPointer = at instanceof Event;
+    const source = byPointer ? at.currentTarget : at;
+    const trigger = source?.closest?.("button") || source?.querySelector?.('button[aria-haspopup="menu"]') ||
+      (shownMenu?.contains(document.activeElement) ? menuTrigger : document.activeElement);
     closeMenu();
     const m = document.createElement("div");
     m.className = "menu";
@@ -51,43 +55,62 @@
     for (const it of items) {
       const b = document.createElement("button");
       b.setAttribute("role", "menuitem");
+      b.tabIndex = -1;
       b.textContent = it.label;
       if (it.danger) b.classList.add("danger");
       b.addEventListener("click", (e) => {
         e.stopPropagation();
-        closeMenu();
+        closeMenu(true);
         it.act();
       });
       m.append(b);
     }
     document.body.append(m);
-    const byPointer = at instanceof Event;
     if (byPointer) at.preventDefault();
-    const r = byPointer ? null : at.getBoundingClientRect();
+    const r = !byPointer || (at.clientX === 0 && at.clientY === 0 && trigger?.getBoundingClientRect) ?
+      (byPointer ? trigger : at).getBoundingClientRect() : null;
     const [w, h] = [m.offsetWidth, m.offsetHeight];
-    let [x, y] = byPointer ? [at.clientX, at.clientY] : [r.right - w, r.bottom + 4];
-    const flipX = x + w > innerWidth - 4, flipY = y + h > innerHeight - 4;
-    if (flipX) x = byPointer ? x - w : innerWidth - 4 - w;
-    if (flipY) y = byPointer ? y - h : r.top - 4 - h;
-    m.style.left = `${Math.max(4, x)}px`;
-    m.style.top = `${Math.max(4, y)}px`;
-    m.style.setProperty("--from", `${flipY ? "bottom" : "top"} ${flipX || !byPointer ? "right" : "left"}`);
+    let [x, y] = r ? [r.right - w, r.bottom + 4] : [at.clientX, at.clientY];
+    const flipY = y + h > innerHeight - 4;
+    if (!r && x + w > innerWidth - 4) x -= w;
+    if (flipY) y = r ? r.top - 4 - h : y - h;
+    m.style.left = `${Math.max(4, Math.min(x, innerWidth - 4 - w))}px`;
+    m.style.top = `${Math.max(4, Math.min(y, innerHeight - 4 - h))}px`;
+    m.style.setProperty("--menu-offset", flipY ? "4px" : "-4px");
     shownMenu = m;
+    menuTrigger = trigger;
+    if (trigger?.matches('[aria-haspopup="menu"]')) trigger.setAttribute("aria-expanded", "true");
+    m.firstElementChild?.focus({ preventScroll: true });
   }
-  function closeMenu() {
-    const m = shownMenu;
+  function closeMenu(restore = false) {
+    const m = shownMenu, trigger = menuTrigger;
     if (!m) return;
-    shownMenu = null;
+    shownMenu = menuTrigger = null;
+    if (trigger?.matches('[aria-haspopup="menu"]')) trigger.setAttribute("aria-expanded", "false");
+    m.inert = true;
+    if (restore && trigger?.isConnected) trigger.focus({ preventScroll: true });
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return m.remove();
     m.classList.add("closing");
     m.addEventListener("animationend", () => m.remove());
     setTimeout(() => m.remove(), 200);
   }
   addEventListener("pointerdown", (e) => shownMenu && !shownMenu.contains(e.target) && closeMenu(), true);
   // (scrolling you do puts it away; the page's own glides, a tab brought into view, don't)
-  addEventListener("wheel", closeMenu, { capture: true, passive: true });
-  addEventListener("touchmove", closeMenu, { capture: true, passive: true });
-  // (Esc puts the menu away first; only then does it go back to Luna)
-  addEventListener("keydown", (e) => e.key === "Escape" && shownMenu && (e.preventDefault(), closeMenu()), true);
+  addEventListener("wheel", () => closeMenu(), { capture: true, passive: true });
+  addEventListener("touchmove", () => closeMenu(), { capture: true, passive: true });
+  addEventListener("keydown", (e) => {
+    if (!shownMenu) return;
+    if (e.key === "Escape" || e.key === "Tab") {
+      if (e.key === "Escape") e.preventDefault();
+      closeMenu(true); // Tab continues from the opener; Esc stays on it.
+      return;
+    }
+    const items = [...shownMenu.children], current = items.indexOf(document.activeElement), n = items.length;
+    const next = { ArrowDown: (current + 1) % n, ArrowUp: (current + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    items[next]?.focus({ preventScroll: true });
+  }, true);
 
   // Deleting: what's deleted goes up in a little puff of Luna's pixel dust (the puff she
   // makes landing), and the space it took closes up. Resolves once it's gone. (The same in

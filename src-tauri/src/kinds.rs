@@ -290,6 +290,38 @@ mod tests {
     }
 
     #[test]
+    fn older_installed_todos_are_replaced_with_the_current_widget() {
+        let _env = crate::tests::env_lock();
+        // The everyday 0.1.2 widget and the prior corrected local previews.
+        for previous in [10, 11, 12, 13, 14] {
+            let d = temp(&format!("upgrade-todo-v{previous}"));
+            let todo = d.join("todo");
+            std::fs::create_dir_all(&todo).unwrap();
+            let manifest = serde_json::json!({
+                "name": "To-do list", "file": "To-do.md", "reminders": "checklist", "version": previous
+            });
+            std::fs::write(todo.join("kind.json"), manifest.to_string()).unwrap();
+            std::fs::write(todo.join("view.html"), "<html><head></head><body>Old to-do widget</body></html>").unwrap();
+            let checklist = d.join("To-do.md");
+            std::fs::write(&checklist, "- [ ] Keep my list\n").unwrap();
+
+            std::env::set_var("LUNA_KINDS", &d);
+            install();
+            let version = find("todo").unwrap().version;
+            let (status, mime, page) = serve("/todo/");
+            std::env::remove_var("LUNA_KINDS");
+
+            assert!(version > previous, "the installed version must advance past v{previous}");
+            assert_eq!((status, mime), (200, "text/html"));
+            let page = String::from_utf8(page).unwrap();
+            assert!(page.contains("grid-template-columns: subgrid") && page.contains("id=\"undo-note\""));
+            assert!(!page.contains("Old to-do widget"));
+            assert_eq!(std::fs::read_to_string(checklist).unwrap(), "- [ ] Keep my list\n");
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn a_kinds_page_gets_the_kit_and_nothing_outside_its_folder() {
         let _env = crate::tests::env_lock();
         let d = temp("serve");

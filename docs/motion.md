@@ -47,6 +47,20 @@ parts that work like it change with it.
    goes back quicker (60 ms each); she types in bursts with pauses, not a steady loop.
 7. **Respect "Show animations in Windows".** When it's off, things appear in place.
 
+Menus and conversation search use a solid inner surface so the outer glass never puts
+background words behind menu text. Menus appear with a short vertical translation and
+fade, without scaling the labels. Widget menus move focus to the first action, use arrow
+keys within the menu, and return focus to the opener on Esc.
+
+To-do rows that change position glide vertically for 220 ms with `--move`, starting from
+where they are on screen. During a drag, the held row follows the pointer vertically
+and the other rows glide around an outlined landing slot. Dropping or canceling settles
+the held row from where it was released, without bounce or scale. The grip hides
+immediately on pointer release, independent of the landing glide. It can reappear when
+the pointer moves again or the user returns to keyboard navigation. With reduced motion,
+the list previews and applies the new order in place. Task deletion keeps its pixel
+dust; the Undo notice then enters with a short fade and translation above the add field.
+
 ## Sources
 
 - Emil Kowalski, [Great animations](https://emilkowal.ski/ui/great-animations) and

@@ -17,12 +17,16 @@ The suite reports a pass only if the script exits successfully and ends with
 
 - `open-chats.js` checks switching, chat-specific actions, work continuing in the
   background, project removal, and the list staying visible when empty.
-- `search.js` checks choosing a result closes the picker and shows the destination.
+- `search.js` checks the solid search surface and that choosing a result closes the
+  picker and shows the destination.
+- `theme.js` checks the contrast of secondary labels and destructive actions over
+  representative light and dark surfaces; it does not measure live desktop backgrounds.
+- `bubbles.js` checks that the gallery gives the to-do list a distinct checklist icon.
 - `menuopen.js` checks first render without a show event, switching between panels,
   the hidden startup window (it reports ready without showing or marking anything read,
   and a first request opens the panel asked for), and one opening duration for every
   panel.
-- `copy.js` checks **Copy message** on right-click, that a plain click readies the message
+- `copy.js` checks **Copy message** and **Copy selection** on right-click, that a plain click readies the message
   box without losing a text selection, that the chat can be typed in before its
   conversation list has loaded, and that choosing from the message box's right-click menu
   doesn't close the chat (the next click outside does).
@@ -31,6 +35,13 @@ The suite reports a pass only if the script exits successfully and ends with
   or scroll to settle, and `sink.js` times the closing against the motion's own end.
 - `resize.js` checks intermediate sizes, lack of overshoot, and the final size;
   limits on per-frame movement account for elapsed time.
+- `tabs.js` checks default time order, manual moves and persistence across an iframe reload
+  using a mocked checklist, including inserting timed and untimed tasks in custom
+  tabs. It also checks shared columns with mixed and wrapped rows, pointer tracking,
+  immediate grip hiding on release, drag cancellation, keyboard moves, menu focus and
+  focus return, row glides and reduced motion in light and dark. It also checks Undo
+  restores an open recurring task, keeps a newer addition, and restores a done task
+  without unchecking it.
 
 These tests use real Chromium input and fake app commands. They don't verify a Windows
 cold launch, live agent processes, persisted settings after a real quit, or the

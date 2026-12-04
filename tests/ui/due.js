@@ -57,7 +57,7 @@ const KINDS = UI + '/kinds';
     const f = p.frame({ url: /luna-kind/ });
     const file = () => p.evaluate(() => window.__kept.text);
     const rows = () => f.$$eval('#open li', (l) => l.map((li) => `${li.querySelector('.text').textContent}|${li.querySelector('.due').hidden ? '' : li.querySelector('.due').textContent + ':' + li.querySelector('.due').className.replace('due', '').trim()}`));
-    check(`${scheme}: each to-do's time, as you'd say it, and how near`, JSON.stringify(await rows()) === JSON.stringify(['Renew passport|3pm:soon', 'Reply to Sam|2pm:late', 'Plan the trip|Fri:']), await rows());
+    check(`${scheme}: each to-do's time, as you'd say it, and how near`, JSON.stringify(await rows()) === JSON.stringify(['Reply to Sam|2pm:late', 'Renew passport|3pm:soon', 'Plan the trip|Fri:']), await rows());
     await p.screenshot({ path: OUT + `/due-${scheme}.png` });
     // typed as you'd say it: understood, and shown before you add it
     await f.fill('#add', 'Call Sam by 5pm');
@@ -65,11 +65,12 @@ const KINDS = UI + '/kinds';
     check(`${scheme}: what it understood, under the box as you type`, (await f.$eval('#when-line', (e) => !e.hidden && e.textContent.trim())) === 'By 5pm', await f.$eval('#when-line', (e) => e.textContent));
     await f.press('#add', 'Enter');
     await p.waitForTimeout(300);
-    check(`${scheme}: written in the file the way Luna reads it`, (await file()).includes('- [ ] Call Sam (by 2026-12-01 17:00)\n'), await file());
+    check(`${scheme}: a new dated task is displayed and saved by date then time`, (await rows()).map((row) => row.split('|')[0]).join() === 'Reply to Sam,Renew passport,Call Sam,Plan the trip' &&
+      (await file()).includes('- [ ] Call Sam (by 2026-12-01 17:00)\n- [ ] Plan the trip (by 2026-12-04)\n'), await file());
     check(`${scheme}: nothing else to it: no buttons by the box`, !(await f.$('#when-btn')) && (await f.$eval('#add', (e) => e.placeholder)) === 'Add a to-do · by 5pm, every day', '');
     check(`${scheme}: no tab bar for a plain list`, (await f.$eval('#tab-bar', (e) => getComputedStyle(e).display === 'none')), '');
     // changed in place: double-click, say a new time
-    await f.dblclick('#open li:nth-child(3) .text');
+    await f.locator('#open').getByText('Plan the trip', { exact: true }).dblclick();
     await p.waitForTimeout(100);
     check(`${scheme}: double-click: its words to change, time and all`, (await f.$eval('#open .text.field', (e) => e.value)) === 'Plan the trip (by 2026-12-04)', '');
     await f.fill('#open .text.field', 'Plan the whole trip by sat');
@@ -80,11 +81,11 @@ const KINDS = UI + '/kinds';
     await f.fill('#open .text.field', 'nope');
     await f.press('#open .text.field', 'Escape');
     await p.waitForTimeout(300);
-    check(`${scheme}: Esc: left as it was (and still in the bubble)`, (await file()).startsWith('- [ ] Renew passport (by 2026-12-01 15:00)') && (await p.$eval('#bubble', (e) => e.classList.contains('live') && !e.classList.contains('settle'))), await file());
+    check(`${scheme}: Esc: left as it was (and still in the bubble)`, (await file()).startsWith('- [ ] Reply to Sam (by 2026-12-01 14:00)') && (await p.$eval('#bubble', (e) => e.classList.contains('live') && !e.classList.contains('settle'))), await file());
     // ticking off still works
     await f.click('#open li:first-child .check');
     await p.waitForTimeout(1300);
-    check(`${scheme}: ticked off as before`, (await file()).startsWith('- [x] Renew passport'), await file());
+    check(`${scheme}: the earliest task was ticked off`, (await file()).includes('- [x] Reply to Sam (by 2026-12-01 14:00)\n') && (await rows())[0] === 'Renew passport|3pm:soon', await file());
     check(`${scheme}: no errors`, !errs.length, errs);
     await ctx.close();
   }

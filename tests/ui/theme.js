@@ -18,7 +18,37 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.waitForTimeout(800);
   const theme = () => p.evaluate(() => document.documentElement.dataset.theme);
   const text = () => p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text').trim());
+  const contrast = () => p.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    const token = (name) => root.getPropertyValue(name).trim();
+    const draw = (background, foreground) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.fillStyle = token(background);
+      ctx.fillRect(0, 0, 1, 1);
+      if (foreground) {
+        ctx.fillStyle = token(foreground);
+        ctx.fillRect(0, 0, 1, 1);
+      }
+      return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    };
+    const luminance = (rgb) => rgb.reduce((sum, byte, i) => {
+      const s = byte / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i] * (s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4);
+    }, 0);
+    const ratio = (bg, fg) => {
+      const a = luminance(draw(bg)), b = luminance(draw(bg, fg));
+      return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    };
+    return [ratio('--surface', '--muted'), ratio('--list-solid', '--danger'), ratio('--danger', '--danger-ink')];
+  });
   check('as Windows is set to start with (light here)', (await theme()) === 'light' && (await text()) === '#1c1c21', [await theme(), await text()]);
+  const lightContrast = await contrast();
+  check('light: secondary text, red menu text and filled confirmation text reach 4.5:1', lightContrast.every((r) => r >= 4.5), lightContrast);
   await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
   await p.waitForTimeout(700);
   const chips = () => p.$$eval('#set-theme button', (l) => l.map((e) => (e.getAttribute('aria-checked') === 'true' ? '*' : '') + e.textContent));
@@ -27,6 +57,8 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.waitForTimeout(300);
   const saved = await p.evaluate(() => (window.__calls || []).filter((c) => c[0] === 'save_settings').pop()[1].settings);
   check('Dark: at once, and kept', (await theme()) === 'dark' && (await text()) === '#f3f3f5' && saved.theme === 'dark' && JSON.stringify(await chips()) === JSON.stringify(['System', 'Light', '*Dark']), [await theme(), saved]);
+  const darkContrast = await contrast();
+  check('dark: secondary text, red menu text and filled confirmation text reach 4.5:1', darkContrast.every((r) => r >= 4.5), darkContrast);
   await p.screenshot({ path: OUT + '/theme-dark.png' });
   await p.click('#set-theme button[data-theme="system"]');
   await p.waitForTimeout(300);

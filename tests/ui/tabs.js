@@ -118,15 +118,25 @@ const KINDS = UI + '/kinds';
     await p.waitForTimeout(200);
     check(`${scheme}: right-click a tab: Rename, and Delete in red`, JSON.stringify(await menu()) === JSON.stringify(['Rename', '!Delete']), await menu());
     const red = await f.$eval('.menu .danger', (e) => getComputedStyle(e).color);
-    check(`${scheme}: delete is red`, /rgb\((2[0-9]{2}), ([0-9]{2,3}), ([0-9]{2,3})\)/.test(red) && +red.match(/\d+/g)[0] > +red.match(/\d+/g)[1] + 80, red);
+    const [redChannel, green, blue] = red.match(/\d+/g).map(Number);
+    check(`${scheme}: delete is red`, redChannel > Math.max(green, blue) + 80, red);
     await f.press('body', 'Escape');
     await p.waitForTimeout(250);
     check(`${scheme}: Esc puts the menu away (and stays in the bubble)`, (await menu()).length === 0 && (await p.$eval('#bubble', (e) => e.classList.contains('live') && !e.classList.contains('settle'))), await menu());
-    await f.click('#more');
-    await p.waitForTimeout(200);
-    check(`${scheme}: "⋯" gives the same`, JSON.stringify(await menu()) === JSON.stringify(['Rename', '!Delete']), await menu());
-    await f.click('.menu button:first-child');
-    await p.waitForTimeout(100);
+    await f.locator('#more').press('Enter');
+    const focus = () => f.evaluate(() => [document.activeElement.id, document.activeElement.textContent]);
+    check(`${scheme}: keyboard opens "⋯" and focuses the first action`, JSON.stringify(await menu()) === JSON.stringify(['Rename', '!Delete']) &&
+      (await focus())[1] === 'Rename' && await f.locator('#more').getAttribute('aria-expanded') === 'true', await focus());
+    await p.keyboard.press('ArrowDown');
+    check(`${scheme}: ArrowDown moves through the menu`, (await focus())[1] === 'Delete', await focus());
+    await p.keyboard.press('Home');
+    check(`${scheme}: Home goes back to the first item`, (await focus())[1] === 'Rename', await focus());
+    await p.keyboard.press('Escape');
+    check(`${scheme}: Escape closes the menu and returns focus to its opener`, (await menu()).length === 0 &&
+      (await focus())[0] === 'more' && await f.locator('#more').getAttribute('aria-expanded') === 'false', await focus());
+    await f.locator('#more').press('Enter');
+    await p.keyboard.press('Enter');
+    await f.locator('#tabs .field').waitFor();
     await f.press('#tabs .field', 'Escape');
     await p.waitForTimeout(300);
     check(`${scheme}: Esc while naming: leaves it be (and stays in the bubble)`, JSON.stringify((await pills()).slice(0, 1)) === JSON.stringify(['*To-do 2']) && (await p.$eval('#bubble', (e) => e.classList.contains('live') && !e.classList.contains('settle'))), await pills());
@@ -136,10 +146,10 @@ const KINDS = UI + '/kinds';
     await f.press('#tabs .field', 'Enter');
     await p.waitForTimeout(300);
     check(`${scheme}: Rename: its heading`, (await file()).startsWith('## Home\n- [ ] Reply to Sam'), await file());
-    // right-click a to-do: Rename, Repeat, Delete
+    // right-click a to-do: only the move directions available in its tab
     await f.click('#open li:first-child .text', { button: 'right' });
     await p.waitForTimeout(200);
-    check(`${scheme}: right-click a to-do: Rename, Repeat, Delete`, JSON.stringify(await menu()) === JSON.stringify(['Rename', 'Repeat', '!Delete']), await menu());
+    check(`${scheme}: first to-do can move down but not up`, JSON.stringify(await menu()) === JSON.stringify(['Rename', 'Repeat', 'Move down', '!Delete']), await menu());
     await f.click('.menu button:first-child');
     await p.waitForTimeout(100);
     await f.fill('#open li:first-child .field', 'Reply to Sam about the venue');
@@ -162,6 +172,149 @@ const KINDS = UI + '/kinds';
     // (it goes once its poof is done: wait for that, not a guess at how long it takes)
     await p.waitForFunction(() => !window.__kept.text.includes('## Home'), null, { timeout: 2000 }).catch(() => {});
     check(`${scheme}: then it's gone, the rest as it was`, !(await file()).includes('Home') && (await file()).startsWith('## Daily\n') && (await file()).includes('## Work'), await file());
+    // An older, unsorted list is displayed in time order without rewriting it on read.
+    const original = await file();
+    await p.evaluate(() => {
+      window.__kept.text += '- [ ] Late (every day) (by 22:00)\n<!-- keep this -->\n- [x] Finished (by 05:00)\n- [ ] Early (every day) (by 10:30)\n';
+      window.__kept.stamp += 3;
+    });
+    await f.getByRole('tab', { name: 'Work 3' }).click();
+    check(`${scheme}: timed tasks sort earliest-first, above untimed tasks`, (await open()).join() === 'Early,Late,Send the invoice', await open());
+    check(`${scheme}: opening a list does not rewrite it`, (await file()).startsWith(original + '- [ ] Late'), await file());
+    const add = async (text) => { await f.fill('#add', text); await f.press('#add', 'Enter'); };
+    await add('Lunch every day by 1pm');
+    await add('Also lunch every day by 1pm');
+    const auto = 'Early,Lunch,Also lunch,Late,Send the invoice';
+    check(`${scheme}: adding timed tasks saves in time order with stable ties`, (await open()).join() === auto && (await file()).includes('## Work\n- [ ] Early (every day) (by 10:30)\n- [ ] Lunch (every day) (by 13:00)\n<!-- keep this -->\n- [x] Finished (by 05:00)\n- [ ] Also lunch (every day) (by 13:00)\n- [ ] Late (every day) (by 22:00)\n- [ ] Send the invoice\n'), await file());
+    const act = async (task, action) => {
+      await f.locator('#open').getByText(task, { exact: true }).click({ button: 'right' });
+      await f.locator('.menu:not(.closing)').getByRole('menuitem', { name: action, exact: true }).click();
+    };
+    const observeGlides = () => f.evaluate(() => {
+      const animate = Element.prototype.animate;
+      window.reorderGlides = [];
+      Element.prototype.animate = function (frames, options) {
+        if (this.matches('#open > li')) window.reorderGlides.push({ frames, ...options });
+        return animate.call(this, frames, options);
+      };
+    });
+    await observeGlides();
+    await act('Lunch', 'Move up');
+    const glides = await f.evaluate(() => window.reorderGlides);
+    check(`${scheme}: both rows glide without scaling, using Luna's easing`, glides.length === 2 &&
+      glides.every(({ frames, duration, easing }) => duration === 220 && easing.startsWith('cubic-bezier') &&
+        /^translateY\(-?\d+px\)$/.test(frames[0].transform) && frames[1].transform === 'translateY(0)'), glides);
+    await f.locator('#open').getByText('Late', { exact: true }).click({ button: 'right' });
+    await f.locator('.menu:not(.closing)').getByRole('menuitem', { name: 'Sort by time' }).waitFor();
+    await p.screenshot({ path: OUT + `/task-order-${scheme}.png`, animations: 'disabled' });
+    await f.locator('.menu:not(.closing)').getByRole('menuitem', { name: 'Move down' }).click();
+    const custom = 'Lunch,Early,Also lunch,Send the invoice,Late';
+    check(`${scheme}: moving up and down saves a custom order for this tab`, (await open()).join() === custom && (await file()).includes('## Work\n<!-- Luna: manual order -->\n- [ ] Lunch'), await file());
+    await f.evaluate(() => location.reload());
+    await f.getByRole('tab', { name: 'Work 5' }).click();
+    check(`${scheme}: reopening restores the custom order`, (await open()).join() === custom, await open());
+    await add('Morning every day by 6am');
+    check(`${scheme}: a new timed task inserts by time without rearranging manual rows`, (await open()).join() === 'Morning,' + custom &&
+      (await file()).includes('<!-- Luna: manual order -->\n- [ ] Morning (every day) (by 06:00)\n- [ ] Lunch'), await file());
+    await act('Lunch', 'Sort by time');
+    check(`${scheme}: Sort by time restores automatic order and saves it`, (await open()).join() === 'Morning,' + auto && !(await file()).includes('manual order') && (await file()).slice(0, (await file()).indexOf('## Work')) === original.slice(0, original.indexOf('## Work')), await file());
+    await f.getByText('Late', { exact: true }).dblclick();
+    await f.fill('#open .field', 'Late every day by 7am');
+    await f.press('#open .field', 'Enter');
+    check(`${scheme}: changing a time reorders and saves the task`, (await open()).join() === 'Morning,Late,Early,Lunch,Also lunch,Send the invoice' && (await file()).includes('- [ ] Late (every day) (by 07:00)'), await file());
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await observeGlides();
+    await act('Late', 'Move up');
+    check(`${scheme}: reduced motion changes order without a glide`, (await open())[0] === 'Late' && (await f.evaluate(() => window.reorderGlides)).length === 0, await open());
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    const grip = f.getByRole('button', { name: 'Reorder Late', exact: true });
+    const hover = f.locator('#open').getByText('Late', { exact: true });
+    const opacity = () => grip.evaluate((el) => Number(getComputedStyle(el).opacity));
+    await p.mouse.move(1, 1);
+    await f.waitForFunction(() => Number(getComputedStyle(document.querySelector('[aria-label="Reorder Late"]')).opacity) === 0);
+    check(`${scheme}: the grip is hidden until the row is hovered or focused`, await opacity() === 0, await opacity());
+    await hover.hover();
+    await f.waitForFunction(() => Number(getComputedStyle(document.querySelector('[aria-label="Reorder Late"]')).opacity) === 1);
+    await p.screenshot({ path: OUT + `/task-grip-${scheme}.png`, animations: 'disabled' });
+    const drag = async (destination, checkTracking = false) => {
+      const start = await grip.boundingBox();
+      const end = await f.locator('#open li').filter({ has: f.getByText(destination, { exact: true }) }).boundingBox();
+      const x = start.x + start.width / 2, y = start.y + start.height / 2;
+      await p.mouse.move(x, y);
+      await p.mouse.down();
+      if (checkTracking) {
+        await p.mouse.move(x, y + 8);
+        await f.waitForFunction(() => Boolean(document.querySelector('#open .dragging')?.style.transform) &&
+          document.querySelector('#open').classList.contains('lifted'));
+        const moved = await grip.boundingBox();
+        check(`${scheme}: the held task follows even within its own slot`, Math.abs(moved.y - start.y - 8) <= 1 &&
+          (await open())[0] === 'Late', { start: start.y, moved: moved.y });
+        await p.mouse.move(x, y + 14);
+        await f.waitForFunction(() => parseFloat(document.querySelector('#open .dragging').style.transform.slice(11)) >= 13);
+        await p.locator('#bubble').screenshot({ path: OUT + `/task-lift-${scheme}.png`, animations: 'disabled' });
+      }
+      await p.mouse.move(x, end.y + end.height * .85, { steps: 12 });
+      await f.waitForFunction(() => document.querySelector('#open li:last-child')?.classList.contains('dragging'));
+    };
+    const beforeDrag = await file();
+    await drag('Send the invoice', true);
+    check(`${scheme}: drag previews the destination without saving`, (await open()).at(-1) === 'Late' &&
+      await f.locator('#open .dragging').count() === 1 && (await file()) === beforeDrag, await open());
+    await p.keyboard.press('Escape');
+    await p.mouse.up();
+    check(`${scheme}: Escape cancels the drag and keeps the file unchanged`, (await open())[0] === 'Late' && (await file()) === beforeDrag, await open());
+    await f.waitForFunction(() => !document.querySelector('#open').getAnimations({ subtree: true }).some((a) => a.playState === 'running'));
+    await drag('Send the invoice');
+    await p.mouse.up();
+    const hidden = await f.locator('#open .grip').evaluateAll((grips) => grips.every((grip) => {
+      const style = getComputedStyle(grip);
+      return style.opacity === '0' && style.transitionDuration === '0s';
+    }));
+    check(`${scheme}: all grips hide immediately on release without waiting for the pointer to leave`, hidden && await opacity() === 0, await opacity());
+    check(`${scheme}: drop moves a task across multiple rows and saves the order`, (await open()).join() === 'Morning,Early,Lunch,Also lunch,Send the invoice,Late' &&
+      (await file()).endsWith('- [ ] Late (every day) (by 07:00)\n'), await file());
+    await grip.press('ArrowUp');
+    check(`${scheme}: keyboard grip moves the task and keeps focus`, (await open()).at(-2) === 'Late' &&
+      await grip.evaluate((el) => el === document.activeElement), await open());
+    await add('Check alignment by today 9am');
+    await add('A longer example task name that wraps every day by 11:59pm');
+    await add('No time note');
+    check(`${scheme}: a new untimed task goes to the bottom even in a manual tab`, (await open()).at(-1) === 'No time note' && (await file()).endsWith('- [ ] No time note\n'), await file());
+    const columns = await f.locator('#open > li').evaluateAll((rows) => rows.map((li) => {
+      const time = li.querySelector('.due'), repeat = li.querySelector('.every');
+      return {
+        title: li.querySelector('.text').getBoundingClientRect().left,
+        time: time.hidden ? null : time.getBoundingClientRect().right,
+        repeat: repeat.hidden ? null : repeat.getBoundingClientRect().left,
+        height: li.offsetHeight
+      };
+    }));
+    const sameColumn = (key) => new Set(columns.map((row) => row[key]).filter((x) => x !== null)).size === 1;
+    check(`${scheme}: shared columns align timed, recurring, untimed and wrapped rows`,
+      ['title', 'time', 'repeat'].every(sameColumn) && new Set(columns.map((row) => row.height)).size > 1, columns);
+    await p.mouse.move(1, 1);
+    await p.locator('#bubble').screenshot({ path: OUT + `/task-columns-${scheme}.png`, animations: 'disabled' });
+    await grip.click();
+    const deleteItem = f.locator('.menu:not(.closing)').getByRole('menuitem', { name: 'Delete', exact: true });
+    check(`${scheme}: clicking the grip opens the task menu, including Delete`, await deleteItem.isVisible(), await menu());
+    const beforeUndo = await open();
+    const late = '- [ ] Late (every day) (by 07:00)\n';
+    const undo = f.getByRole('button', { name: 'Undo', exact: true });
+    await deleteItem.click();
+    await undo.waitFor();
+    check(`${scheme}: deleting offers Undo after saving the deletion`, !(await open()).includes('Late') && !(await file()).includes(late), await file());
+    await add('Keep the newer addition');
+    await undo.press('Enter');
+    check(`${scheme}: Undo restores the timed recurring task at its old spot and preserves newer edits`,
+      (await open()).join() === [...beforeUndo, 'Keep the newer addition'].join() &&
+      (await file()).includes(late) && !(await undo.isVisible()), await file());
+    await f.locator('#done-toggle').click();
+    const finished = f.locator('#done').getByText('Finished', { exact: true });
+    await finished.click({ button: 'right' });
+    await deleteItem.click();
+    await undo.click();
+    check(`${scheme}: Undo restores a completed task as completed`,
+      (await file()).includes('- [x] Finished (by 05:00)\n') && await f.locator('#done .check').isChecked(), await file());
     check(`${scheme}: no errors`, !errs.length, errs);
     await ctx.close();
   }

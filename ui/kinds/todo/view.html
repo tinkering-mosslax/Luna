@@ -18,8 +18,9 @@
   its end (see when.js); typed as you'd say it ("by friday 5pm"), it's written that way.
   Luna minds those times even while the list is closed (see reminders.rs).
   Ticking one off: it's struck through, then Luna knocks it off the list with a paw. The
-  last one in a tab: she hops, and says so. Right-click a tab or a to-do to rename or
-  delete it (deleting is red, the one colour in Luna).
+  last one in a tab: she hops, and says so. Open to-dos are ordered by time unless you
+  move one up or down from its right-click menu. Manual order is kept in the checklist
+  with one Markdown comment per custom-ordered tab.
 -->
 <style>
   /* the tabs at the top, the box at the bottom (like her chat), the list between them */
@@ -38,8 +39,8 @@
   .every svg { width: 11px; height: 11px; }
   .every:hover { color: var(--text); background: var(--well); }
   .back { flex: none; color: var(--muted); font-size: var(--fs-small); white-space: nowrap; }
-  .rows > li.choosing { flex-wrap: wrap; background: var(--well); }
-  .repeat { flex-basis: 100%; margin: 4px 0 2px; padding: 2px; border-radius: 9px; animation: repeat-in 0.24s var(--move); }
+  .rows > li.choosing { background: var(--well); }
+  .repeat { margin: 4px 0 2px; padding: 2px; border-radius: 9px; animation: repeat-in 0.24s var(--move); }
   .repeat > button { flex: 1 1 auto; justify-content: center; padding: 2px 6px; border-radius: 7px; font-size: var(--fs-small); }
   .repeat::before { top: 2px; bottom: 2px; border-radius: 7px; }
   /* changing tabs: the list comes in from the side the tab is on */
@@ -49,20 +50,38 @@
   #page.from-right { animation: page-from-right 0.3s var(--move); }
   #page.from-left { animation: page-from-left 0.3s var(--move); }
 
-  .rows > li { position: relative; overflow: hidden; }
+  /* Rows share columns: a missing time or repeat never shifts another cell. */
+  .rows { display: grid; grid-template-columns: 20px minmax(0, 1fr) fit-content(108px) max-content 24px; column-gap: 5px; }
+  .rows > li { position: relative; overflow: hidden; display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
   /* the tick: its own target, a little bigger than the light */
-  .rows .tick { display: grid; place-items: center; width: 22px; height: 22px; margin: -4px -4px -4px -6px; cursor: pointer; }
-  .rows .text { flex: 1; min-width: 0; overflow-wrap: anywhere; transition: color 0.2s var(--move); cursor: text; }
+  .rows .tick { grid-area: 1 / 1; display: grid; place-items: center; width: 22px; height: 22px; margin: -4px 0 -4px -4px; cursor: pointer; }
+  .rows .text { grid-area: 1 / 2; min-width: 0; overflow-wrap: anywhere; transition: color 0.2s var(--move); cursor: text; }
   .rows .text.field { padding: 3px 8px; margin: -3px -8px; }
   /* its time, on the right: quiet, darker as it nears, and a solid chip once it's late */
-  .due { flex: none; padding: 1px 7px; border-radius: 6px; font-size: var(--fs-small); color: var(--muted); white-space: nowrap; transition: color 0.2s var(--move), background 0.2s var(--move); }
+  .due { grid-area: 1 / 3; justify-self: end; padding: 1px 5px; border-radius: 6px; font-size: var(--fs-small); font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); transition: color 0.2s var(--move), background 0.2s var(--move); }
+  .rows :is(.every, .rp) { grid-area: 1 / 4; justify-self: start; }
+  .rows .back { grid-area: 1 / 3 / 2 / 5; justify-self: end; }
+  .rows .task-action { grid-area: 1 / 5; }
+  .rows .repeat { grid-area: 2 / 1 / 3 / -1; }
   .due.soon { color: var(--text); font-weight: 600; }
   .due.late { color: var(--accent-ink); background: var(--accent); font-weight: 600; }
   .done-list :is(.due, .every, .rp) { display: none; }
-  .rows .rm, .rows .rp { opacity: 0; width: 24px; height: 24px; }
-  .rows .rm svg, .rows .rp svg { width: 13px; height: 13px; }
-  .rows > li:hover :is(.rm, .rp), .rows :is(.rm, .rp):focus-visible { opacity: 1; }
-  .rows .rp { margin-right: -6px; }
+  .rows :is(.rp, .task-action) { opacity: 0; width: 24px; height: 24px; color: var(--muted); transition: opacity 0.14s var(--move), background 0.14s var(--move), color 0.14s var(--move); }
+  .rows :is(.rp, .task-action) svg { width: 13px; height: 13px; }
+  .rows > li:not(.dragging):hover .rp, .rows .rp:focus-visible { opacity: 1; }
+  #open { position: relative; isolation: isolate; }
+  .rows .grip { cursor: grab; touch-action: none; }
+  .rows .grip:active { transform: none; }
+  .rows .grip svg { width: 12px; height: 14px; fill: currentColor; stroke: none; }
+  .rows > li:is(:hover, :focus-within, .dragging) .task-action { opacity: 1; }
+  #open.reordering > li:not(.dragging) { background: transparent; }
+  #open.reordering > li:not(.dragging) :is(.task-action, .rp) { opacity: 0; }
+  #open.just-dropped .grip { opacity: 0; transition: none; }
+  #open.lifted::after { content: ""; position: absolute; pointer-events: none; z-index: -1; inset-inline: 0; top: 0; height: var(--slot-height); transform: translateY(var(--slot-top)); border-radius: 9px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); }
+  #open > li.dragging { z-index: 1; background: var(--surface); box-shadow: var(--shadow), inset 0 0 0 1px var(--rim); }
+  .rows > li.dragging .grip { cursor: grabbing; }
+  @media (hover: none) { .rows .task-action { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .rows :is(.rp, .task-action) { transition: none; } }
   .ticked .text, .done-list .text { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
 
   /* the paw: it comes in from the left and knocks the line off to the right */
@@ -93,12 +112,16 @@
   /* adding one: the box; the time it understood from what you typed, under it */
   .add { margin-top: 2px; }
   .when-line { padding: 0 2px; font-size: var(--fs-small); color: var(--text); font-weight: 600; }
+  .undo-note { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 5px 4px 9px; border-radius: 9px; background: var(--list-solid, var(--surface)); box-shadow: inset 0 0 0 1px var(--hair); color: var(--muted); font-size: var(--fs-small); animation: undo-in 0.16s var(--enter); }
+  .undo-note .btn:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+  @keyframes undo-in { from { opacity: 0; transform: translateY(4px); } }
+  .undo-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
 </head>
 <body>
   <div class="tab-bar" id="tab-bar">
     <nav class="tabs" id="tabs" role="tablist" aria-label="Tabs"></nav>
-    <button class="icon-btn more" id="more" title="Rename or delete this tab" aria-label="Tab options" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.8"/></svg></button>
+    <button class="icon-btn more" id="more" title="Tab options" aria-label="Tab options" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.8"/></svg></button>
   </div>
   <section id="page">
     <ul class="rows" id="open"></ul>
@@ -109,6 +132,8 @@
       <button class="new-tab" id="new-tab" hidden>New tab</button>
     </div>
   </section>
+  <div class="undo-note" id="undo-note" hidden><span>Task deleted</span><button type="button" class="btn small" id="undo">Undo</button></div>
+  <span class="undo-status" id="undo-status" role="status"></span>
   <input class="field add" id="add" placeholder="Add a to-do · by 5pm, every day" aria-label="Add a to-do" />
   <div class="when-line" id="when-line" hidden></div>
 <script src="when.js"></script>
@@ -118,6 +143,7 @@
   const TASK = /^(\s*[-*+] \[)([ xX])(\] ?)(.*)$/;
   const HEADING = /^##\s+(.+?)\s*$/;
   const LOOSE = "To-do"; // the to-dos above any heading, once there are tabs
+  const MANUAL = "<!-- Luna: manual order -->";
   const ICON_REPEAT = '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>';
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let lines = [];
@@ -126,6 +152,9 @@
   let editing = null; // a tab's name being typed: "new", or the title of the one renamed
   let editingRow = false; // a to-do being changed (nothing redraws under it meanwhile)
   let choosing = -1; // the to-do whose repeat is being chosen (its line)
+  let cancelDrag = null;
+  let deletedTask = null, undoTimer;
+  const UNDO_MS = 8000;
   // a new list starts with a note of how it's written, for anyone (or any agent) reading it
   const ABOUT = '<!-- Luna\'s to-do list. "- [ ] something" is a to-do, "- [x]" when done; "(every day)", "(every weekday)", "(every week)" or "(every month)" makes it repeat: ticked, it comes back the next time round. "(by 2026-12-05 17:00)", "(by 2026-12-05)" or "(by 17:00)" at its end gives it a time. Each "## heading" is a tab. -->';
 
@@ -133,15 +162,17 @@
 
   // The tabs, in the file's order: each "## heading" and the lines under it, and the
   // to-dos above the first heading (when there are any, or when there's no heading).
-  function tabs() {
-    const out = [{ title: "", at: -1, tasks: [] }];
+  function tabs(keepLoose = false) {
+    const out = [{ title: "", at: -1, manual: -1, tasks: [] }];
+    const now = new Date(); // time-only tasks all refer to the same day
     lines.forEach((line, at) => {
-      const h = HEADING.exec(line), t = TASK.exec(line);
-      if (h) out.push({ title: h[1], at, tasks: [] });
-      else if (t) out[out.length - 1].tasks.push({ at, done: t[2] !== " ", text: t[4], ...When.split(t[4]) });
+      const h = HEADING.exec(line), t = TASK.exec(line), tab = out[out.length - 1];
+      if (h) out.push({ title: h[1], at, manual: -1, tasks: [] });
+      else if (line === MANUAL) tab.manual = at;
+      else if (t) tab.tasks.push({ at, done: t[2] !== " ", text: t[4], ...When.split(t[4], now) });
     });
     out.forEach((tab, i) => (tab.end = i + 1 < out.length ? out[i + 1].at : lines.length));
-    return out.filter((tab, i) => i > 0 || tab.tasks.length || out.length === 1);
+    return out.filter((tab, i) => keepLoose || i > 0 || tab.tasks.length || out.length === 1);
   }
   const named = (title, all = tabs()) => all.find((t) => t.title.toLowerCase() === title.toLowerCase());
   // the tab you're on (or the first)
@@ -154,12 +185,34 @@
     const onDay = every === t.every ? t.onDay : ""; // (the day a monthly one is on, while it stays monthly)
     lines[t.at] = lines[t.at].replace(TASK, (_, a, _x, b) => `${a}${done ? "x" : " "}${b}${When.write(words, by, every, doneOn, onDay)}`);
   }
-  const save = () => luna.write(lines.length ? lines.join("\n") + "\n" : "").catch((e) => luna.say(e.message));
+  const unfinished = (tab) => tab.tasks.filter((t) => !t.done);
+  const dueAt = (when) => when?.at.getTime() ?? Infinity;
+  function openInOrder(tab, slots = unfinished(tab)) {
+    if (tab.manual >= 0) return slots;
+    return [...slots].sort((a, b) => dueAt(a.when) - dueAt(b.when) || a.at - b.at);
+  }
+  // Replace only open-task lines; headings, completed tasks and other Markdown stay put.
+  function placeTasks(out, slots, ordered) {
+    const content = ordered.map((t) => lines[t.at]);
+    slots.forEach((t, i) => (out[t.at] = content[i]));
+  }
+  function save() {
+    // Keep live line indices intact for visible rows and their animations.
+    const file = lines.slice();
+    for (const tab of tabs()) {
+      if (tab.manual >= 0) continue;
+      const slots = unfinished(tab);
+      placeTasks(file, slots, openInOrder(tab, slots));
+    }
+    return luna.write(file.length ? file.join("\n") + "\n" : "").catch((e) => luna.say(e.message));
+  }
 
   // The to-dos above any heading become a tab of their own (a heading goes above them).
   function giveHeading(tab) {
     if (tab.at >= 0) return tab;
-    lines.splice(tab.tasks.length ? tab.tasks[0].at : lines.length, 0, headingFor(LOOSE));
+    const firstTask = tab.tasks[0]?.at ?? lines.length;
+    lines.splice(tab.manual < 0 ? firstTask : Math.min(firstTask, tab.manual), 0, headingFor(LOOSE));
+    if (deletedTask?.title === tab.title) deletedTask.title = LOOSE;
     current = LOOSE;
     return here();
   }
@@ -167,6 +220,7 @@
   // (a to-do that repeats is brought back by Luna as it comes round: the file arrives here
   // as it is today, and changes while it's open)
   function load(text) {
+    dismissUndo(); // a fresh file can no longer be matched to the deleted row
     lines = text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [ABOUT];
     render();
   }
@@ -176,6 +230,7 @@
   let shownTab = null; // the tab drawn last, to tell which way the list should come in from
   function render() {
     if (editingRow) return;
+    cancelDrag?.(false);
     const all = tabs(), tab = here(all);
     current = tab.title;
     const from = all.findIndex((t) => t.title === shownTab), to = all.indexOf(tab);
@@ -195,16 +250,39 @@
     if (field) field.focus();
 
 
-    const open = tab.tasks.filter((t) => !t.done), done = tab.tasks.filter((t) => t.done);
-    $("open").replaceChildren(...open.map(row));
+    const open = openInOrder(tab), done = tab.tasks.filter((t) => t.done);
+    $("open").replaceChildren(...open.map((t) => row(t, open.length > 1)));
     $("empty").hidden = open.length > 0;
     $("done-toggle").hidden = !done.length;
     $("done-toggle").textContent = showDone ? "Hide done" : `${done.length} done`;
     $("done").hidden = !showDone || !done.length;
-    $("done").replaceChildren(...(showDone ? done.map(row) : []));
+    $("done").replaceChildren(...(showDone ? done.map((t) => row(t)) : []));
   }
 
-  // a tab: its name, and how many are left; right-click it to rename or delete it
+  // Glide existing rows from their current screen positions, even mid-move. `previous`
+  // gives each new row’s old line index, before any lines were moved or inserted.
+  function renderOrder(previous) {
+    if (reduced.matches) return render();
+    const list = $("open");
+    const tops = new Map([...list.children].map((li) => [Number(li.dataset.line), li.getBoundingClientRect().top]));
+    render();
+    glideRows([...list.children], (li, i) => tops.get(previous[i]));
+  }
+  function glideRows(rows, startTop) {
+    if (reduced.matches) return;
+    // Finish the old transform before measuring the new layout, not the old motion.
+    for (const li of rows) li.getAnimations().forEach((a) => a.cancel());
+    const easing = getComputedStyle($("open")).getPropertyValue("--move").trim() || "ease-out";
+    const shifts = rows.map((li, i) => {
+      const from = startTop(li, i);
+      return from === undefined ? 0 : Math.round(from - li.getBoundingClientRect().top);
+    });
+    rows.forEach((li, i) => {
+      if (shifts[i]) li.animate([{ transform: `translateY(${shifts[i]}px)` }, { transform: "translateY(0)" }], { duration: 220, easing });
+    });
+  }
+
+  // a tab: its name, and how many are left; right-click it for its options
   function pill(t, on) {
     const b = document.createElement("button");
     b.setAttribute("role", "tab");
@@ -258,10 +336,11 @@
 
   // a to-do: its tick, its words (double-click to change them, time and all), its time,
   // how often it repeats (or, done, when it's back)
-  function row(t) {
+  function row(t, reorderable = false) {
     const li = document.createElement("li");
+    li.dataset.line = t.at;
     li.innerHTML = `<i class="paw"></i><label class="tick"><input type="checkbox" class="check" aria-label="Done"></label><span class="text"></span><span class="due" hidden></span><button class="every" hidden></button><span class="back" hidden></span>
-      <button class="icon-btn rp" aria-label="Repeat" title="Repeat">${ICON_REPEAT}</button><button class="icon-btn rm danger" aria-label="Delete" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+      <button class="icon-btn rp" aria-label="Repeat" title="Repeat">${ICON_REPEAT}</button>`;
     const { words, when, every } = t;
     li.querySelector(".text").textContent = words;
     if (every) {
@@ -289,28 +368,267 @@
     const box = li.querySelector("input");
     box.checked = t.done;
     box.addEventListener("change", () => (t.done ? reopen(t) : tickOff(t, li)));
-    li.querySelector(".rm").addEventListener("click", () => deleteRow(t, li));
-    // right-click: rename it, how often it repeats, or delete it
+    // Right-click or use the trailing control to rename, repeat, reorder or delete.
     li.addEventListener("contextmenu", (e) => {
-      if (e.target.closest("input.field")) return; // (typing in it: the usual menu)
-      luna.menu(e, [
+      if (!e.target.closest("input.field")) taskMenu(e); // typing in it: the usual menu
+    });
+    function taskMenu(at) {
+      const tab = here(), open = openInOrder(tab), index = open.findIndex((task) => task.at === t.at);
+      const ifCurrent = (act) => () => { if (li.isConnected && !editingRow && !settling) act(); };
+      luna.menu(at, [
         { label: "Rename", act: () => changeRow(t, li) },
         { label: "Repeat", act: () => chooseRepeat(t) },
+        ...(index > 0 ? [{ label: "Move up", act: ifCurrent(() => moveTask(t.at, -1)) }] : []),
+        ...(index >= 0 && index + 1 < open.length ? [{ label: "Move down", act: ifCurrent(() => moveTask(t.at, 1)) }] : []),
+        ...(tab.manual >= 0 ? [{ label: "Sort by time", act: ifCurrent(() => sortByTime(here())) }] : []),
         { label: "Delete", danger: true, act: () => deleteRow(t, li) },
       ]);
-    });
+    }
+    const grip = document.createElement("button");
+    grip.className = "icon-btn task-action";
+    grip.setAttribute("aria-haspopup", "menu");
+    grip.setAttribute("aria-expanded", "false");
+    if (reorderable) {
+      grip.classList.add("grip");
+      grip.title = "Task options · Drag to reorder";
+      grip.setAttribute("aria-label", `Reorder ${words}`);
+      grip.setAttribute("aria-description", "Press Enter for task options, or Up or Down to move the task.");
+      grip.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown");
+      grip.innerHTML = '<svg viewBox="0 0 12 14" aria-hidden="true"><path d="M4 2a1 1 0 1 0 0 2 1 1 0 1 0 0-2m4 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2M4 6a1 1 0 1 0 0 2 1 1 0 1 0 0-2m4 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2m-4 4a1 1 0 1 0 0 2 1 1 0 1 0 0-2m4 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2"/></svg>';
+      grip.addEventListener("keydown", (e) => {
+        const offset = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+        if (!offset || editingRow || settling || cancelDrag) return;
+        e.preventDefault();
+        moveTask(t.at, offset, true);
+      });
+      grip.addEventListener("pointerdown", (e) => startDrag(e, li, grip, t.at));
+    } else {
+      grip.title = "Task options";
+      grip.setAttribute("aria-label", `Options for ${words}`);
+      grip.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.8"/></svg>';
+    }
+    grip.addEventListener("click", () => taskMenu(grip));
+    li.append(grip);
     return li;
+  }
+
+  // A stationary pointer would otherwise keep the new row hovered after drop.
+  let dropGripEvents;
+  function hideGripAfterDrop({ clientX, clientY }) {
+    const list = $("open");
+    dropGripEvents?.abort();
+    dropGripEvents = new AbortController();
+    const options = { capture: true, signal: dropGripEvents.signal };
+    list.classList.add("just-dropped");
+    const show = (event) => {
+      if (event.type === "pointermove" && event.clientX === clientX && event.clientY === clientY) return;
+      list.classList.remove("just-dropped");
+      dropGripEvents.abort();
+    };
+    for (const type of ["pointermove", "pointerdown", "keydown"]) addEventListener(type, show, options);
+  }
+
+  // Only the preview changes during a drag. Keep the held row connected for pointer
+  // capture and translate it directly; the other rows glide around the landing slot.
+  function startDrag(e, li, grip, at) {
+    if (e.button !== 0 || !e.isPrimary || editingRow || settling || cancelDrag) return;
+    const list = $("open"), page = $("page");
+    const rows = [...list.children].filter((row) => !row.classList.contains("ticked"));
+    const start = rows.indexOf(li), others = rows.filter((row) => row !== li);
+    if (start < 0 || !others.length) return;
+    const original = rows.map((row) => Number(row.dataset.line));
+    const { pointerId, clientY: origin } = e;
+    const grab = origin - li.getBoundingClientRect().top;
+    const gap = parseFloat(getComputedStyle(list).rowGap) || 0;
+    let y = origin, to = start, moving = false, frame, drawnY, drawnScroll;
+    grip.setPointerCapture(pointerId);
+    const preview = () => {
+      const localTop = y - grab - list.getBoundingClientRect().top;
+      const height = li.offsetHeight, step = height + gap;
+      // Measure against the list with the slot removed, so thresholds don't jump
+      // just because a neighbour moved. Use the held row's centre, not the grip.
+      const centre = localTop + height / 2;
+      const before = others.findIndex((row, i) => {
+        const mid = row.offsetTop + row.offsetHeight / 2 - (i >= to ? step : 0) + step / 2;
+        return centre < mid + (i < to ? -3 : 3);
+      });
+      const next = before < 0 ? others.length : before;
+      if (next !== to) {
+        const tops = new Map(others.map((row) => [row, row.getBoundingClientRect().top]));
+        if (next < to) li.after(...others.slice(next, to));
+        else li.before(...others.slice(to, next));
+        to = next;
+        glideRows(others, (row) => tops.get(row));
+      }
+      if (!reduced.matches) {
+        const slot = li.offsetTop;
+        list.style.setProperty("--slot-top", `${slot}px`);
+        list.style.setProperty("--slot-height", `${height}px`);
+        li.style.transform = `translateY(${Math.round(localTop - slot)}px)`;
+      }
+    };
+    const draw = () => {
+      const bounds = page.getBoundingClientRect();
+      const edge = Math.max(0, 24 - (y - bounds.top)) - Math.max(0, 24 - (bounds.bottom - y));
+      if (edge) page.scrollTop -= Math.sign(edge) * Math.min(10, Math.ceil(Math.abs(edge) / 3));
+      if (y !== drawnY || page.scrollTop !== drawnScroll) {
+        preview();
+        drawnY = y;
+        drawnScroll = page.scrollTop;
+      }
+      frame = requestAnimationFrame(draw);
+    };
+    const move = (event) => {
+      if (event.pointerId !== pointerId) return;
+      y = event.clientY;
+      if (moving || Math.abs(y - origin) < 4) return;
+      moving = true;
+      li.getAnimations().forEach((a) => a.cancel());
+      li.classList.add("dragging");
+      list.classList.add("reordering");
+      list.classList.toggle("lifted", !reduced.matches);
+      frame = requestAnimationFrame(draw);
+    };
+    const cancel = (restore) => {
+      cancelDrag = null;
+      cancelAnimationFrame(frame);
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", end);
+      grip.removeEventListener("pointercancel", end);
+      grip.removeEventListener("lostpointercapture", end);
+      window.removeEventListener("keydown", escape, true);
+      li.classList.remove("dragging");
+      list.classList.remove("reordering", "lifted");
+      list.style.removeProperty("--slot-top");
+      list.style.removeProperty("--slot-height");
+      if (grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);
+      // Keep the held transform until renderOrder samples it for the landing.
+      if (restore && moving) {
+        renderOrder(original);
+        list.children[start]?.querySelector(".grip")?.focus({ preventScroll: true });
+      }
+    };
+    const end = (event) => {
+      if (event.pointerId !== pointerId) return;
+      const bounds = page.getBoundingClientRect();
+      const inside = event.clientX >= bounds.left && event.clientX < bounds.right &&
+        event.clientY >= bounds.top && event.clientY < bounds.bottom;
+      if (event.type === "pointerup" && inside && moving) {
+        y = event.clientY;
+        preview();
+      }
+      if (event.type === "pointerup" && moving) hideGripAfterDrop(event);
+      if (event.type === "pointerup" && inside && moving && to !== start) {
+        cancel(false);
+        moveTask(at, to - start);
+      } else {
+        // A drag released back at its start should not also open the grip menu.
+        if (moving && event.type === "pointerup") {
+          const suppressClick = (click) => click.stopImmediatePropagation();
+          grip.addEventListener("click", suppressClick, { once: true, capture: true });
+          setTimeout(() => grip.removeEventListener("click", suppressClick, true), 0);
+        }
+        cancel(true);
+      }
+    };
+    const escape = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancel(true);
+    };
+    cancelDrag = cancel;
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
+    grip.addEventListener("lostpointercapture", end);
+    window.addEventListener("keydown", escape, true);
+  }
+
+  function moveTask(at, offset, focus = false) {
+    const tab = here(), slots = unfinished(tab), ordered = [...openInOrder(tab, slots)];
+    const from = ordered.findIndex((t) => t.at === at), to = from + offset;
+    if (from < 0 || to < 0 || to >= ordered.length) return;
+    ordered.splice(to, 0, ordered.splice(from, 1)[0]);
+    placeTasks(lines, slots, ordered);
+    if (tab.manual < 0) lines.splice(tab.at < 0 ? tab.tasks[0].at : tab.at + 1, 0, MANUAL);
+    choosing = -1;
+    save();
+    renderOrder(ordered.map((t) => t.at));
+    if (focus) $("open").children[to]?.querySelector(".grip")?.focus({ preventScroll: true });
+  }
+  function sortByTime(tab) {
+    if (tab.manual < 0 || editingRow || settling) return;
+    const animate = tab.title === here().title;
+    const ordered = openInOrder({ ...tab, manual: -1 });
+    lines.splice(tab.manual, 1);
+    choosing = -1;
+    save();
+    if (animate) renderOrder(ordered.map((t) => t.at));
+    else render();
   }
   function chooseRepeat(t) {
     choosing = choosing === t.at ? -1 : t.at;
     render();
   }
   function deleteRow(t, li) {
+    if (!li.isConnected || settling) return;
+    const tab = here(), index = tab.tasks.findIndex((task) => task.at === t.at);
+    if (index < 0) return;
+    dismissUndo();
     choosing = -1;
+    // Keep the original Markdown and the neighbours, not a snapshot of the whole file:
+    // undo can restore one row without undoing an edit or an addition made meanwhile.
+    const record = deletedTask = {
+      title: tab.title, line: lines[t.at], done: t.done, index, offset: t.at - tab.at,
+      prev: lines[tab.tasks[index - 1]?.at], next: lines[tab.tasks[index + 1]?.at],
+    };
     lines.splice(t.at, 1);
     save();
-    settle(luna.poof(li));
+    settle(luna.poof(li)).then(() => {
+      if (deletedTask !== record) return;
+      $("undo-note").hidden = false;
+      $("undo-status").textContent = "Task deleted. Undo is available.";
+      armUndo();
+    });
   }
+  function dismissUndo() {
+    clearTimeout(undoTimer);
+    if (document.activeElement === $("undo")) $("add").focus({ preventScroll: true });
+    deletedTask = null;
+    $("undo-note").hidden = true;
+    $("undo-status").textContent = "";
+  }
+  function armUndo() {
+    clearTimeout(undoTimer);
+    const note = $("undo-note");
+    if (!note.hidden && !note.matches(":hover, :focus-within")) undoTimer = setTimeout(dismissUndo, UNDO_MS);
+  }
+  $("undo-note").addEventListener("pointerenter", () => clearTimeout(undoTimer));
+  $("undo-note").addEventListener("pointerleave", armUndo);
+  $("undo-note").addEventListener("focusin", () => clearTimeout(undoTimer));
+  $("undo-note").addEventListener("focusout", () => setTimeout(armUndo, 0));
+  $("undo").addEventListener("click", () => {
+    const record = deletedTask;
+    if (!record || settling || editingRow) return;
+    const tab = named(record.title, tabs(true));
+    dismissUndo();
+    if (!tab) return;
+    const next = tab.tasks.find((t) => lines[t.at] === record.next);
+    const prev = tab.tasks.findLast((t) => lines[t.at] === record.prev);
+    const afterLast = (tab.tasks.at(-1)?.at ?? Math.max(tab.at, tab.manual)) + 1;
+    const fallback = tab.tasks.length
+      ? tab.tasks[record.index]?.at ?? afterLast
+      : Math.min(tab.end, Math.max(afterLast, tab.at + record.offset));
+    const at = next?.at ?? (prev ? prev.at + 1 : fallback);
+    lines.splice(at, 0, record.line);
+    choosing = -1;
+    current = tab.title;
+    if (record.done) showDone = true;
+    save();
+    render();
+    $("undo-status").textContent = "Task restored.";
+  });
   // A change that moves lines (one deleted, or knocked off) while its row animates away:
   // until it's drawn afresh, the rows on screen don't click (they'd point at old lines).
   let settling = 0;
@@ -386,20 +704,24 @@
     setTimeout(done, 240);
   }
 
-  // a new to-do, in the tab you're on: under its last one still to do (or its last one at
-  // all, or right under its heading)
-  // (its time: as you said it, "by friday 5pm", or from the clock)
+  // New tasks join the schedule even in a custom-ordered tab. Insert before the first
+  // later or untimed task, without changing the relative order of existing tasks.
   $("add").addEventListener("keydown", (e) => {
     const text = e.target.value.trim();
     if (e.key !== "Enter" || !text) return;
     const tab = here();
     const said = When.understand(text);
-    const last = tab.tasks.filter((t) => !t.done).pop() || tab.tasks[tab.tasks.length - 1];
+    const open = unfinished(tab);
+    const last = open.at(-1) || tab.tasks.at(-1);
+    const due = dueAt(When.read(said.by));
+    // In automatic mode, save/render already sort the open-task slots.
+    const next = tab.manual >= 0 && open.find((t) => dueAt(t.when) > due);
     const under = tab.at < 0 ? lines.length : tab.at + 1;
-    lines.splice(last ? last.at + 1 : under, 0, `- [ ] ${When.write(said.words, said.by, said.every)}`);
+    const at = next ? next.at : last ? last.at + 1 : Math.max(under, tab.manual + 1);
+    lines.splice(at, 0, `- [ ] ${When.write(said.words, said.by, said.every)}`);
     e.target.value = "";
     save();
-    render();
+    renderOrder(openInOrder(here()).map((t) => t.at === at ? null : t.at > at ? t.at - 1 : t.at));
     whenLine();
   });
   $("add").addEventListener("input", whenLine);
@@ -432,8 +754,8 @@
       if (keep && said.words) {
         setTodo(t, { words: said.words, by: said.by, every: said.every });
         save();
-      }
-      render();
+        renderOrder(openInOrder(here()).map((t) => t.at));
+      } else render();
     };
     f.addEventListener("keydown", (e) => {
       if (e.key === "Enter") done(true);
@@ -461,11 +783,11 @@
     render();
     $("add").focus();
   }
-  // What can be done with a tab (right-click it, or "⋯" for the one you're on): rename it,
-  // or delete it, to-dos and all.
+  // Right-click a tab (or use "⋯" on the current one) to rename, sort or delete it.
   function tabActions(tab) {
     return [
       { label: "Rename", act: () => ((editing = tab.title), render()) },
+      ...(tab.manual >= 0 ? [{ label: "Sort by time", act: () => { const fresh = named(tab.title); if (fresh) sortByTime(fresh); } }] : []),
       { label: "Delete", danger: true, act: () => deleteTab(tab) },
     ];
   }
@@ -473,13 +795,15 @@
     const was = tab.title;
     tab = giveHeading(tab);
     lines[tab.at] = headingFor(name);
+    if (deletedTask?.title === tab.title) deletedTask.title = name;
     if (current === was || current === LOOSE) current = name;
     save();
     render();
   }
   function deleteTab(tab) {
+    if (deletedTask?.title === tab.title) dismissUndo();
     const from = tab.at >= 0 ? tab.at : 0;
-    const to = tab.at >= 0 ? tab.end : tab.tasks[tab.tasks.length - 1].at + 1;
+    const to = tab.at >= 0 ? tab.end : Math.max(tab.manual, tab.tasks[tab.tasks.length - 1].at) + 1;
     lines.splice(from, to - from);
     // (no empty line left doubled where it was)
     while (from > 0 && !(lines[from - 1] || "").trim() && from < lines.length && !lines[from].trim()) lines.splice(from, 1);

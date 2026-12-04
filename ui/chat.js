@@ -223,16 +223,28 @@
   });
 
   const messageCopy = $("message-copy");
-  let copyRow = null;
-  function hideMessageCopy() {
+  let copyRow = null, copySelection = "", copyTrigger = null;
+  function hideMessageCopy(restore = false) {
     if (messageCopy.matches(":popover-open")) messageCopy.hidePopover();
-    copyRow = null;
+    if (restore) (copyTrigger?.isConnected ? copyTrigger : els.input).focus({ preventScroll: true });
+    copyRow = copyTrigger = null;
+    copySelection = "";
   }
   els.messages.addEventListener("contextmenu", (e) => {
     const row = e.target.closest("[data-id]");
     if (e.target.closest('input, textarea, select, [contenteditable]') || !itemByRow.get(row)?.text) return;
     e.preventDefault();
+    // Capture before focusing the popover or clicking its button can clear the highlight.
+    const selection = window.getSelection();
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+    copySelection = range && els.messages.contains(range.commonAncestorContainer) && range.intersectsNode(row)
+      ? selection.toString() : "";
     copyRow = row;
+    if (!messageCopy.matches(":popover-open")) {
+      const active = document.activeElement;
+      copyTrigger = active?.matches(chatControl) ? active : els.input;
+    }
+    messageCopy.textContent = copySelection ? "Copy selection" : "Copy message";
     if (!messageCopy.matches(":popover-open")) messageCopy.showPopover();
     const bounds = bubbleEl.getBoundingClientRect();
     const { width, height } = messageCopy.getBoundingClientRect();
@@ -245,11 +257,12 @@
   });
   messageCopy.addEventListener("click", async () => {
     const item = els.messages.contains(copyRow) ? itemByRow.get(copyRow) : null;
-    hideMessageCopy();
-    if (!item) return;
+    const selected = copySelection;
+    hideMessageCopy(true);
+    if (!selected && !item) return;
     try {
-      await navigator.clipboard.writeText(item.text);
-      showNote("Copied message", 1600);
+      await navigator.clipboard.writeText(selected || item.text);
+      showNote(selected ? "Copied selection" : "Copied message", 1600);
     } catch {
       showNote("Couldn't copy that", 3000);
     }
@@ -257,12 +270,14 @@
   document.addEventListener("pointerdown", (e) => {
     if (!messageCopy.contains(e.target)) hideMessageCopy();
   }, true);
-  window.addEventListener("blur", hideMessageCopy);
+  window.addEventListener("blur", () => hideMessageCopy());
   window.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || !messageCopy.matches(":popover-open")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    hideMessageCopy();
+    if (!messageCopy.matches(":popover-open")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      hideMessageCopy(true);
+    } else if (e.key === "Tab") hideMessageCopy(true);
   }, true);
 
   els.messages.addEventListener("click", (e) => {
@@ -1683,6 +1698,8 @@
     settings: '<svg viewBox="0 0 24 24"><path d="M5 8h14M5 16h14"/><circle cx="9" cy="8" r="2.2"/><circle cx="15" cy="16" r="2.2"/></svg>',
     globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16"/></svg>',
     open: '<svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="3.5"/><path d="M10 14l4-4M10.5 10H14v3.5"/></svg>',
+    todo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 7 1.5 1.5L9 6m-4 7 1.5 1.5L9 12m3-4h7m-7 6h7m-7 5h7"/></svg>',
+    kind: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="5" width="15" height="14" rx="3"/><path d="M5 10h14m-11-2.5h.01"/></svg>',
     add: '<svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg>',
   };
   // a bubble's face: her line-style picture of it, or one of hers
@@ -1702,7 +1719,7 @@
       { key: "chat", name: "Chat", icon: "chat", about: "Talk to your agents" },
       { key: "orca", name: "Orca", icon: "orca", glyph: looks.orca, about: "Open Orca on the worktree you're in" },
       { key: "settings", name: "Settings", icon: "settings", fixed: true, about: "Always in her menu, so you can find your way back" },
-    ].concat(shortcuts.map((sc, i) => ({ key: sc.target, name: nameOf(sc), sc, icon: (looks.yours[i] || {}).icon || "open", glyph: (looks.yours[i] || {}).glyph, about: whatItIs(sc, looks.yours[i]) })));
+    ].concat(shortcuts.map((sc, i) => ({ key: sc.target, name: nameOf(sc), sc, icon: sc.kind ? (sc.kind === "todo" ? "todo" : "kind") : (looks.yours[i] || {}).icon || "open", glyph: (looks.yours[i] || {}).glyph, about: whatItIs(sc, looks.yours[i]) })));
     const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
     return order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
   }
@@ -1788,7 +1805,7 @@
     const tiles = [
       { what: "web", name: "Website", about: "Use a site inside her bubble", icon: "globe" },
       { what: "app", name: "App", about: "Open a program on your computer", icon: "open" },
-      ...kindsHere.kinds.map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: "open" })),
+      ...kindsHere.kinds.map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: k.id === "todo" ? "todo" : "kind" })),
     ];
     const grid = el("div", "tiles");
     for (const t of tiles) {
@@ -2538,7 +2555,8 @@
   });
   enhanceSelect(els.worktree);
   enhanceSelect(els.conversation, {
-    search: 0, placeholder: "Search all conversations", onDelete: deleteConversation, more: findEverywhere,
+    search: 0, placeholder: "Search all conversations", onDelete: deleteConversation,
+    deleteQuestion: "Delete this conversation?", more: findEverywhere,
     onReselect: (id) => enterConversation({ ...sel, conversation: id }),
   });
 
@@ -2583,7 +2601,12 @@
     }
     widget = { index, info, signedInAt: justSignedIn ? performance.now() : 0 };
     $("widget-title").textContent = info.name || "";
-    $("btn-widget-open").hidden = info.widget.kind === "missing";
+    const open = $("btn-widget-open");
+    const openLabel = info.widget.kind === "kind" && info.widget.id === "todo" ? "Open checklist file" :
+      ({ kind: "Open file", web: "Open full page", app: "Open app", file: "Open file", folder: "Open folder" }[info.widget.kind] || "Open");
+    open.hidden = info.widget.kind === "missing";
+    open.title = openLabel;
+    open.setAttribute("aria-label", openLabel);
     $("btn-widget-volume").hidden = info.widget.kind !== "web";
     $("btn-widget-account").hidden = true;
     useSize(info.widget.kind === "web" ? "player" : "bubble");

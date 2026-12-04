@@ -14,7 +14,7 @@
   --rim-soft: rgba(0, 0, 0, 0.06);
   --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0) 70%);
   --text: #1c1c21;
-  --muted: rgba(28, 28, 33, 0.54);
+  --muted: #626269;
   --hair: rgba(28, 28, 33, 0.075);
   --well: rgba(28, 28, 33, 0.045);
   --well-strong: rgba(255, 255, 255, 0.95);
@@ -24,7 +24,8 @@
   --accent-ink: #f3f3f5;
   --accent-text: #1c1c21;
   /* the one colour in Luna: deleting something is red */
-  --danger: #d93a3a;
+  --danger: #b82530;
+  --danger-ink: #fff;
   --ok: #1c1c21;
   --shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.05);
   /* the bubble has 12 px of window below it (20 at the sides): the shadow fades out
@@ -72,6 +73,7 @@
   --accent-ink: #141418;
   --accent-text: #f3f3f5;
   --danger: #ff6b66;
+  --danger-ink: #141418;
   --ok: #f3f3f5;
   color-scheme: dark;
 }
@@ -419,9 +421,11 @@ textarea.q-text { min-height: 64px; }
   position: fixed;
   inset: 0 auto auto 0;
   margin: 0;
-  background: var(--surface);
+  border-radius: 10px;
+  background: var(--list-solid);
   border: 1px solid var(--hair);
-  box-shadow: 0 5px 18px rgba(0, 0, 0, .25);
+  box-shadow: var(--glass-shadow);
+  animation: list-in 0.16s var(--enter) both;
 }
 .btn:hover { filter: brightness(1.04); }
 .btn:active { transform: scale(0.96); }
@@ -432,7 +436,7 @@ textarea.q-text { min-height: 64px; }
 }
 /* deleting: red words; red to confirm; a delete × turns red when you point at it */
 .btn.danger { color: var(--danger); }
-.btn.danger.sure { color: #fff; background: var(--danger); box-shadow: none; }
+.btn.danger.sure { color: var(--danger-ink); background: var(--danger); box-shadow: none; }
 .icon-btn.danger:hover, .icon-btn.danger:focus-visible { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 
 /* ---------- the chat's top bar (the same layout as every panel's) ---------- */
@@ -735,7 +739,7 @@ select option { color: #1d1d22; }
   overscroll-behavior: contain;
   padding: 4px;
   border-radius: 12px;
-  background: var(--tint-strong);
+  background: var(--list-solid);
   box-shadow: 0 0 0 0.5px var(--edge), 0 10px 28px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.1);
   transform-origin: 50% 0;
   animation: list-in 0.18s var(--enter) both;
