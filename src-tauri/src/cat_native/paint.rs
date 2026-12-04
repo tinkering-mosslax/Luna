@@ -202,6 +202,79 @@ impl BubbleShape {
         smin(body, tail - 0.6 * self.dpi, 3.0 * self.dpi)
     }
 
+    #[cfg(any(test, windows))]
+    pub fn working_dot_center(&self, i: usize) -> (f64, f64) {
+        self.map(self.x + self.w / 2.0 + (i as f64 - 1.0) * 8.0 * self.dpi, self.y + self.h / 2.0)
+    }
+
+    /// Keep a changing hover preview under the pointer, without moving it when the
+    /// natural layout already covers the pointer. Use whole pixels for crisp text.
+    #[cfg(any(test, windows))]
+    pub fn keep_pointer_inside(&mut self, pointer: (f64, f64), area: Area) {
+        let (px, py) = pointer;
+        let margin = (2.0 * self.dpi).ceil();
+        let (hw, hh) = (self.w / 2.0, self.h / 2.0);
+        if sd_round_rect(px, py, self.x + hw, self.y + hh, hw, hh, self.r) <= -margin {
+            return;
+        }
+        let inset_x = (self.r + margin).min(hw);
+        let inset_y = margin.min(hh);
+        let x = self.x.clamp(px - self.w + inset_x, px - inset_x)
+            .clamp(area.x, (area.x + area.w - self.w).max(area.x)).round();
+        let y = self.y.clamp(py - self.h + inset_y, py - inset_y)
+            .clamp(area.y, (area.y + area.h - self.h).max(area.y)).round();
+        self.tip = (self.tip.0 + x - self.x, self.tip.1 + y - self.y);
+        self.x = x;
+        self.y = y;
+    }
+
+    /// Resize the glass around unscaled ink. Expand before bringing in larger
+    /// content, and fade larger outgoing content before shrinking around it.
+    #[cfg(any(test, windows))]
+    pub fn status_morph(self, to: Self, progress: f64, area: Area) -> (Self, f64) {
+        let travel = smoothstep(progress);
+        let grow = smoothstep(progress / 0.32);
+        let shrink = smoothstep((progress - 0.68) / 0.32);
+        let mix = smoothstep((progress - 0.32) / 0.36);
+        let mix_at = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let glide = |a, b| mix_at(a, b, travel);
+        let size = |a: f64, b: f64| {
+            let wide = a.max(b);
+            (mix_at(a, wide, grow) + (b - wide) * shrink).round()
+        };
+        let w = size(self.w, to.w);
+        let h = size(self.h, to.h);
+        let x = (glide(self.x + self.w / 2.0, to.x + to.w / 2.0) - w / 2.0).round();
+        let tail_offset = |s: Self| {
+            if s.tail_w <= 0.0 { 0.0 }
+            else if s.tip.1 < s.y { s.tip.1 - s.y }
+            else { (s.tip.1 - s.y - s.h).max(0.0) }
+        };
+        let (from_tail, to_tail) = (tail_offset(self), tail_offset(to));
+        // Grow away from Luna when the tail is staying on the same edge.
+        let y = if from_tail < 0.0 && to_tail < 0.0 {
+            glide(self.y, to.y)
+        } else if from_tail > 0.0 && to_tail > 0.0 {
+            glide(self.y + self.h, to.y + to.h) - h
+        } else {
+            glide(self.y + self.h / 2.0, to.y + to.h / 2.0) - h / 2.0
+        }.round();
+        let x_on_screen = x.clamp(area.x, (area.x + area.w - w).max(area.x));
+        let y = y.clamp(area.y, (area.y + area.h - h).max(area.y));
+        let depth = glide(from_tail, to_tail);
+        let tip_y = if depth < 0.0 { y + depth } else { y + h + depth };
+        let tail_w = glide(self.tail_w, to.tail_w) * (depth.abs() / (4.0 * to.dpi)).min(1.0);
+        let shape = Self {
+            x: x_on_screen, y, w, h,
+            r: glide(self.r, to.r).min(w.min(h) / 2.0),
+            tip: (glide(self.tip.0, to.tip.0) + x_on_screen - x, tip_y),
+            tail_w,
+            opacity: glide(self.opacity, to.opacity),
+            ..to
+        };
+        (shape, mix)
+    }
+
     /// Paint shadow, surface and hairline edge into a premultiplied canvas.
     pub fn paint(&self, cv: &mut Canvas, theme: &BubbleTheme) {
         let m = 12.0 * self.dpi;
@@ -339,6 +412,74 @@ fn working_dots_fit_between_luna_and_the_available_screen_space() {
     let top = (10.0, 0.0, 60.0, 48.0);
     assert_eq!(working_dots_shape(top, 40.0, a, 1.0, None).1, DotsSide::Below);
     assert_eq!(working_dots_shape(top, 40.0, a, 1.0, Some(false)).1, DotsSide::Right);
+}
+
+#[test]
+fn working_dots_are_centered_on_each_side() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    for dpi in [1.0, 1.25, 2.0] {
+        for (cat, panel) in [
+            ((400.0, 300.0, 60.0, 48.0), None),
+            ((400.0, 300.0, 60.0, 48.0), Some(true)),
+            ((730.0, 552.0, 60.0, 48.0), Some(true)),
+            ((10.0, 0.0, 60.0, 48.0), Some(false)),
+        ] {
+            let (pill, _) = working_dots_shape(cat, cat.0 + 30.0, a, dpi, panel);
+            let center = (pill.x + pill.w / 2.0, pill.y + pill.h / 2.0);
+            assert_eq!(pill.working_dot_center(0), (center.0 - 8.0 * dpi, center.1));
+            assert_eq!(pill.working_dot_center(1), center);
+            assert_eq!(pill.working_dot_center(2), (center.0 + 8.0 * dpi, center.1));
+        }
+    }
+}
+
+#[test]
+fn hover_preview_reflow_keeps_the_pointer_inside_the_glass() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    let dots = working_dots_shape((10.0, 64.0, 60.0, 48.0), 40.0, a, 1.25, None).0;
+    let preview = speech_bubble((240.0, 60.0), (15.0, 9.0), 40.0, 64.0, 48.0, a, 1.25, 1.0, 1.0);
+    // The taller preview would normally flip below Luna, away from the hovered dots.
+    assert!(dots.y < 64.0 && preview.y > 64.0);
+    let pointer = (dots.x + dots.w / 2.0, dots.y + dots.h / 2.0);
+    assert!(preview.sd(pointer.0, pointer.1) > 0.0);
+    let mut held = preview;
+    held.keep_pointer_inside(pointer, a);
+    assert!(held.sd(pointer.0, pointer.1) <= -2.0);
+    assert!(held.y >= a.y && held.x >= a.x);
+
+    // A shorter label must still cover a pointer near the old preview's far end.
+    let pointer = (held.x + held.w - 16.0, held.y + held.h / 2.0);
+    let mut shorter = dots;
+    shorter.keep_pointer_inside(pointer, a);
+    assert!(shorter.sd(pointer.0, pointer.1) <= -2.0);
+    let settled = (shorter.x, shorter.y, shorter.tip);
+    shorter.keep_pointer_inside(pointer, a);
+    assert_eq!((shorter.x, shorter.y, shorter.tip), settled);
+}
+
+#[test]
+fn status_morph_keeps_glass_visible_and_makes_room_for_both_labels() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    let from = working_dots_shape((400.0, 300.0, 60.0, 48.0), 430.0, a, 1.25, None).0;
+    let to = speech_bubble((250.0, 60.0), (15.0, 9.0), 430.0, 300.0, 48.0, a, 1.25, 1.0, 1.0);
+    let pointer = (from.x + from.w / 2.0, from.y + from.h / 2.0);
+    for (start, end) in [(from, to), (to, from)] {
+        let rect = |s: BubbleShape| (s.x, s.y, s.w, s.h);
+        assert_eq!(rect(start.status_morph(end, 0.0, a).0), rect(start));
+        assert_eq!(rect(start.status_morph(end, 1.0, a).0), rect(end));
+        let mut previous_mix = 0.0;
+        for i in 0..=100 {
+            let (shape, mix) = start.status_morph(end, i as f64 / 100.0, a);
+            assert_eq!(shape.opacity, 1.0);
+            assert_eq!(shape.y + shape.h, start.y + start.h);
+            assert!(shape.sd(pointer.0, pointer.1) < 0.0);
+            assert!(mix >= previous_mix);
+            if mix < 1.0 { assert!(shape.w >= start.w && shape.h >= start.h); }
+            if mix > 0.0 { assert!(shape.w >= end.w && shape.h >= end.h); }
+            previous_mix = mix;
+        }
+        assert_eq!(previous_mix, 1.0);
+    }
 }
 
 /// Draw a text coverage mask (from GDI) at (x, y) in bubble space, scaled with the bubble.

@@ -2237,10 +2237,14 @@
     $("claude-path-row").hidden = !!(a && a.path) && !settings.claudePath;
     $("pi-path-row").hidden = !!(p && p.path) && !settings.piPath;
   }
-  async function openSettings() {
+  function showVersionSection() {
+    const body = els.settings.querySelector(".sheet-body");
+    body.scrollTop = body.scrollHeight;
+  }
+  async function openSettings(toVersion) {
     settings = await invoke("get_settings");
     showSettings();
-    invoke("update_info").then(showVersion, () => {});
+    const version = invoke("update_info").then(showVersion, () => {});
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts()).map((x) => ({ ...x }));
     hiddenBubbles = [...(settings.hiddenBubbles || [])];
@@ -2249,6 +2253,7 @@
     loadLooks();
     renderCustomAgents();
     agentNote("Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.");
+    if (toVersion) await version;
     els.settings.hidden = false;
     retarget();
   }
@@ -3255,7 +3260,7 @@
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
-  async function present(mode) {
+  async function present(mode, toVersion = false) {
     panelChanging = true;
     reportChatView();
     sinking++; // (a close still on its way in is called off)
@@ -3284,7 +3289,7 @@
     } else if (mode === "settings") {
       settingsFromMenu = true;
       bubbleEl.classList.add("solo");
-      await openSettings();
+      await openSettings(toVersion);
     } else if (w) {
       settingsFromMenu = false;
       bubbleEl.classList.add("solo");
@@ -3300,6 +3305,7 @@
       if (mode === "reply-gone") showReplyError();
     }
     snapHeight();
+    if (toVersion) showVersionSection();
     void bubbleEl.offsetWidth;
     bubbleEl.classList.remove("instant");
     bubbleEl.classList.add("live");
@@ -3318,6 +3324,8 @@
   let earlyShow = null;
   async function showBubble(p) {
     let mode = p.mode || "chat";
+    const toVersion = mode === "settings:update";
+    if (toVersion) mode = "settings";
     const reply = /^reply(?::(\d+))?$/.exec(mode);
     const working = /^working:(\d+)$/.exec(mode);
     if (working) {
@@ -3345,13 +3353,13 @@
       if (now === "chat") {
         els.input.focus({ preventScroll: true });
         if (reply || working) reportChatView();
-      }
+      } else if (toVersion) showVersionSection();
       return;
     }
     closing = false;
     shown = true;
     if (p.anchor) setAnchor(p.anchor);
-    await present(mode);
+    await present(mode, toVersion);
     if (mode === "chat" && !sel.project) setPicker(true);
     takeDropped();
   }

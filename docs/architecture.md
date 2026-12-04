@@ -62,6 +62,11 @@ behavior and the [release guide](releasing.md) for building and packaging it.
   through the open request and `show_chat`. The lingering pill opens one unread chat
   directly or opens an unread-only picker for multiple chats. A stale click on a
   missing or unlisted chat shows a message instead of switching to another transcript.
+  While the pointer is on a native status pill, the glass and its hit area stay
+  under the pointer as the preview reflows. Only the content crossfades.
+- **Update announcement.** The native speech bubble carries a Settings action only
+  for the release notice. It uses the same cached WebView open path as other panels;
+  `settings:update` opens Settings and scrolls to Version without opening a browser.
 
 ## What survives a restart
 

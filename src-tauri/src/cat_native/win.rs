@@ -75,6 +75,7 @@ struct Speech {
     seq: u64,
     text: String,
     dur: Duration,
+    action: Option<Status>,
 }
 
 fn reply_teaser(agent: &str, preview: Option<&str>) -> String {
@@ -143,10 +144,17 @@ impl Shared {
     }
     /// Show a speech bubble for a while.
     pub fn say(&self, text: String, dur: Duration) {
+        self.speak(text, dur, None);
+    }
+    pub fn announce_update(&self) {
+        self.speak("A new version of me is out. Click for Settings.".into(), Duration::from_secs(8), Some(Status::Update));
+    }
+    fn speak(&self, text: String, dur: Duration, action: Option<Status>) {
         if let Ok(mut s) = self.speech.lock() {
             s.seq += 1;
             s.text = text;
             s.dur = dur;
+            s.action = action;
         }
         self.wake();
     }
@@ -392,6 +400,63 @@ struct Bubble {
     text: String,
     since: Instant,
     until: Instant,
+    action: Option<Status>,
+}
+
+const STATUS_MORPH_TIME: f64 = 0.22;
+
+#[derive(Clone, PartialEq)]
+enum BubbleInk {
+    Dots,
+    Words(String),
+    Pill(String),
+}
+
+impl BubbleInk {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Dots => None,
+            Self::Words(text) | Self::Pill(text) => Some(text),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, cv: &mut Canvas, shape: &BubbleShape, mask: Option<&(Vec<u8>, i32, i32)>, theme: &BubbleTheme, phase: f64, hovered: bool, boost: bool) {
+        let dpi = shape.dpi;
+        if shape.opacity <= 0.0 {
+            return;
+        }
+        if *self == Self::Dots {
+            for i in 0..3 {
+                let wave = 0.5 + 0.5 * (std::f64::consts::TAU * (phase / 1.2) - i as f64 * 0.9).sin();
+                let r = 2.6 * dpi * (0.85 + 0.15 * wave);
+                let (px, py) = shape.working_dot_center(i);
+                let (ink, alpha) = if hovered { (theme.ink, 0.75 + 0.25 * wave) }
+                    else { (theme.muted, 0.35 + 0.65 * wave) };
+                paint_dot(cv, px, py, r, ink, alpha * shape.opacity);
+            }
+        } else if let Some((cov, tw, th)) = mask {
+            let marker = if matches!(self, Self::Pill(_)) { 12.0 * dpi } else { 0.0 };
+            let x = (shape.x + (shape.w - *tw as f64 - marker) / 2.0).round();
+            let y = (shape.y + (shape.h - *th as f64) / 2.0).round();
+            if marker > 0.0 {
+                let (px, py) = shape.map(x + 3.5 * dpi, shape.y + shape.h / 2.0);
+                paint_dot(cv, px, py, 3.5 * dpi, theme.ink, shape.opacity);
+            }
+            paint_text(cv, shape, cov, *tw, *th, x + marker.round(), y, theme.ink, boost);
+        }
+    }
+}
+
+struct StatusMorph {
+    from: BubbleShape,
+    ink: BubbleInk,
+    since: Instant,
+}
+struct StatusVisual {
+    shape: BubbleShape,
+    ink: BubbleInk,
+    morph: Option<StatusMorph>,
 }
 
 struct Surface32 {
@@ -452,6 +517,7 @@ struct State {
     /// click on it opens the chat.
     status_hit: Option<(f64, f64, f64, f64)>,
     status_target: Option<Status>,
+    status_visual: Option<StatusVisual>,
     /// It's being pressed (it dips a little, like her menu bubbles).
     status_pressed: Option<Status>,
     status_press_at: (i32, i32),
@@ -989,7 +1055,7 @@ impl State {
                 replies.clear_timed();
             }
             self.brain.begin_farewell(now, !self.reduced_motion);
-            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600) });
+            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600), action: None });
             self.last_key = None;
             return;
         }
@@ -1029,7 +1095,7 @@ impl State {
                 self.speech_seq = sp.seq;
                 // Never over her open chat. The farewell owns its own line.
                 if !self.hidden && !self.inputs.chat_open {
-                    self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur });
+                    self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur, action: sp.action });
                 }
             }
         }
@@ -1157,6 +1223,7 @@ impl State {
             || !self.hidden
             && (self.dragging
                 || self.brain.animating(now)
+                || self.status_visual.as_ref().is_some_and(|v| v.morph.is_some())
                 || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
                 || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
                 || self.status_since.map(|(_, t)| now - t < Duration::from_millis(350)).unwrap_or(false)
@@ -1393,7 +1460,10 @@ impl State {
             (base_x as f64, base_y as f64, cw as f64, ch as f64), head_x, self.area, dpi, self.carried_above));
         let dots = dots_shape.map(|(shape, side)| (side, shape.w + 6.0 * dpi));
         let reply_label = if unread > 1 { format!("{unread} replies") } else { "Reply".into() };
-        let on_status = self.status_hover && status.is_some();
+        let spoken = self.bubble.as_ref().filter(|_| !working_dots && !notification);
+        let is_spoken = spoken.is_some();
+        let target = spoken.and_then(|b| b.action).or(status);
+        let on_status = self.status_hover && target.is_some();
         // (never over her open chat)
         let hover_ok = self.leaving.is_none() && self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
         let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
@@ -1411,14 +1481,14 @@ impl State {
             self.label = None;
             self.hover_line = None;
             Some(Over::Dots)
-        } else if let Some(b) = self.bubble.as_ref().filter(|_| !notification) {
+        } else if let Some(b) = spoken {
             let t = (now - b.since).as_secs_f64();
             let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
             let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
             Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
         } else if hover_ok || (on_status && (notification || self.menu.is_none())) {
             let text = match status {
-                Some(Status::Dots) => unreachable!("working dots use their own pill"),
+                Some(Status::Dots | Status::Update) => unreachable!("dots and updates have their own presentation"),
                 // what it said, so you know whether to open it now
                 Some(Status::Alert) if unread > 1 => format!("{unread} unread chats — choose a reply"),
                 Some(Status::Alert) => "Open the unread reply".into(),
@@ -1444,7 +1514,9 @@ impl State {
                 self.label = Some((text.clone(), now));
             }
             let t = self.label.as_ref().map(|(_, since)| (now - *since).as_secs_f64()).unwrap_or(1.0);
-            let (rise, opacity) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.26)) * 4.0 * dpi, smoothstep(t / 0.14)) };
+            // Fading a hovered layered window to zero drops the mouse hit and flips
+            // back to the pill. Keep status text solid; only animate ambient hover lines.
+            let (rise, opacity) = if self.reduced_motion || on_status { (0.0, 1.0) } else { ((1.0 - settle(t, 0.26)) * 4.0 * dpi, smoothstep(t / 0.14)) };
             Some(Over::Words { text, rise: rise.round(), opacity })
         } else if self.menu.is_some() && !notification {
             self.label = None;
@@ -1454,7 +1526,7 @@ impl State {
             self.label = None;
             self.hover_line = None;
             match status {
-                Some(Status::Dots) => unreachable!("working dots are handled before hover and speech"),
+                Some(Status::Dots | Status::Update) => unreachable!("dots and updates have their own presentation"),
                 Some(Status::Alert) => Some(Over::Pill { status: Status::Alert, text: reply_label }),
                 Some(status @ Status::Finished(_)) => Some(Over::Pill { status, text: "Reply".into() }),
                 Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK".into() }),
@@ -1501,32 +1573,44 @@ impl State {
         });
         // a status pill fading in changes every frame for a moment
         let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
-        let key = (view.clone(), format!("{sig}|{status:?}|{status_fade}|{}|{:?}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
-        if self.last_key.as_ref() == Some(&key) {
+        let key = (view.clone(), format!("{sig}|{target:?}|{status_fade}|{}|{:?}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
+        let moving_status = self.status_visual.as_ref().is_some_and(|v| v.morph.is_some());
+        if !moving_status && self.last_key.as_ref() == Some(&key) {
             return;
         }
         let theme = BubbleTheme::new(self.dark);
 
-        // Text metrics apply only to words and labels; the dots already have a shape.
-        let mut text_mask = None;
-        let (cw_, ch_, pad_x, pad_y) = match &over {
-            Some(Over::Words { text, .. }) => {
-                text_mask = self.glyphs(text, 13.0, 400);
-                let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
-                (w_ as f64, h_ as f64, 12.0 * dpi, 7.0 * dpi)
+        let ink = over.as_ref().map(|o| match o {
+            Over::Dots => BubbleInk::Dots,
+            Over::Words { text, .. } => BubbleInk::Words(text.clone()),
+            Over::Pill { text, .. } => BubbleInk::Pill(text.clone()),
+        });
+        let mut morph = None;
+        let transitionable = target.is_some() && !is_spoken;
+        if let (Some(next), Some(previous)) = (ink.as_ref(), self.status_visual.take()) {
+            if transitionable && !self.reduced_motion && previous.shape.dpi == dpi {
+                morph = if next == &previous.ink {
+                    previous.morph
+                } else {
+                    // If interrupted, start at the last painted size with whichever
+                    // label was most visible, not from a stale endpoint.
+                    let old_ink = previous.morph.filter(|m| now - m.since < Duration::from_secs_f64(STATUS_MORPH_TIME / 2.0))
+                        .map(|m| m.ink).unwrap_or(previous.ink);
+                    Some(StatusMorph { from: previous.shape, ink: old_ink, since: now })
+                };
             }
-            Some(Over::Pill { text, .. }) => {
-                text_mask = self.glyphs(text, 13.0, 400);
-                let (w_, h_) = text_mask.as_ref().map(|g| (g.1, g.2)).unwrap_or((1, 1));
-                // room for the coloured dot in front of the word
-                (w_ as f64 + 12.0 * dpi, h_ as f64, 11.0 * dpi, 7.0 * dpi)
-            }
-            Some(Over::Dots) | None => (0.0, 0.0, 0.0, 0.0),
-        };
-        // padding on whole pixels: with whole-pixel text, the words sit exactly centred
-        let (pad_x, pad_y) = (pad_x.round(), pad_y.round());
-        let shape = over.as_ref().map(|o| {
+        }
+
+        let text_mask = ink.as_ref().and_then(BubbleInk::text).and_then(|text| self.glyphs(text, 13.0, 400));
+        let (tw, th) = text_mask.as_ref().map(|g| (g.1 as f64, g.2 as f64)).unwrap_or((1.0, 1.0));
+        let hover_point = if on_status && !is_spoken && matches!(ink, Some(BubbleInk::Words(_))) {
+            let mut pt = POINT { x: 0, y: 0 };
+            (unsafe { GetCursorPos(&mut pt) } != 0 && self.on_status(pt.x, pt.y))
+                .then_some((pt.x as f64, pt.y as f64))
+        } else { None };
+        let mut shape = over.as_ref().map(|o| {
             let (rise, opacity) = match o {
+                _ if morph.is_some() => (0.0, 1.0),
                 Over::Words { rise, opacity, .. } => (*rise, *opacity),
                 // the status pill/dots: a quick fade and two-pixel rise when it changes
                 _ => {
@@ -1541,7 +1625,8 @@ impl State {
                 if matches!(side, DotsSide::Left | DotsSide::Right) { return shape; }
                 shape
             } else {
-                speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity)
+                let (width, pad) = if matches!(o, Over::Pill { .. }) { (tw + 12.0 * dpi, 11.0) } else { (tw, 12.0) };
+                speech_bubble((width, th), ((pad * dpi).round(), (7.0 * dpi).round()), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity)
             };
             // When chat is above Luna, use the space below her for notifications
             // if it fits. This keeps them out of the way of the chat text.
@@ -1557,19 +1642,29 @@ impl State {
             let toward = if sh.tip.1 < sh.y { -1.0 } else { 1.0 };
             sh.y += toward * (rise - press);
             sh.tip.1 += toward * (rise - press);
+            if let Some(point) = hover_point {
+                sh.keep_pointer_inside(point, self.area);
+            }
             sh
         });
-        self.status_hit = match (&over, &shape) {
-            (Some(Over::Dots | Over::Pill { .. }), Some(sh)) => Some((sh.x, sh.y, sh.w, sh.h)),
-            // her words while something waits for you ("Pi replied…", or its gist while you
-            // point at it) are that status too: clicking them opens the chat, never her menu
-            (Some(Over::Words { .. }), Some(sh)) if on_status || status.is_some() => Some((sh.x, sh.y, sh.w, sh.h)),
-            _ => None,
-        };
-
-        self.status_target = status.filter(|_| self.status_hit.is_some());
+        let mut mix = 1.0;
+        if let (Some(sh), Some(m)) = (shape.as_mut(), morph.as_ref()) {
+            let progress = (now - m.since).as_secs_f64() / STATUS_MORPH_TIME;
+            if progress < 1.0 {
+                (*sh, mix) = m.from.status_morph(*sh, progress, self.area);
+                if let Some(point) = hover_point {
+                    sh.keep_pointer_inside(point, self.area);
+                }
+            } else {
+                morph = None;
+            }
+        }
+        let old_mask = morph.as_ref().filter(|_| mix < 1.0).and_then(|m| m.ink.text())
+            .and_then(|text| self.glyphs(text, 13.0, 400));
+        self.status_hit = shape.filter(|_| target.is_some()).map(|sh| (sh.x, sh.y, sh.w, sh.h));
+        self.status_target = target.filter(|_| self.status_hit.is_some());
         if let Ok(mut hit) = self.shared.notification_hit.lock() {
-            *hit = if notification || working_dots { self.status_hit } else { None };
+            *hit = if notification || working_dots || target == Some(Status::Update) { self.status_hit } else { None };
         }
 
         // the menu: three round bubbles in a row under her (or over her near the bottom)
@@ -1813,38 +1908,20 @@ impl State {
         }
 
         // the bubble, in canvas coordinates
-        if let (Some(mut sh), Some(o)) = (shape, over) {
+        if let (Some(mut sh), Some(ink)) = (shape, ink) {
             let (dx, dy) = (left as f64, top as f64);
             sh.x -= dx;
             sh.y -= dy;
             sh.tip = (sh.tip.0 - dx, sh.tip.1 - dy);
             sh.paint(&mut cv, &theme);
-            let (tx, ty) = (sh.x + pad_x, sh.y + pad_y);
-            match o {
-                Over::Words { .. } => {
-                    if let Some((cov, tw, th)) = &text_mask {
-                        paint_text(&mut cv, &sh, cov, *tw, *th, tx, ty, theme.ink, !self.dark);
-                    }
-                }
-                // monochrome, like everything of hers: the dot is the same ink as the words
-                Over::Pill { .. } => {
-                    let (dxc, dyc) = sh.map(tx + 3.5 * dpi, sh.y + sh.h / 2.0);
-                    paint_dot(&mut cv, dxc, dyc, 3.5 * dpi, theme.ink, 1.0);
-                    if let Some((cov, tw, th)) = &text_mask {
-                        paint_text(&mut cv, &sh, cov, *tw, *th, tx + 12.0 * dpi, ty, theme.ink, !self.dark);
-                    }
-                }
-                Over::Dots => {
-                    // three dots breathing in sequence
-                    for i in 0..3 {
-                        let wave = 0.5 + 0.5 * (std::f64::consts::TAU * (phase / 1.2) - i as f64 * 0.9).sin();
-                        let r = 2.6 * dpi * (0.85 + 0.15 * wave);
-                        let (px, py) = (tx + 4.0 * dpi + i as f64 * 8.0 * dpi, sh.y + sh.h / 2.0);
-                        let (ink, alpha) = if on_status { (theme.ink, 0.75 + 0.25 * wave) }
-                            else { (theme.muted, 0.35 + 0.65 * wave) };
-                        paint_dot(&mut cv, px, py, r, ink, alpha);
-                    }
-                }
+            if let Some(previous) = morph.as_ref() {
+                let outgoing = BubbleShape { opacity: sh.opacity * (1.0 - mix), ..sh };
+                previous.ink.paint(&mut cv, &outgoing, old_mask.as_ref(), &theme, phase, on_status, !self.dark);
+            }
+            let incoming = BubbleShape { opacity: sh.opacity * mix, ..sh };
+            ink.paint(&mut cv, &incoming, text_mask.as_ref(), &theme, phase, on_status, !self.dark);
+            if transitionable {
+                self.status_visual = shape.map(|shape| StatusVisual { shape, ink, morph });
             }
         }
 
@@ -1962,8 +2039,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             with_state(|s| {
-                let working_hit = s.status_target == Some(Status::Dots) && s.on_status(pt.x, pt.y);
-                if let Some(i) = (!working_hit).then(|| s.menu_hit(pt.x, pt.y)).flatten() {
+                let shortcut_hit = matches!(s.status_target, Some(Status::Dots | Status::Update)) && s.on_status(pt.x, pt.y);
+                if let Some(i) = (!shortcut_hit).then(|| s.menu_hit(pt.x, pt.y)).flatten() {
                     // pressing a menu bubble, not Luna: a click, or held and moved, a drag
                     // to rearrange the row
                     let centre = s.menu_hits.get(i).map(|h| (h.0, h.1)).unwrap_or((pt.x as f64, pt.y as f64));
@@ -2106,6 +2183,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if let Status::Finished(chat) = target {
                             if let Ok(mut replies) = s.shared.replies.lock() { replies.dismiss(chat); }
                         }
+                        if target == Status::Update && s.bubble.as_ref().is_some_and(|b| b.action == Some(target)) {
+                            s.bubble = None;
+                        }
                         if !s.inputs.waiting || !matches!(target, Status::Alert | Status::Finished(_)) {
                             status_click = Some((target, s.cb.clone()));
                         }
@@ -2246,7 +2326,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         hwnd: AtomicIsize::new(0),
         rect: Mutex::new(CatRect::default()),
         home: Mutex::new(false),
-        speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
+        speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO, action: None }),
         agent: Mutex::new(String::new()),
         hover_lines: Mutex::new(Vec::new()),
         replies: Mutex::new(ReplyNotices::default()),
@@ -2353,6 +2433,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
                 menu_hits: Vec::new(),
                 status_hit: None,
                 status_target: None,
+                status_visual: None,
                 status_pressed: None,
                 status_press_at: (0, 0),
                 status_hover: false,

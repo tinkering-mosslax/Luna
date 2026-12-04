@@ -52,6 +52,11 @@ background words behind menu text. Menus appear with a short vertical translatio
 fade, without scaling the labels. Widget menus move focus to the first action, use arrow
 keys within the menu, and return focus to the opener on Esc.
 
+Native status bubbles use a roughly 220 ms changeover between dots, labels and
+reply previews. The same glass surface stays visible and clickable as it resizes.
+It makes room for the incoming words before crossfading the unscaled content, then
+settles to the new size. Windows' reduced-motion setting skips the changeover.
+
 To-do rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically
 and the other rows glide around an outlined landing slot. Dropping or canceling settles

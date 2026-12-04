@@ -866,7 +866,7 @@ pub fn run() {
             );
             app.manage(CompanionState(companion.clone()));
             // a new version: she says so once (per version), and Settings shows it
-            let (told_app, told_slot) = (handle.clone(), slot.clone());
+            let told_app = handle.clone();
             updates::start(move |r| {
                 let _ = told_app.emit_to("chat", "update-available", r);
                 let Some(agent) = told_app.try_state::<SharedAgent>() else { return };
@@ -874,7 +874,10 @@ pub fn run() {
                 if g.cfg.update_told != r.version {
                     g.cfg.update_told = r.version.clone();
                     config::save(&g.cfg);
-                    say(&told_slot, "A new version of me is out. It's in Settings.".into(), Duration::from_secs(8));
+                    #[cfg(windows)]
+                    if let Some(n) = native_cat(&told_app) {
+                        n.announce_update();
+                    }
                 }
             });
 
@@ -923,9 +926,9 @@ pub fn run() {
                     on_moment: Box::new(move |m| voice.moment(m)),
                     on_menu: Box::new(move |i| menu_action(&h3, i)),
                     on_reorder: Box::new(move |order: Vec<usize>| save_menu_order(&h4, &order)),
-                    // Each status bubble opens what it's about: "Needs OK" its question, "Due"
-                    // the list, a finished reply its own chat, anything else the chat.
+                    // Each status bubble opens what it's about.
                     on_status: Box::new(move |status| match status {
+                        cat_native::Status::Update => drop(open_bubble(&h5, "settings:update")),
                         cat_native::Status::Ask => drop(open_bubble(&h5, "approve")),
                         cat_native::Status::Due => reminders::open_due(&h5),
                         cat_native::Status::Finished(chat) => drop(open_bubble(&h5, &format!("reply:{chat}"))),
