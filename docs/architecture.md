@@ -33,19 +33,30 @@ behavior and the [release guide](releasing.md) for building and packaging it.
   own agent process, transcript, outgoing queue, pending requests and status. The
   selected chat and the chat being processed can be different. A process run has a
   generation ID so late output from a stopped run cannot be routed to a new run.
-  Switching conversations does not stop the chat you left. There is no fixed Luna limit
+  Switching conversations does not stop the chat you left. Agent picker switches
+  prefer the latest visited open chat for that agent and worktree; explicitly choosing
+  **New Conversation** bypasses that lookup. Saved entries retain visit order so
+  resumable chats keep that preference across restarts. There is no fixed Luna limit
   on open chats; normal system and provider limits still apply.
 - The native status uses aggregate agent state. `anyWorking` (any chat busy and not
   waiting for you) drives her laptop animation, whichever chat is on screen and whether
   the bubble is open. The picker shows per-chat **Working**, **New reply**, and **Needs
-  you**. An approval or question belongs to its chat even if another agent uses the same
-  request ID.
-- **Finished replies.** When a turn ends in a chat you aren't looking at (another chat is
-  shown, or the bubble is closed), `agent.rs` marks it unread and emits a `finished`
-  event with that chat's ID and a teaser of this turn's reply. The cat queues these and
-  shows one "Reply" pill at a time; clicking it calls `show_chat` for that ID. A chat
-  counts as read only when the page reports it on screen (`mark_read`), not when
-  Settings, a widget, an approval or the hidden window is showing.
+  you**. Clicking the working dots chooses the most recently visited listed chat
+  that is still working at click time. It skips idle chats, chats waiting for input,
+  and removed entries. An approval or question belongs to its chat even if another
+  agent uses the same request ID.
+- **Finished replies.** `chat.js` reports the visible, focused transcript with
+  `mark_read`, and clears that report when a different panel, picker, or window takes
+  over. The backend checks the active chat and window; just having a bubble open does
+  not count as seeing the conversation. A turn that ends unseen marks the chat unread
+  and emits a `finished` event with its chat ID and this turn's teaser.
+- **Notifications.** The [reply queue](../src-tauri/src/cat_native/replies.rs) pauses
+  timed replies behind **Needs OK**. Reading or removing a chat also removes its
+  queued notice. After the last request is handled, multiple remaining replies can be
+  shown together instead of replaying the backlog. A timed click carries an exact ID
+  through the open request and `show_chat`. The lingering pill opens one unread chat
+  directly or opens an unread-only picker for multiple chats. A stale click on a
+  missing or unlisted chat shows a message instead of switching to another transcript.
 
 ## What survives a restart
 
@@ -54,7 +65,9 @@ behavior and the [release guide](releasing.md) for building and packaging it.
 | Selected conversation and **Open chats** entries | [`config.rs`](../src-tauri/src/config.rs), `Config.last` and `Config.open_chats` | `%APPDATA%\luna\config.json`. An entry stores its selection (including agent, worktree and provider conversation ID), display title, and whether it has an unread reply. At startup that unread state goes to the cat too, so the dot on her **Chat** bubble returns without waiting for a chat event. |
 | Saved conversation history | The agent; Luna reads it through [`sessions.rs`](../src-tauri/src/sessions.rs) or ACP | Agent-owned history, not a second transcript stored in Luna's settings. |
 | Live agent, queued messages, pending approvals and questions | In-memory runtime chat | Not restarted or replayed by the Open chats list after Luna quits. |
+| Unsent text and attachments | In-memory composer, keyed by chat ID in `chat.js` | Kept while switching chats in the loaded bubble. Not saved across Luna restarts. |
 | Added and hidden projects | `Config.extra_projects` and `Config.hidden_projects` | Luna settings. Paths are compared using the platform's path conventions. |
+| YouTube Music volume set with Luna's slider | Site bridge in [`widgets.rs`](../src-tauri/src/widgets.rs) | YouTube Music's origin storage in Luna's WebView profile. Once you choose a level, the bridge keeps page volume writes and new playback at that level before they reach the media element, with lifecycle events as a fallback. This applies only to YouTube Music. Clearing the profile's site data also clears the preference. |
 
 A saved conversation opens directly into the bubble and is added to **Open chats**.
 A blank **New Conversation** stays off the list. Sending the first message lists it
@@ -92,5 +105,15 @@ input; they do not verify Win32 or WebView2 behavior. After a change to window l
 or session restoration, also test in the Windows app: quit and relaunch Luna, hover
 and click **Chat** first, then verify the selected saved chat is listed. Check that a
 removed entry stays off the list after relaunch without deleting its history. Leave a
-reply unread, quit and relaunch, and check the dot on her **Chat** bubble. Click outside
+reply unread, quit and relaunch, and check the dot on her **Chat** bubble. With two chats
+open, click the timed **Reply** notice for a background chat, then repeat after the timed
+notice expires, and check the unread picker when there is more than one. Keep a draft
+with an attachment in one chat while opening another. Check that **Needs OK** stays
+first while a background reply waits, and that Settings or a widget does not mark a
+reply read. For YouTube Music, set a low volume and listen through playback, track
+changes and any ad transitions for brief spikes, then quit and relaunch with the same
+profile to check actual playback and the saved level. Switch away from an existing
+chat and back via the agent buttons, then check that **New Conversation** still opens
+an empty chat. Leave two chats working, visit one, visit an idle third chat, and tuck
+the panel away. The dots should return to the last visited working chat. Click outside
 an open panel and check the closing motion plays.

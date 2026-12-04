@@ -160,6 +160,7 @@ pub struct Chat {
     /// A restored entry whose history is loaded only when selected.
     lazy: bool,
     saved_title: Option<String>,
+    last_shown: usize,
     sent: bool,
     items: Vec<Item>,
     pub busy: bool,
@@ -194,6 +195,7 @@ impl Chat {
             listed: false,
             lazy: false,
             saved_title: None,
+            last_shown: 0,
             sent: false,
             items: vec![],
             busy: false,
@@ -245,11 +247,14 @@ pub struct Inner {
     /// Item ids are unique across chats, so a word for one chat never lands in another.
     next_id: u64,
     pub chat_open: bool,
+    /// The transcript the focused bubble is actually showing, not its selected chat behind a panel.
+    pub visible_chat: Option<u64>,
     /// When Luna's own agent last wrote to each conversation (ms), so a change she made
     /// herself is never mistaken for Orca's.
     own_writes: HashMap<String, u64>,
     chats: BTreeMap<u64, Chat>,
     next_chat: u64,
+    next_visit: usize,
     /// The chat on screen.
     shown: u64,
     /// The chat being worked on: the one on screen, except while a background chat's agent
@@ -300,7 +305,7 @@ impl Inner {
 
     /// You're looking at the current chat right now.
     fn seen(&self) -> bool {
-        self.chat_open && self.cur == self.shown
+        self.visible_chat == Some(self.cur) && self.cur == self.shown
     }
 
     fn save_chats(&mut self) {
@@ -315,10 +320,26 @@ impl Inner {
     }
 
     fn saved_open_chats(&self) -> Vec<SavedOpenChat> {
-        self.chats.values()
-            .filter(|c| c.listed && !c.sel.conversation.is_empty())
-            .map(|c| SavedOpenChat { selection: c.sel.clone(), title: c.title(), unread: c.unread })
-            .collect()
+        // Store the order of visits, oldest first, without adding a setting or changing IDs.
+        let mut chats: Vec<_> = self.chats.values()
+            .filter(|c| c.listed && !c.sel.conversation.is_empty()).collect();
+        chats.sort_by_key(|c| c.last_shown);
+        chats.into_iter().map(|c| SavedOpenChat { selection: c.sel.clone(), title: c.title(), unread: c.unread }).collect()
+    }
+
+    fn visit(&mut self, id: u64) {
+        self.next_visit += 1;
+        self.chats.get_mut(&id).unwrap().last_shown = self.next_visit;
+        self.visible_chat = self.visible_chat.filter(|chat| *chat == id);
+        self.shown = id;
+        self.cur = id;
+    }
+
+    fn recent_chat(&self, sel: &Selection) -> Option<u64> {
+        let worktree = crate::util::path_key(&sel.worktree);
+        self.chats.iter().filter(|(_, chat)| {
+            chat.listed && chat.sel.agent == sel.agent && crate::util::path_key(&chat.sel.worktree) == worktree
+        }).max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
     }
 
     fn any_working(&self) -> bool {
@@ -379,13 +400,14 @@ impl Agent {
         last.lazy = last.listed && proto_of(&cfg, &last.sel.agent) == Proto::Acp;
         let mut chats = BTreeMap::from([(1, last)]);
         let mut next_chat = 2;
-        for saved in &cfg.open_chats {
+        for (visit, saved) in cfg.open_chats.iter().enumerate() {
             if saved.selection.conversation.is_empty() {
                 continue;
             }
             if let Some(chat) = chats.values_mut().find(|c| same_conversation(&c.sel, &saved.selection)) {
                 chat.listed = true;
                 chat.saved_title = Some(saved.title.clone());
+                chat.last_shown = visit;
                 chat.unread = saved.unread;
                 continue;
             }
@@ -393,18 +415,23 @@ impl Agent {
             chat.listed = true;
             chat.lazy = true;
             chat.saved_title = Some(saved.title.clone());
+            chat.last_shown = visit;
             chat.unread = saved.unread;
             chats.insert(next_chat, chat);
             next_chat += 1;
         }
+        let next_visit = cfg.open_chats.len();
+        chats.get_mut(&1).unwrap().last_shown = next_visit;
         let agent = Arc::new(Agent {
             inner: Mutex::new(Inner {
                 cfg,
                 next_id: 1,
                 chat_open: false,
+                visible_chat: None,
                 own_writes: HashMap::new(),
                 chats,
                 next_chat,
+                next_visit,
                 shown: 1,
                 cur: 1,
             }),
@@ -606,6 +633,18 @@ impl Agent {
         snapshot(&g)
     }
 
+    /// On an agent switch, return to its last open chat in this worktree if there is one.
+    pub fn select_agent(self: &Arc<Self>, sel: Selection) -> Snapshot {
+        let mut g = lock(&self.inner);
+        g.leave();
+        if let Some(id) = g.recent_chat(&sel) {
+            self.switch_to(&mut g, id);
+        } else {
+            self.reselect(&mut g, sel);
+        }
+        snapshot(&g)
+    }
+
     /// Show another project, agent or conversation (`/new` and `/resume` too). The chat you
     /// leave carries on in the background; a conversation that's open already is shown as
     /// it is, with everything still going on in it.
@@ -623,8 +662,7 @@ impl Agent {
                 let mut chat = Chat::new(sel);
                 chat.listed = !chat.sel.conversation.is_empty();
                 g.chats.insert(id, chat);
-                g.shown = id;
-                g.cur = id;
+                g.visit(id);
                 self.open_conversation(g);
             }
         }
@@ -636,8 +674,7 @@ impl Agent {
 
     /// Put an open chat on screen, as it is.
     fn show(self: &Arc<Self>, g: &mut Inner, id: u64) {
-        g.shown = id;
-        g.cur = id;
+        g.visit(id);
         if g.lazy {
             g.lazy = false;
             self.open_conversation(g);
@@ -647,19 +684,36 @@ impl Agent {
         self.emit_reset(g);
     }
 
+    /// The most recently visited open conversation that's still working.
+    #[cfg(any(windows, test))]
+    pub fn working_chat(&self) -> Option<u64> {
+        let g = lock(&self.inner);
+        g.chats.iter().filter(|(_, chat)| chat.listed && chat.busy && !chat.waiting_for_you())
+            .max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
+    }
+
     /// Show an open chat by its id. Restored entries open only when selected.
+    #[cfg(test)]
     pub fn show_chat(self: &Arc<Self>, chat: u64) -> Result<Snapshot, String> {
+        self.show_chat_for(chat, false)
+    }
+
+    pub fn show_chat_for(self: &Arc<Self>, chat: u64, notice: bool) -> Result<Snapshot, String> {
         let mut g = lock(&self.inner);
-        if !g.chats.contains_key(&chat) {
+        if !g.chats.get(&chat).is_some_and(|entry| !notice || entry.listed) {
             return Err(CLOSED.into());
         }
-        let leaving = g.shown;
-        self.show(&mut g, chat);
-        if chat != leaving {
-            self.drop_if_idle(&mut g, leaving);
-        }
-        self.emit_status(&g);
+        self.switch_to(&mut g, chat);
         Ok(snapshot(&g))
+    }
+
+    fn switch_to(self: &Arc<Self>, g: &mut Inner, chat: u64) {
+        let leaving = g.shown;
+        self.show(g, chat);
+        if chat != leaving {
+            self.drop_if_idle(g, leaving);
+        }
+        self.emit_status(g);
     }
 
     /// Unlist a chat without interrupting its agent or touching history. If it was shown,
@@ -722,8 +776,7 @@ impl Agent {
             let id = g.next_chat;
             g.next_chat += 1;
             g.chats.insert(id, Chat::new(sel));
-            g.shown = id;
-            g.cur = id;
+            g.visit(id);
             self.open_conversation(g);
         }
         self.stop_chat(g, chat);
@@ -777,10 +830,12 @@ impl Agent {
         snapshot(&lock(&self.inner))
     }
 
-    /// You've seen the chat (`None`: the one on screen).
+    /// The focused transcript has been shown, or lost visibility (`None`).
     pub fn mark_read(&self, chat: Option<u64>) {
         let mut g = lock(&self.inner);
-        if g.enter(chat) && g.seen() && g.unread {
+        g.visible_chat = chat.filter(|id| *id == g.shown);
+        g.leave();
+        if g.seen() && g.unread {
             g.unread = false;
             g.save_chats();
             self.emit_status(&g);
@@ -2043,6 +2098,7 @@ mod outbox_tests {
             let selection = g.sel.clone();
             g.chats.insert(background, Chat::new(selection));
             g.chat_open = true;
+            g.visible_chat = Some(shown);
 
             g.busy = true;
             a.finish_turn(&mut g);
@@ -2054,7 +2110,8 @@ mod outbox_tests {
             assert!(g.unread);
 
             g.leave();
-            g.chat_open = false;
+            // The shared bubble is still open, but it's showing Settings or a widget.
+            g.visible_chat = None;
             g.busy = true;
             a.finish_turn(&mut g);
             assert!(g.unread);
@@ -2093,12 +2150,83 @@ mod outbox_tests {
         assert!(g.chats[&g.shown].unread);
         // chat on screen: the shown one clears, the other stays unread and is saved so
         g.chat_open = true;
+        let shown = g.shown;
         drop(g);
-        a.mark_read(None);
+        a.mark_read(Some(shown));
         let g = lock(&a.inner);
         let saved = g.saved_open_chats();
         assert!(!saved.iter().find(|c| c.selection.conversation == "c1").unwrap().unread);
         assert!(saved.iter().find(|c| c.selection.conversation == "c2").unwrap().unread);
+    }
+
+    #[test]
+    fn switching_agents_resumes_the_last_visited_chat_in_the_same_worktree() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let pi = Selection { project: "p".into(), worktree: "w".into(), agent: "pi".into(), ..Default::default() };
+        let claude = Selection { agent: "claude".into(), ..pi.clone() };
+        let first = a.select(Selection { conversation: "older".into(), ..pi.clone() });
+        let second = a.select(Selection { conversation: "newer".into(), ..pi.clone() });
+        a.show_chat(first.chat).unwrap();
+        a.select(Selection { project: "other".into(), worktree: "other".into(), conversation: "other".into(), ..pi.clone() });
+        assert_eq!(a.select_agent(claude.clone()).selection, claude, "no prior Claude chat");
+        let claude_chat = a.select(Selection { conversation: "claude-chat".into(), ..claude.clone() });
+        assert_eq!(a.select_agent(pi.clone()).chat, first.chat, "visit order, not creation or worktree order");
+        assert_eq!(a.select_agent(claude.clone()).chat, claude_chat.chat);
+
+        let saved = config::load();
+        let restored = Agent::new(Box::new(|_, _| {}), saved);
+        let pi_again = restored.select_agent(pi.clone());
+        assert_eq!(pi_again.selection.conversation, "older", "resume survives restoring Luna");
+        let blank = restored.select(pi.clone());
+        assert_ne!(blank.chat, pi_again.chat);
+        assert!(blank.items.is_empty() && blank.selection.conversation.is_empty(), "explicit New stays new");
+
+        restored.unlist_chat(pi_again.chat);
+        restored.select_agent(claude);
+        assert_eq!(restored.select_agent(pi).selection, second.selection, "do not resurrect a removed chat");
+    }
+
+    #[test]
+    fn working_dots_target_the_last_visited_chat_thats_still_working() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let pi = Selection { agent: "pi".into(), worktree: "w".into(), ..Default::default() };
+        let first = a.select(Selection { conversation: "first".into(), ..pi.clone() });
+        let second = a.select(Selection { conversation: "second".into(), ..pi.clone() });
+        a.show_chat(first.chat).unwrap();
+        let idle = a.select(pi);
+        {
+            let mut g = lock(&a.inner);
+            g.chats.get_mut(&first.chat).unwrap().busy = true;
+            g.chats.get_mut(&second.chat).unwrap().busy = true;
+        }
+        assert_eq!(a.snapshot().chat, idle.chat);
+        assert_eq!(a.working_chat(), Some(first.chat), "prefer last visit, not last created or last open");
+
+        lock(&a.inner).chats.get_mut(&first.chat).unwrap()
+            .pending_perms.insert("permission".into(), Value::Null);
+        assert_eq!(a.working_chat(), Some(second.chat), "waiting for input isn't working");
+        a.unlist_chat(second.chat);
+        assert_eq!(a.working_chat(), None, "don't open an unrelated or unlisted chat");
+        assert_eq!(a.snapshot().chat, idle.chat);
+    }
+
+    #[test]
+    fn a_stale_reply_does_not_reopen_an_unlisted_chat() {
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let other = {
+            let mut g = lock(&a.inner);
+            let other = g.next_chat;
+            let mut chat = Chat::new(g.sel.clone());
+            chat.unread = true;
+            g.chats.insert(other, chat);
+            other
+        };
+        let shown = a.snapshot().chat;
+        assert!(a.show_chat_for(other, true).is_err());
+        assert!(a.show_chat_for(other + 1, true).is_err());
+        assert_eq!(a.snapshot().chat, shown);
     }
 
     #[test]

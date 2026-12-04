@@ -61,13 +61,16 @@ can turn that off in the tray menu).
   when a long task finishes, sums up the day in the evening, and now and then reminds you
   to stretch or drink water. Each kind of chatter has its own switch in Settings.
 - **She gets to work.** While any chat's agent is working, she flips open a little laptop
-  and types, whether her chat is open or not, and puts it away once every chat is done.
+  and types, whether her chat is open or not. Clicking the working dots opens the
+  working chat. If several are working, it opens the one you viewed most recently
+  among those still working.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
-  "Reply" or "Needs OK" pill above her. Point at "Reply" for the gist of the answer; when a
-  reply lands while the chat is closed, she says its first sentence. When a chat you're not
-  looking at finishes, a "Reply" pill for that chat shows for a few seconds (one at a time
-  if several finish together); click it to open that chat. A reply you haven't read keeps
-  the white dot on her **Chat** bubble, even after Luna restarts.
+  **Reply** or **Needs OK** pill above her. A timed **Reply** opens the chat that just
+  finished; point at it for a short preview. **Needs OK** takes priority until the
+  waiting questions or approvals are handled. Replies stay unread while they wait.
+  After the timed notice, **Reply** opens a single unread chat directly; **2 replies**
+  (or more) opens an unread-chat list so you can choose. The dot on her ordinary
+  **Chat** shortcut signals attention but doesn't change where Chat opens.
 - **She says goodbye.** When you quit, a little bed appears beside her and she curls up in
   it and falls asleep.
 
@@ -77,8 +80,9 @@ The chat is a speech bubble on her head, carried along with her. Every panel has
 top bar: **‹ Back** on the left, what it is in the middle, one action on the right.
 
 - **Agents, projects, conversations.** The chip at the top opens **Chat with**: choose the
-  agent, then **Project → Worktree → Conversation**. Pick a conversation to go straight
-  into it, or start a new one. Search finds conversations by title or by what was said,
+  agent, then **Project → Worktree → Conversation**. Switching agents returns you to
+  that agent's most recently viewed open conversation in this worktree, if it has
+  one. Choose **New Conversation** to start fresh. Search finds conversations by title or by what was said,
   across every agent and project. **Add a project** adds any folder. The trash icon in the
   **Project** dropdown removes it from Luna without deleting the folder or its chats.
   What Claude Code may do without asking is chosen here too.
@@ -88,7 +92,9 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   **Needs you**. Send, Stop, approvals and answers affect only their own chat. Conversations
   the agent can reopen are remembered across restarts; their agents don't restart in the
   background. If Luna starts in a saved conversation, it's already listed. **New reply**
-  stays until you've seen that chat, across restarts too. Clicking **×**
+  stays until its conversation is visible and focused, across restarts for saved chats.
+  Switching chats keeps unsent text and attachments with their own conversation while
+  Luna is open. Clicking **×**
   removes an entry without deleting its history or interrupting its reply. If you remove
   the current chat, Luna switches to a **New Conversation** with the same agent and
   worktree and keeps it selected when you reopen Chat.
@@ -121,7 +127,7 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 
 | Bubble | What it does |
 |---|---|
-| **Website** | Runs the site inside Luna, signed in as you. A site that plays media shows as a turntable: play/pause, previous/next, seeking, volume, and a search that asks the site itself. **Open** shows the whole site; music keeps playing when it's tucked away. |
+| **Website** | Runs the site inside Luna, signed in as you. A site that plays media shows as a turntable: play/pause, previous/next, seeking, volume, and a search that asks the site itself. **Open** shows the whole site; music keeps playing when it's tucked away. In **YouTube Music**, Luna's volume slider keeps your chosen level across tracks and restarts. |
 | **App** | Opens a program on your computer. |
 | **To-do list** | A list Luna minds for you (see [To-do lists](#to-do-lists)). |
 | **Make your own** | Describe a new kind of bubble and an agent builds it, in one new folder of its own: the how-to it reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |

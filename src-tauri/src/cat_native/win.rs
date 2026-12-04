@@ -2,6 +2,7 @@
 //! while moving, and a fully idle thread otherwise.
 
 use super::menu::*;
+use super::replies::{FinishedReply, ReplyNotices};
 use super::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
@@ -76,11 +77,6 @@ struct Speech {
     dur: Duration,
 }
 
-struct FinishedReply {
-    chat: u64,
-    teaser: String,
-}
-
 fn reply_teaser(agent: &str, preview: Option<&str>) -> String {
     match preview {
         Some(text) => format!("{agent}: {text}"),
@@ -94,14 +90,12 @@ pub struct Shared {
     rect: Mutex<CatRect>,
     home: Mutex<bool>,
     speech: Mutex<Speech>,
-    /// The selected agent's name, for status words ("Pi is working on it…").
+    /// The selected agent's name, a fallback for status words.
     agent: Mutex<String>,
     /// Things she might say when you rest the pointer on her (from the companion).
     hover_lines: Mutex<Vec<String>>,
-    /// The gist of the reply waiting for you (shown on "Reply" when you point at her).
-    reply: Mutex<Option<String>>,
-    finished: Mutex<std::collections::VecDeque<FinishedReply>>,
-    finished_hit: Mutex<Option<(f64, f64, f64, f64)>>,
+    replies: Mutex<ReplyNotices>,
+    notification_hit: Mutex<Option<(f64, f64, f64, f64)>>,
     /// What's due, said when you point at her "Due" bubble.
     due: Mutex<Option<String>>,
     /// Frantic about something due, or calm again (asked from elsewhere: see `set_frantic`).
@@ -191,19 +185,20 @@ impl Shared {
             *o = Some(exe);
         }
     }
-    pub fn set_reply(&self, gist: Option<String>) {
-        if let Ok(mut r) = self.reply.lock() {
-            *r = gist;
-        }
-    }
-    pub fn notify_finished(&self, chat: u64, agent: &str, preview: Option<&str>) {
-        if let Ok(mut pending) = self.finished.lock() {
-            pending.push_back(FinishedReply { chat, teaser: reply_teaser(agent, preview) });
+    pub fn sync_unread(&self, unread: Vec<u64>) {
+        if let Ok(mut replies) = self.replies.lock() {
+            replies.sync_unread(unread);
         }
         self.wake();
     }
-    pub fn on_finished_notice(&self, x: i32, y: i32) -> bool {
-        self.finished_hit.lock().ok().and_then(|r| *r).is_some_and(|(l, t, w, h)| {
+    pub fn notify_finished(&self, chat: u64, agent: &str, preview: Option<&str>) {
+        if let Ok(mut replies) = self.replies.lock() {
+            replies.push(FinishedReply { chat, teaser: reply_teaser(agent, preview) });
+        }
+        self.wake();
+    }
+    pub fn on_notification(&self, x: i32, y: i32) -> bool {
+        self.notification_hit.lock().ok().and_then(|r| *r).is_some_and(|(l, t, w, h)| {
             let (x, y) = (x as f64, y as f64);
             x >= l && x <= l + w && y >= t && y <= t + h
         })
@@ -456,9 +451,9 @@ struct State {
     /// The status bubble over her (working dots, "Reply", "Needs OK"): x, y, w, h. A
     /// click on it opens the chat.
     status_hit: Option<(f64, f64, f64, f64)>,
-    finished_notice: Option<(FinishedReply, Instant)>,
+    status_target: Option<Status>,
     /// It's being pressed (it dips a little, like her menu bubbles).
-    status_pressed: bool,
+    status_pressed: Option<Status>,
     status_press_at: (i32, i32),
     /// The pointer is on it.
     status_hover: bool,
@@ -967,10 +962,13 @@ impl State {
             self.close_menu(now);
             self.dragging = false;
             self.pressed = None;
-            self.status_pressed = false;
+            self.status_pressed = None;
             self.status_hover = false;
             self.status_hit = None;
-            self.finished_notice = None;
+            self.status_target = None;
+            if let Ok(mut replies) = self.shared.replies.lock() {
+                replies.clear_timed();
+            }
             self.brain.begin_farewell(now, !self.reduced_motion);
             self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600) });
             self.last_key = None;
@@ -1351,20 +1349,23 @@ impl State {
 
         // What appears above her head: something she says, a hover hint, or her status.
         let dpi = self.ui();
-        // Don't take a notice out from under the pointer while its teaser is being read.
-        if !self.status_pressed && !self.status_hover
-            && self.finished_notice.as_ref().is_some_and(|(_, until)| now >= *until)
-        {
-            self.finished_notice = None;
-        }
-        if self.leaving.is_none() && self.finished_notice.is_none() && !self.status_pressed {
-            if let Some(reply) = self.shared.finished.lock().ok().and_then(|mut q| q.pop_front()) {
-                self.finished_notice = Some((reply, now + Duration::from_secs(5)));
-            }
-        }
-        let reply = self.finished_notice.as_ref().map(|(reply, _)| reply);
-        let finished = reply.is_some();
-        let status = reply.map(|r| Status::Finished(r.chat)).or_else(|| view.status.map(|(st, _)| st));
+        let (reply, unread, grouped) = self.shared.replies.lock().map(|mut replies| {
+            let count = replies.unread_count();
+            let reply = if self.leaving.is_none() {
+                replies.advance(now, self.inputs.waiting, self.status_hover, self.status_pressed.is_some()).cloned()
+            } else { None };
+            (reply, count, replies.grouped())
+        }).unwrap_or_default();
+        let reply = reply.as_ref();
+        let show_status = self.leaving.is_none() && !self.brain.is_held();
+        let priority = show_status && self.inputs.waiting;
+        let status = if priority { Some(Status::Ask) } else {
+            reply.map(|r| Status::Finished(r.chat))
+                .or_else(|| (grouped && show_status).then_some(Status::Alert))
+                .or_else(|| view.status.map(|(st, _)| st))
+        };
+        let notification = matches!(status, Some(Status::Ask | Status::Finished(_) | Status::Alert));
+        let reply_label = if unread > 1 { format!("{unread} replies") } else { "Reply".into() };
         let on_status = self.status_hover && status.is_some();
         // (never over her open chat)
         let hover_ok = self.leaving.is_none() && self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
@@ -1376,20 +1377,21 @@ impl State {
             // hover lines look exactly like everything else she says.
             Words { text: String, rise: f64, opacity: f64 },
             Dots,
-            Pill { status: Status, text: &'static str },
+            Pill { status: Status, text: String },
         }
-        let over = if let Some(b) = self.bubble.as_ref().filter(|_| !finished) {
+        let over = if let Some(b) = self.bubble.as_ref().filter(|_| !notification) {
             let t = (now - b.since).as_secs_f64();
             let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
             let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
             Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
-        } else if hover_ok || (on_status && (finished || self.menu.is_none())) {
+        } else if hover_ok || (on_status && (notification || self.menu.is_none())) {
             let text = match status {
-                Some(Status::Dots) => format!("{agent} is working on it…"),
+                Some(Status::Dots) => "A chat is working…".into(),
                 // what it said, so you know whether to open it now
-                Some(Status::Alert) => reply_teaser(&agent, self.shared.reply.lock().ok().and_then(|r| r.clone()).as_deref()),
+                Some(Status::Alert) if unread > 1 => format!("{unread} unread chats — choose a reply"),
+                Some(Status::Alert) => "Open the unread reply".into(),
                 Some(Status::Finished(_)) => reply.map(|r| r.teaser.clone()).unwrap_or_else(|| reply_teaser(&agent, None)),
-                Some(Status::Ask) => format!("{agent} needs your OK"),
+                Some(Status::Ask) => "A chat needs your OK".into(),
                 Some(Status::Due) => self.shared.due.lock().ok().and_then(|d| d.clone()).unwrap_or_else(|| "Something's due".into()),
                 None => {
                     // something of her own, picked once per visit of the pointer
@@ -1412,7 +1414,7 @@ impl State {
             let t = self.label.as_ref().map(|(_, since)| (now - *since).as_secs_f64()).unwrap_or(1.0);
             let (rise, opacity) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.26)) * 4.0 * dpi, smoothstep(t / 0.14)) };
             Some(Over::Words { text, rise: rise.round(), opacity })
-        } else if self.menu.is_some() && !finished {
+        } else if self.menu.is_some() && !notification {
             self.label = None;
             self.hover_line = None;
             None
@@ -1421,9 +1423,10 @@ impl State {
             self.hover_line = None;
             match status {
                 Some(Status::Dots) => Some(Over::Dots),
-                Some(status @ (Status::Alert | Status::Finished(_))) => Some(Over::Pill { status, text: "Reply" }),
-                Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK" }),
-                Some(Status::Due) => Some(Over::Pill { status: Status::Due, text: "Due" }),
+                Some(Status::Alert) => Some(Over::Pill { status: Status::Alert, text: reply_label }),
+                Some(status @ Status::Finished(_)) => Some(Over::Pill { status, text: "Reply".into() }),
+                Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK".into() }),
+                Some(Status::Due) => Some(Over::Pill { status: Status::Due, text: "Due".into() }),
                 None => None,
             }
         };
@@ -1466,7 +1469,7 @@ impl State {
         });
         // a status pill fading in changes every frame for a moment
         let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
-        let key = (view.clone(), format!("{sig}|{status_fade}|{}|{}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
+        let key = (view.clone(), format!("{sig}|{status:?}|{status_fade}|{}|{:?}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
         self.carry(base_x, base_y, cw, ch);
         if self.last_key.as_ref() == Some(&key) {
             return;
@@ -1506,11 +1509,11 @@ impl State {
                 }
             };
             // pressed, the status bubble dips a pixel toward her (whole pixels: crisp)
-            let press = if self.status_pressed && !matches!(o, Over::Words { .. }) { dpi.round().max(1.0) } else { 0.0 };
+            let press = if self.status_pressed.is_some() && !matches!(o, Over::Words { .. }) { dpi.round().max(1.0) } else { 0.0 };
             let mut sh = speech_bubble((cw_, ch_), (pad_x, pad_y), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity);
-            // When chat is above Luna, use the space below her for the completion notice
-            // if it fits. This keeps it out of the way of the chat text.
-            if finished && self.carried_above == Some(true) {
+            // When chat is above Luna, use the space below her for notifications
+            // if it fits. This keeps them out of the way of the chat text.
+            if notification && self.carried_above == Some(true) {
                 let tip = (base_y as f64 + ch as f64 + 2.0 * dpi).round();
                 let below = tip + (6.0 * dpi).round();
                 if below + sh.h <= self.area.y + self.area.h {
@@ -1532,8 +1535,9 @@ impl State {
             _ => None,
         };
 
-        if let Ok(mut hit) = self.shared.finished_hit.lock() {
-            *hit = if finished { self.status_hit } else { None };
+        self.status_target = status.filter(|_| self.status_hit.is_some());
+        if let Ok(mut hit) = self.shared.notification_hit.lock() {
+            *hit = if notification { self.status_hit } else { None };
         }
 
         // the menu: three round bubbles in a row under her (or over her near the bottom)
@@ -1936,7 +1940,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return;
                 }
                 if s.on_status(pt.x, pt.y) {
-                    s.status_pressed = true;
+                    s.status_pressed = s.status_target;
                     s.status_press_at = (pt.x, pt.y);
                     s.last_key = None;
                     return;
@@ -2053,7 +2057,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
                 // the status bubble: let go on it and the chat opens, straight to the reply
-                if std::mem::take(&mut s.status_pressed) {
+                if let Some(target) = s.status_pressed.take() {
                     s.last_key = None;
                     let mut pt = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut pt);
@@ -2062,9 +2066,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let (px, py) = s.status_press_at;
                     let still = ((pt.x - px) as f64).hypot((pt.y - py) as f64) < 6.0 * s.ui();
                     if msg == WM_LBUTTONUP && (still || s.on_status(pt.x, pt.y)) {
-                        let target = s.finished_notice.take().map(|(reply, _)| Status::Finished(reply.chat))
-                            .or_else(|| s.brain.status(&s.inputs));
-                        status_click = target.map(|st| (st, s.cb.clone()));
+                        // Don't reinterpret a click if the notice changed under the pointer.
+                        if let Status::Finished(chat) = target {
+                            if let Ok(mut replies) = s.shared.replies.lock() { replies.dismiss(chat); }
+                        }
+                        if !s.inputs.waiting || !matches!(target, Status::Alert | Status::Finished(_)) {
+                            status_click = Some((target, s.cb.clone()));
+                        }
                     }
                     return None;
                 }
@@ -2205,9 +2213,8 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
         agent: Mutex::new(String::new()),
         hover_lines: Mutex::new(Vec::new()),
-        reply: Mutex::new(None),
-        finished: Mutex::new(std::collections::VecDeque::new()),
-        finished_hit: Mutex::new(None),
+        replies: Mutex::new(ReplyNotices::default()),
+        notification_hit: Mutex::new(None),
         due: Mutex::new(None),
         frantic_req: Mutex::new(None),
         hop_req: Mutex::new(false),
@@ -2309,8 +2316,8 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
                 menu: None,
                 menu_hits: Vec::new(),
                 status_hit: None,
-                finished_notice: None,
-                status_pressed: false,
+                status_target: None,
+                status_pressed: None,
                 status_press_at: (0, 0),
                 status_hover: false,
                 cat_box: (0, 0, 0, 0),

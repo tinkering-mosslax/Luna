@@ -932,6 +932,7 @@ select option { color: #1d1d22; }
 .group > .folder-list > li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the chats open now: which one you're in, and which are working, have a reply or need you */
 .open-chats-box { display: contents; }
+.replies-only #picker > :not(.open-chats-box) { display: none; }
 .open-chats-box > .group-title:first-child { margin-top: 4px; }
 .open-chats-empty { margin: 0; padding: 8px 10px; color: var(--muted); font-size: var(--fs-label); }
 .group > .open-chats > li { padding: 0 4px 0 0; gap: 2px; }

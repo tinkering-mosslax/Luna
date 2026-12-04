@@ -41,6 +41,9 @@
   // every chat open now (each carries on while you're in another), and the one on screen
   let openChats = [];
   let chatId = null;
+  const drafts = new Map(); // unsent text and files belong to the chat they were composed in
+  let repliesOnly = false;
+  let panelChanging = false;
   let noteTimer = null;
   const itemByRow = new WeakMap();
 
@@ -712,9 +715,12 @@
     const ul = $("open-chats");
     // something for you in a listed chat you're not in: a small dot on the chip
     els.summary.classList.toggle("attn", openChats.some((c) => c.id !== chatId && (c.unread || c.waitingForYou)));
-    $("open-chats-empty").hidden = openChats.length > 0;
+    const rows = repliesOnly ? openChats.filter((c) => c.unread) : openChats;
+    const empty = $("open-chats-empty");
+    empty.hidden = rows.length > 0 || !$("reply-status").hidden;
+    empty.textContent = repliesOnly ? "No unread replies" : "No open chats yet";
     ul.replaceChildren();
-    for (const c of openChats) {
+    for (const c of rows) {
       const here = c.id === chatId;
       const li = document.createElement("li");
       li.className = "open-chat" + (here ? " current" : "");
@@ -730,8 +736,17 @@
       st.className = "chat-state " + state;
       st.textContent = label;
       if (here) pick.setAttribute("aria-current", "true");
-      pick.addEventListener("click", () => switchChat(c.id));
+      pick.addEventListener("click", async () => {
+        const reply = repliesOnly;
+        if (await switchChat(c.id, reply)) {
+          if (reply) els.input.focus({ preventScroll: true });
+        } else if (reply && repliesOnly) showReplyError();
+      });
       li.append(pick);
+      if (repliesOnly) {
+        ul.append(li);
+        continue;
+      }
       const x = document.createElement("button");
       x.className = "icon-btn danger";
       x.title = "Remove from Open chats";
@@ -753,20 +768,37 @@
       ul.append(li);
     }
   }
-  async function switchChat(id) {
+  async function switchChat(id, notice = false) {
     try {
-      const snap = await invoke("show_chat", { chat: id });
+      const snap = await invoke("show_chat", notice ? { chat: id, notice } : { chat: id });
       if (snap.chat !== chatId) await useSnapshot(snap);
     } catch (e) {
-      return showNote(String(e), 4000);
+      if (!notice) showNote(String(e), 4000);
+      return false;
     }
     setPicker(false);
+    return true;
+  }
+
+  function showReplyError() {
+    const line = $("reply-status");
+    line.textContent = "That chat is no longer available.";
+    line.hidden = false;
+    renderOpenChats();
   }
   const pendingIn = (list) => (list || []).some((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");
   // a chat put on screen (switched to, or started): its words, and where it is in the pickers
   async function useSnapshot(snap) {
     const before = sel;
-    chatId = snap.chat;
+    if (chatId !== snap.chat) {
+      keepDraft(chatId, { text: els.input.value, files: attached });
+      chatId = snap.chat;
+      const draft = drafts.get(chatId);
+      els.input.value = draft?.text || "";
+      setAttached(draft?.files || []);
+      autosize();
+      hideCommands();
+    }
     if (snap.chats) openChats = snap.chats;
     sel = snap.selection;
     busy = snap.busy;
@@ -776,7 +808,7 @@
     if (before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent) await showWhere();
     else renderConversations();
     updateNote();
-    if (document.hasFocus()) markChatRead();
+    reportChatView();
   }
   // the pickers show the project, worktree, agent and conversation of the chat on screen
   async function showWhere() {
@@ -846,10 +878,10 @@
     renderConversations();
   }
 
-  async function applySelection(selection = sel) {
+  async function applySelection(selection = sel, resume = false) {
     renderAgents();
     renderSummary();
-    const snap = await invoke("select", { selection });
+    const snap = await invoke("select", resume ? { selection, resume } : { selection });
     // (already on screen, if its "reset" came first)
     if (snap.chat == null || snap.chat !== chatId) await useSnapshot(snap);
     else sel = snap.selection;
@@ -875,10 +907,11 @@
   els.agent.addEventListener("click", async (e) => {
     const b = e.target.closest("button");
     if (!b || b.disabled || b.dataset.agent === sel.agent) return;
-    sel.agent = b.dataset.agent;
-    sel.conversation = "";
-    await loadConversations();
-    await applySelection();
+    try {
+      await applySelection({ ...sel, agent: b.dataset.agent, conversation: "" }, true);
+    } catch (e) {
+      showNote(String(e), 4000);
+    }
   });
   async function enterConversation(selection) {
     try {
@@ -943,11 +976,23 @@
   // The picker opens the same way however it's asked for (its chip, Send with no
   // project yet, the very first time), with everything in it up to date.
   const pickerOpen = () => els.context.classList.contains("open");
-  function setPicker(open, { still } = {}) {
+  function setPicker(open, { still, replies = false } = {}) {
+    repliesOnly = open && replies;
     els.context.classList.toggle("open", open);
+    els.context.classList.toggle("replies-only", repliesOnly);
+    const title = repliesOnly ? "Unread replies" : "Chat with";
+    $("picker-title").textContent = title;
+    els.context.setAttribute("aria-label", title);
+    $("open-chats-title").hidden = repliesOnly;
+    $("reply-status").hidden = true;
+    $("open-chats").setAttribute("aria-label", repliesOnly ? title : "Open chats");
     els.summary.setAttribute("aria-expanded", String(open));
-    if (open) loadConversations();
-    if (!still) retarget();
+    renderOpenChats();
+    if (open && !repliesOnly) loadConversations();
+    if (!still) {
+      retarget();
+      reportChatView();
+    }
   }
   els.summary.addEventListener("click", () => setPicker(!pickerOpen()));
 
@@ -1150,6 +1195,18 @@
   // Paste a picture, or drop files on the chat (or on Luna): they wait above the box, and go
   // with your next message the way the agent takes them.
   let attached = []; // { name, path?, mime?, data? (base64), thumb? }
+  function keepDraft(chat, draft) {
+    if (draft.text || draft.files.length) drafts.set(chat, draft);
+    else drafts.delete(chat);
+  }
+  function updateFiles(chat, change) {
+    if (chat === chatId) {
+      setAttached(change(attached));
+    } else {
+      const draft = drafts.get(chat) || { text: "", files: [] };
+      keepDraft(chat, { ...draft, files: change(draft.files) });
+    }
+  }
   const FILE_ICON = '<svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Z"/><path d="M14 3.5V8h4"/></svg>';
   function fileChip(name, thumb) {
     const c = document.createElement("span");
@@ -1166,13 +1223,14 @@
     attached = list;
     const box = $("attachments");
     box.replaceChildren();
-    attached.forEach((a, i) => {
+    const owner = chatId;
+    attached.forEach((a) => {
       const chip = fileChip(a.name, a.thumb);
       const x = document.createElement("button");
       x.className = "icon-btn danger";
       x.setAttribute("aria-label", `Remove ${a.name}`);
       x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-      x.addEventListener("click", () => poof(chip).then(() => setAttached(attached.filter((_, j) => j !== i))));
+      x.addEventListener("click", () => poof(chip).then(() => updateFiles(owner, (files) => files.filter((file) => file !== a))));
       chip.append(x);
       box.append(chip);
     });
@@ -1180,22 +1238,23 @@
     sendButton();
     retarget();
   }
-  function attachPaths(paths) {
-    const fresh = (paths || []).filter((p) => !attached.some((a) => a.path === p));
-    if (!fresh.length) return;
-    setAttached(attached.concat(fresh.map((p) => ({ name: lastPart(p), path: p }))));
-    els.input.focus({ preventScroll: true });
+  function attachPaths(paths, owner = chatId) {
+    if (!paths?.length) return;
+    updateFiles(owner, (files) => files.concat(paths.filter((p) => !files.some((a) => a.path === p))
+      .map((p) => ({ name: lastPart(p), path: p }))));
+    if (owner === chatId && chatInFront() && !pickerOpen()) els.input.focus({ preventScroll: true });
   }
   // a picture you paste (a screenshot, say) goes as itself
   els.input.addEventListener("paste", (e) => {
     const pics = [...(e.clipboardData ? e.clipboardData.items : [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter(Boolean);
     if (!pics.length) return;
     e.preventDefault();
+    const owner = chatId;
     for (const f of pics) {
       const r = new FileReader();
       r.onload = () => {
         const url = String(r.result);
-        setAttached(attached.concat({ name: f.name && f.name !== "image.png" ? f.name : "Pasted picture", mime: f.type, data: url.slice(url.indexOf(",") + 1), thumb: url }));
+        updateFiles(owner, (files) => files.concat({ name: f.name && f.name !== "image.png" ? f.name : "Pasted picture", mime: f.type, data: url.slice(url.indexOf(",") + 1), thumb: url }));
       };
       r.readAsDataURL(f);
     }
@@ -1210,7 +1269,10 @@
     attachPaths((e.payload || {}).paths);
   });
   // files dropped on Luna herself, waiting for the chat to open
-  const takeDropped = () => invoke("take_dropped").then(attachPaths, () => {});
+  const takeDropped = () => {
+    const owner = chatId;
+    return invoke("take_dropped").then((paths) => attachPaths(paths, owner), () => {});
+  };
   listen("dropped", takeDropped);
 
   // ---------- events from the backend ----------
@@ -1272,7 +1334,7 @@
         renderConversations();
       }
       renderStatus();
-      if (p.unread && document.hasFocus()) markChatRead();
+      if (p.unread && chatView() != null) reportChatView(true);
     }
   });
   listen("settings-changed", (e) => {
@@ -1284,13 +1346,17 @@
     updateNote();
     takeSize();
   });
-  // A reply counts as read only once its chat is actually on screen (not Settings,
-  // a widget, an approval, or the hidden prewarmed bubble).
-  function markChatRead() {
-    const chatVisible = shown && !closing && els.settings.hidden && els.approve.hidden && !widget;
-    if (chatVisible) invoke("mark_read", { chat: chatId }).catch(() => {});
+  // The backend must know whether this is a focused transcript, not just a visible window.
+  const chatView = () => shown && !closing && !panelChanging && chatInFront()
+    && !pickerOpen() && document.hasFocus() ? (chatId ?? null) : null;
+  let reportedChat = null;
+  function reportChatView(force = false) {
+    const chat = chatView();
+    if (!force && chat === reportedChat) return;
+    reportedChat = chat;
+    invoke("mark_read", { chat }).catch(() => {});
   }
-  window.addEventListener("focus", markChatRead);
+  window.addEventListener("focus", () => reportChatView(chatView() != null));
 
   // ---------- the bubble: size, shape, where Luna is ----------
   let closing = false;
@@ -1631,6 +1697,7 @@
   function closeBubble() {
     if (closing || !shown) return;
     closing = true;
+    reportChatView();
     closeList();
     hideCommands();
     sinkIntoLuna("closing", null, () => {
@@ -1654,6 +1721,7 @@
 
   // Click anywhere outside the chat or Settings and it tucks back into Luna.
   window.addEventListener("blur", () => {
+    reportChatView();
     setTimeout(() => {
       if (!document.hasFocus() && !nativeMenuOpen) closeBubble();
     }, 120);
@@ -2190,7 +2258,7 @@
     if (settingsFromMenu) return goBackToLuna();
     els.settings.hidden = true;
     retarget();
-    markChatRead();
+    reportChatView();
   }
   $("btn-settings-close").addEventListener("click", closeSettings);
   // Esc is Back, everywhere: one step at a time toward Luna.
@@ -3137,6 +3205,7 @@
       return closeBubble();
     }
     closing = true;
+    reportChatView();
     bubbleEl.classList.add("settle");
     setTimeout(async () => {
       shown = false;
@@ -3170,6 +3239,7 @@
   const goBackToLuna = () => {
     if (closing || !shown) return;
     closing = true;
+    reportChatView();
     closeList();
     // one continuous motion: the bubble sinks into Luna, and as it reaches her, her
     // bubbles start popping out, so there's never a gap with nothing on screen
@@ -3186,6 +3256,8 @@
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
   async function present(mode) {
+    panelChanging = true;
+    reportChatView();
     sinking++; // (a close still on its way in is called off)
     bubbleEl.classList.remove("live", "pop", "closing", "settle");
     bubbleEl.classList.add("instant");
@@ -3223,6 +3295,10 @@
       bubbleEl.classList.remove("solo");
       els.settings.hidden = true;
     }
+    if (mode === "replies" || mode === "reply-gone") {
+      setPicker(true, { still: true, replies: true });
+      if (mode === "reply-gone") showReplyError();
+    }
     snapHeight();
     void bubbleEl.offsetWidth;
     bubbleEl.classList.remove("instant");
@@ -3230,10 +3306,10 @@
     if (!reduced.matches) bubbleEl.classList.add("pop");
     lastRegion = "";
     scheduleRegion();
-    if (mode === "chat") {
-      els.input.focus({ preventScroll: true });
-      markChatRead();
-    }
+    panelChanging = false;
+    if (mode === "chat") els.input.focus({ preventScroll: true });
+    if (repliesOnly) $("open-chats").querySelector("button")?.focus({ preventScroll: true });
+    reportChatView();
   }
   bubbleEl.addEventListener("animationend", (e) => {
     if (e.target === bubbleEl && e.animationName === "morph-in") bubbleEl.classList.remove("pop");
@@ -3241,16 +3317,40 @@
   let readyToShow = false;
   let earlyShow = null;
   async function showBubble(p) {
+    let mode = p.mode || "chat";
+    const reply = /^reply(?::(\d+))?$/.exec(mode);
+    const working = /^working:(\d+)$/.exec(mode);
+    if (working) {
+      // Use the chat the dots pointed to when clicked, even if it has since finished.
+      // If it was removed, leave the current panel alone rather than opening another chat.
+      if (!await switchChat(Number(working[1]), true)) {
+        if (shown && bubbleEl.classList.contains("live")) showNote("That chat is no longer available.");
+        else {
+          shown = false;
+          invoke("tuck_away").catch(() => {});
+        }
+        return;
+      }
+      mode = "chat";
+    } else if (reply) {
+      const unread = openChats.filter((c) => c.unread);
+      const target = reply[1] ? Number(reply[1]) : unread.length === 1 ? unread[0].id : null;
+      // A timed notice is exact. A lingering notice only switches for a single unread chat.
+      // Validate even the current ID, in case the chat was unlisted during the click.
+      mode = target === null ? "replies" : await switchChat(target, true) ? "chat" : "reply-gone";
+    }
     // chosen from her menu while it's out already showing just that: nothing to change
-    const now = !els.approve.hidden ? "approve" : !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : "chat";
-    if (shown && !closing && bubbleEl.classList.contains("live") && (p.mode || "chat").replace(/:signed-in$/, "") === now) {
-      if (now === "chat") els.input.focus({ preventScroll: true });
+    const now = !els.approve.hidden ? "approve" : !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : repliesOnly ? "replies" : "chat";
+    if (shown && !closing && bubbleEl.classList.contains("live") && mode.replace(/:signed-in$/, "") === now) {
+      if (now === "chat") {
+        els.input.focus({ preventScroll: true });
+        if (reply || working) reportChatView();
+      }
       return;
     }
     closing = false;
     shown = true;
     if (p.anchor) setAnchor(p.anchor);
-    const mode = p.mode || "chat";
     await present(mode);
     if (mode === "chat" && !sel.project) setPicker(true);
     takeDropped();

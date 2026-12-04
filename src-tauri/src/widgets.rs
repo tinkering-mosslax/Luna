@@ -451,8 +451,7 @@ pub fn icon_path(url: &str) -> Option<PathBuf> {
 
 /// Runs inside every website widget's page. It reports the page's title, icon and what it's
 /// playing, from the standard media information (navigator.mediaSession) and the page's
-/// audio or video, and works the player the same way the media keys do. Nothing in it is
-/// specific to any site.
+/// audio or video, and works the player the same way the media keys do.
 pub const BRIDGE: &str = r#"
 (() => {
   if (window.top !== window || window.__luna) return;
@@ -468,6 +467,39 @@ pub const BRIDGE: &str = r#"
     const all = [...document.querySelectorAll("video, audio")];
     return all.find((m) => !m.paused) || all.find((m) => m.currentSrc && m.duration) || null;
   };
+  // YouTube Music can replace the media element or reset its volume. Keep Luna's
+  // slider choice in the site's persistent WebView storage, not on a single track.
+  const keepVolume = location.hostname === "music.youtube.com";
+  const volumeKey = "luna:player-volume";
+  let preferredVolume = null;
+  if (keepVolume) {
+    try {
+      const raw = localStorage.getItem(volumeKey);
+      const v = Number(raw);
+      if (raw !== null && Number.isFinite(v) && v >= 0 && v <= 1) preferredVolume = v;
+    } catch (_) {}
+  }
+  const mediaPrototype = HTMLMediaElement.prototype;
+  const volumeProperty = Object.getOwnPropertyDescriptor(mediaPrototype, "volume");
+  function restoreVolume(m) {
+    if (m && preferredVolume !== null && volumeProperty.get.call(m) !== preferredVolume) {
+      volumeProperty.set.call(m, preferredVolume);
+    }
+  }
+  if (keepVolume) {
+    // A volumechange event comes too late: the site has already changed the live volume.
+    // Keep the browser's native getter and settle writes before they reach the audio element.
+    Object.defineProperty(mediaPrototype, "volume", {
+      ...volumeProperty,
+      set(value) { volumeProperty.set.call(this, preferredVolume ?? value); },
+    });
+    // A new element starts at full volume, including one played before it joins the page.
+    const play = mediaPrototype.play;
+    mediaPrototype.play = function () {
+      restoreVolume(this);
+      return play.call(this);
+    };
+  }
   const biggest = (art) => (art || []).slice().sort((a, b) => parseInt(b.sizes || 0) - parseInt(a.sizes || 0))[0];
   const icon = () => {
     const links = [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')];
@@ -495,7 +527,7 @@ pub const BRIDGE: &str = r#"
         playing: !!playing,
         t: m ? m.currentTime : 0,
         dur: m && isFinite(m.duration) ? m.duration : 0,
-        volume: m ? (m.muted ? 0 : m.volume) : 1,
+        volume: preferredVolume ?? (m ? (m.muted ? 0 : m.volume) : 1),
         canPrev: !!handlers.previoustrack,
         canNext: !!handlers.nexttrack,
       } : null,
@@ -503,6 +535,7 @@ pub const BRIDGE: &str = r#"
   }
   let last = "";
   function report(force) {
+    if (preferredVolume !== null) restoreVolume(media());
     const s = state();
     const key = JSON.stringify(s);
     if (!force && key === last) return;
@@ -517,7 +550,18 @@ pub const BRIDGE: &str = r#"
     else if (action === "next") call("nexttrack");
     else if (action === "prev") call("previoustrack");
     else if (action === "seek") call("seekto", { seekTime: value }) || (m && (m.currentTime = value));
-    else if (action === "volume" && m) { m.volume = Math.max(0, Math.min(1, value)); m.muted = value === 0; }
+    else if (action === "volume") {
+      const volume = Math.max(0, Math.min(1, value));
+      if (keepVolume && preferredVolume !== volume) {
+        preferredVolume = volume;
+        try { localStorage.setItem(volumeKey, String(volume)); } catch (_) {}
+      }
+      if (keepVolume) {
+        // An advert and a track can briefly have overlapping media elements.
+        for (const el of document.querySelectorAll("video, audio")) restoreVolume(el);
+      } else if (m) m.volume = volume;
+      if (m) m.muted = volume === 0;
+    }
     setTimeout(() => report(true), 120);
     setTimeout(() => report(true), 600);
   }
@@ -645,6 +689,14 @@ pub const BRIDGE: &str = r#"
       c.getContext("2d").drawImage(bmp, 0, 0, 64, 64);
       invoke("widget_icon", { label: ID, png: c.toDataURL("image/png").split(",")[1] });
     } catch (_) {}
+  }
+  if (keepVolume) {
+    // Also cover browser-driven autoplay and element reuse, which need not call play().
+    for (const ev of ["loadstart", "loadedmetadata", "play", "volumechange"]) {
+      document.addEventListener(ev, (e) => {
+        if (e.target instanceof HTMLMediaElement) restoreVolume(e.target);
+      }, true);
+    }
   }
   for (const ev of ["play", "pause", "ended", "loadedmetadata", "volumechange", "seeked"]) {
     document.addEventListener(ev, () => report(), true);

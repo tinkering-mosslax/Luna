@@ -187,7 +187,7 @@ pub(crate) fn watch_outside_clicks(app: &AppHandle) {
                 if let Some(c) = util::cursor_pos() {
                     let within = |x: i32, y: i32, w: i32, h: i32| c.0 >= x && c.0 < x + w && c.1 >= y && c.1 < y + h;
                     // (her menu's bubbles are hers too: choosing one doesn't close the chat first)
-                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1) || n.on_finished_notice(c.0, c.1)).unwrap_or(false);
+                    let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1) || n.on_notification(c.0, c.1)).unwrap_or(false);
                     if !on_luna {
                         if let Some(w) = &chat {
                             let pos = w.outer_position().ok().map(|p| (p.x, p.y));
@@ -361,12 +361,16 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
     }
     let app2 = app.clone();
     win.on_window_event(move |e| {
+        if let WindowEvent::Focused(false) = e {
+            app2.state::<SharedAgent>().mark_read(None);
+        }
         if let WindowEvent::Destroyed = e {
             PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             let agent = app2.state::<SharedAgent>();
             let mut g = lock(&agent.inner);
             let was_open = g.chat_open;
             g.chat_open = false;
+            g.visible_chat = None;
             agent.emit_status(&g);
             drop(g);
             if was_open {
