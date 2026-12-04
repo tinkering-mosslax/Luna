@@ -5,7 +5,7 @@
 - Timed **Reply** notices open the conversation that replied. If more than one chat
   is still unread after the notices, the reply count opens a picker. **Needs OK**
   comes first without clearing unread replies or switching chats for you.
-- The working dots open the most recently viewed chat that is still working.
+- The working dots stay clickable beside Luna’s shortcuts and while another chat is open. They open the most recently viewed chat that is still working, skipping the chat you’re already looking at.
   Switching agents returns to that agent's last viewed open chat in the current
   worktree. **New Conversation** still starts a blank chat.
 - Unsent text and attachments stay with their own conversation while Luna is open.
