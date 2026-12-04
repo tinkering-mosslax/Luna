@@ -337,12 +337,6 @@ impl Companion {
         }
     }
 
-    /// The gist of the latest reply (its first sentence, plain), if there is one.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn reply_gist(&self) -> Option<String> {
-        self.st.lock().ok()?.reply.as_ref().and_then(|(_, t)| reply_preview(t))
-    }
-
     /// Every 20 seconds: are you away, back, working long, up late?
     fn tick(&self) {
         let idle = (self.idle)();

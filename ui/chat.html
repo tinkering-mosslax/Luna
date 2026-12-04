@@ -56,12 +56,13 @@
   <section class="sheet context" id="context" aria-label="Chat with">
     <div class="sheet-head">
       <button class="back-btn" id="btn-picker-close" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
-      <h2>Chat with</h2>
+      <h2 id="picker-title">Chat with</h2>
     </div>
     <div class="picker" id="picker">
       <!-- the conversations open now: each carries on while you're in another -->
       <div class="open-chats-box">
-        <p class="group-title">Open chats</p>
+        <p class="group-title" id="open-chats-title">Open chats</p>
+        <p class="open-chats-empty" id="reply-status" role="status" hidden></p>
         <div class="group">
           <p class="open-chats-empty" id="open-chats-empty">No open chats yet</p>
           <ul class="folder-list open-chats" id="open-chats" aria-label="Open chats"></ul>

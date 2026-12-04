@@ -21,7 +21,19 @@ The suite reports a pass only if the script exits successfully and ends with
 
 - `open-chats.js` checks switching, chat-specific actions, work continuing in the
   background, project removal, the list staying visible when empty, and reopening after
-  removing the current chat and leaving via Back or an outside click.
+  removing the current chat and leaving via Back or an outside click. It also checks
+  that agent switching requests resume while **New Conversation** starts fresh.
+- `reply.js` checks exact timed replies, single and multiple lingering replies, stale
+  targets, and cold and prewarmed views. It also checks that drafts and attachments
+  stay with their chat and that Settings and Needs OK do not report a transcript as
+  read. It simulates the native open request rather than clicking the Win32 pill.
+  It also checks navigation from a working-dots request. Rust tests cover target
+  selection by visit order, agent-switch restoration, and pause, grouping and
+  removal in the native reply queue.
+- `music-volume.js` exercises the real site bridge on a synthetic page. It checks that
+  a site's volume write is blocked immediately, before an event can repair it, and
+  checks new playback and media replacement. It also checks reload and restart using
+  a persistent Chromium profile, not live YouTube Music or WebView2.
 - `search.js` checks the solid search surface and that choosing a result closes the
   picker and shows the destination.
 - `theme.js` checks the contrast of secondary labels and destructive actions over

@@ -32,6 +32,11 @@ const UI = path.join(__dirname, '..', '..', 'ui');
         ].filter((p) => !hidden.includes(p.path)) };
         if (cmd === 'select') {
           const { selection } = args;
+          if (args.resume && selection.agent === 'pi') {
+            active = A.id;
+            return { chat: active, chats: [A, B], selection: A.selection, busy: false,
+              items: [{ id: 1, role: 'user', text: 'tidy the logs', meta: {} }] };
+          }
           active = nextChat++;
           return { chat: active, chats: [A, B], selection, busy: false,
             items: selection.conversation ? [{ id: 99, role: 'assistant', text: 'Saved reply', meta: {} }] : [] };
@@ -173,6 +178,20 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     check(`the removed row stays gone and the other chat stays listed (${leave})`,
       await removeA.count() === 0 && await p.getByRole('button', { name: 'Remove Write the README from Open chats' }).count() === 1);
   }
+
+  await p.reload();
+  await p.click(picker);
+  await p.locator('#sel-agent [data-agent="claude"]').click();
+  await p.waitForFunction(() => document.querySelector('[data-agent="claude"]').getAttribute('aria-checked') === 'true');
+  check('an agent with no previous open chat shows a blank composer',
+    (await calls('select')).at(-1)?.resume === true && !(await texts()).length, await texts());
+  await p.locator('#sel-agent [data-agent="pi"]').click();
+  await p.waitForFunction(() => document.querySelector('#messages').textContent.includes('tidy the logs'));
+  check('switching back requests and displays the old chat', (await calls('select')).at(-1)?.resume === true, await texts());
+  await p.click(conversationButton);
+  await p.locator('.select-list .opt').filter({ hasText: 'New Conversation' }).click();
+  await closed();
+  check('choosing New Conversation does not request resume', !(await calls('select')).at(-1)?.resume && !(await texts()).length, await texts());
 
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));

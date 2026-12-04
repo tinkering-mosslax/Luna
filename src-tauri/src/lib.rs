@@ -172,6 +172,9 @@ fn sync_cat_status(n: &NativeCat, payload: &Value) {
         Some("reset") => &payload["snapshot"],
         _ => return,
     };
+    n.sync_unread(state["chats"].as_array().into_iter().flatten()
+        .filter(|chat| chat["unread"] == true)
+        .filter_map(|chat| chat["id"].as_u64()).collect());
     n.update(|i| {
         i.busy = state["anyWorking"] == true;
         i.unread = state["unread"] == true;
@@ -243,6 +246,7 @@ fn tuck_away(app: AppHandle) {
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
         g.chat_open = false;
+        g.visible_chat = None;
         agent.emit_status(&g);
         drop(g);
         sync_cat_chat_open(&app, false);
@@ -538,14 +542,18 @@ fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str
 }
 
 #[tauri::command]
-fn select(agent: State<SharedAgent>, selection: Selection) -> Snapshot {
-    agent.select(selection)
+fn select(agent: State<SharedAgent>, selection: Selection, resume: Option<bool>) -> Snapshot {
+    if resume == Some(true) && selection.conversation.is_empty() {
+        agent.select_agent(selection)
+    } else {
+        agent.select(selection)
+    }
 }
 
 /// Show one of the open chats (the one you leave carries on).
 #[tauri::command]
-fn show_chat(agent: State<SharedAgent>, chat: u64) -> R<Snapshot> {
-    agent.show_chat(chat)
+fn show_chat(agent: State<SharedAgent>, chat: u64, notice: Option<bool>) -> R<Snapshot> {
+    agent.show_chat_for(chat, notice.unwrap_or(false))
 }
 
 /// Remove a picker entry and replace it with a blank chat if it was selected.
@@ -584,7 +592,10 @@ fn answer_question(agent: State<SharedAgent>, chat: Option<u64>, id: String, ans
 }
 
 #[tauri::command]
-fn mark_read(agent: State<SharedAgent>, chat: Option<u64>) {
+fn mark_read(app: AppHandle, agent: State<SharedAgent>, chat: Option<u64>) {
+    let chat = chat.filter(|_| app.get_webview_window("chat").is_some_and(|w| {
+        w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+    }));
     agent.mark_read(chat);
 }
 
@@ -888,11 +899,6 @@ pub fn run() {
                             }
                         }
                         voice.on_chat_event(&luna);
-                        // a reply waiting for you: its gist, for her "Reply" bubble
-                        #[cfg(windows)]
-                        if let (Some(n), Some(unread)) = (cat_slot.get(), luna["unread"].as_bool()) {
-                            n.set_reply(if unread { voice.reply_gist() } else { None });
-                        }
                     }
                     // only the bubble listens: Luna's other pages (sites in widgets) never get the chat
                     let _ = emitter.emit_to("chat", event, payload);
@@ -920,12 +926,13 @@ pub fn run() {
                     on_status: Box::new(move |status| match status {
                         cat_native::Status::Ask => drop(open_bubble(&h5, "approve")),
                         cat_native::Status::Due => reminders::open_due(&h5),
-                        cat_native::Status::Finished(chat) => {
-                            if h5.state::<SharedAgent>().show_chat(chat).is_ok() {
-                                let _ = open_chat_window(&h5);
+                        cat_native::Status::Finished(chat) => drop(open_bubble(&h5, &format!("reply:{chat}"))),
+                        cat_native::Status::Alert => drop(open_bubble(&h5, "reply")),
+                        cat_native::Status::Dots => {
+                            if let Some(chat) = h5.state::<SharedAgent>().working_chat() {
+                                let _ = open_bubble(&h5, &format!("working:{chat}"));
                             }
                         }
-                        _ => drop(open_chat_window(&h5)),
                     }),
                     on_files: Box::new(move |paths| files_dropped(&h6, paths)),
                 };

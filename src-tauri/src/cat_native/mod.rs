@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 mod brain;
 mod menu;
 mod paint;
+#[cfg(any(windows, test))]
+mod replies;
 #[cfg(windows)]
 mod win;
 
