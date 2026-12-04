@@ -82,6 +82,7 @@ fn native_cat(app: &AppHandle) -> Option<NativeCat> {
 fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
     cat_native::Inputs {
         busy: false,
+        working_elsewhere: false,
         unread: false,
         waiting: false,
         due: false,
@@ -177,6 +178,7 @@ fn sync_cat_status(n: &NativeCat, payload: &Value) {
         .filter_map(|chat| chat["id"].as_u64()).collect());
     n.update(|i| {
         i.busy = state["anyWorking"] == true;
+        i.working_elsewhere = state["workingElsewhere"] == true;
         i.unread = state["unread"] == true;
         i.waiting = state["waitingForYou"] == true;
     });
