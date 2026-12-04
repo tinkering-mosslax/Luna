@@ -1,6 +1,6 @@
 # Luna changelog
 
-## Unreleased
+## 0.1.6
 
 - Center the working dots and ease between status bubbles and reply previews without
   flickering under the pointer. The transition respects Windows' animation setting.

@@ -24,7 +24,9 @@ UPDATE
   use -InstallDir (as shown above) to choose your everyday folder explicitly.
   You can also unzip the new release straight
   over her folder and run Install-Luna.ps1 from there.
-  Settings > Version shows when a new version is out.
+  Settings > Version shows when a new version is out. Clicking Luna's
+  announcement jumps there; only Get version opens the release page.
+  Luna waits for a clear moment before showing the announcement.
 
 USE
   - Hover over Luna      -> her bubbles pop out: Chat, Orca, Settings
