@@ -328,6 +328,10 @@ cargo test -- --ignored --list              # list opt-in tests and preview help
 
 The ignored tests include real-agent runs that need installed and signed-in agents,
 preview generators that need `LUNA_PREVIEW_DIR`, and a live website icon check.
+On Unix, the fast suite uses executable stand-ins for agents. Write those fixtures
+with `write_executable_fixture` in `src-tauri/src/tests.rs`: the helper closes the
+writable file in a separate process before the test launches it, so concurrent
+process launches cannot inherit that descriptor from the test runner.
 
 The interface tests (`tests/ui/`) open the bubble's pages in a real browser and use them the
 way you would:
