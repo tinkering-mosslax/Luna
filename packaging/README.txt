@@ -56,9 +56,13 @@ USE
   Settings > Your agents, then pick them in the chat. Agents that speak
   ACP bring their own commands, settings and conversations.
 
-  Over Luna while the chat is closed: "..." working, "Reply", "Needs OK".
-  Point at "Reply" for the gist of it; click it for the chat. "Needs OK"
-  opens just what's waiting for your answer.
+  Click "..." to open the chat that's working, or the most recently viewed
+  working chat if there are several. A timed "Reply" opens the chat that
+  just replied; point at it for a preview. A reply count opens an unread
+  chat list. "Needs OK" comes first and opens the request waiting for you.
+  Switching agents returns to that agent's last open chat in the current
+  worktree. Start a fresh chat with New Conversation. YouTube Music keeps
+  the volume you chose with Luna's slider across tracks and restarts.
   She also greets you, tells you when your agent is done, and gently
   reminds you to stretch now and then (each can be switched off in
   Settings > Chatter). She stays visible over full-screen

@@ -1,5 +1,18 @@
 # Luna changelog
 
+## 0.1.5
+
+- Timed **Reply** notices open the conversation that replied. If more than one chat
+  is still unread after the notices, the reply count opens a picker. **Needs OK**
+  comes first without clearing unread replies or switching chats for you.
+- The working dots stay clickable beside Luna’s shortcuts and while another chat is open. They open the most recently viewed chat that is still working, skipping the chat you’re already looking at.
+  Switching agents returns to that agent's last viewed open chat in the current
+  worktree. **New Conversation** still starts a blank chat.
+- Unsent text and attachments stay with their own conversation while Luna is open.
+  Only a visible, focused transcript counts as reading its reply.
+- Luna's YouTube Music slider remembers the chosen level across tracks and
+  restarts and applies it before page volume changes can cause a brief jump.
+
 ## [0.1.4](https://github.com/tinkering-mosslax/Luna/releases/tag/v0.1.4) — 2026-12-04
 
 - Removing the current chat from **Open chats** switches to a new conversation, so
