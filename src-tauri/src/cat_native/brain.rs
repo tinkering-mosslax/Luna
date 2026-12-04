@@ -10,6 +10,8 @@ pub const SPRITE_H: usize = 15;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inputs {
     pub busy: bool,
+    /// Clickable work is available outside the focused transcript.
+    pub working_elsewhere: bool,
     pub unread: bool,
     pub waiting: bool,
     /// Something on one of your lists is due (or nearly): see reminders.rs.
@@ -1258,16 +1260,16 @@ impl Brain {
     }
 
     pub fn status(&self, i: &Inputs) -> Option<Status> {
-        // while her bubble is out it shows all of this itself
-        if self.leaving || self.is_held() || i.chat_open {
+        if self.leaving || self.is_held() {
             None
+        // Preserve the existing priority; ordinary statuses still live inside an open panel.
         } else if i.waiting {
-            Some(Status::Ask)
+            (!i.chat_open).then_some(Status::Ask)
         } else if i.due {
-            Some(Status::Due)
+            (!i.chat_open).then_some(Status::Due)
         } else if i.unread {
-            Some(Status::Alert)
-        } else if i.busy {
+            (!i.chat_open).then_some(Status::Alert)
+        } else if i.working_elsewhere {
             Some(Status::Dots)
         } else {
             None
@@ -1397,7 +1399,7 @@ mod tests {
     use super::*;
 
     fn inputs() -> Inputs {
-        Inputs { busy: false, unread: false, waiting: false, due: false, chat_open: false, menu_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
+        Inputs { busy: false, working_elsewhere: false, unread: false, waiting: false, due: false, chat_open: false, menu_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
     }
 
     fn world(fg: Option<Surface>, perch_now: Option<Surface>) -> World {
@@ -1551,6 +1553,7 @@ mod tests {
             b.tick(now, &i, &w);
         }
         i.busy = true;
+        i.working_elsewhere = true;
         now += Duration::from_millis(16);
         b.tick(now, &i, &w);
         assert!(matches!(b.motion, Motion::Still));
@@ -1579,6 +1582,7 @@ mod tests {
         let mut now = t0;
         assert_eq!(b.view(now, &i, &w).laptop, None);
         i.busy = true;
+        i.working_elsewhere = true;
         let out = run(&mut b, &mut now, 2000, &i, &w);
         // whipped out closed, then half open, then open, in order, paws on it
         let stages: Vec<usize> = out.iter().filter_map(|v| v.laptop).fold(vec![], |mut s, l| {
@@ -1721,24 +1725,29 @@ mod tests {
         let mut now = Instant::now();
         let mut b = Brain::new((1000.0, 980.0), now, 7);
         let w = world(None, None);
-        let work = Inputs { busy: true, ..inputs() };
+        let work = Inputs { busy: true, working_elsewhere: true, ..inputs() };
         run(&mut b, &mut now, 1000, &work, &w);
         b.set_hover(true, now);
         let menu = Inputs { menu_open: true, ..work };
         let frames = run(&mut b, &mut now, 2000, &menu, &w);
         assert!(frames.iter().all(|v| v.laptop == Some(2)));
         assert!(frames.iter().any(|v| v.anim == AnimId::Type));
-        let finished = Inputs { busy: false, ..menu };
+        assert!(frames.iter().all(|v| v.status.map(|s| s.0) == Some(Status::Dots)));
+        let finished = Inputs { busy: false, working_elsewhere: false, ..menu };
         let frames = run(&mut b, &mut now, 400, &finished, &w);
         assert_eq!(frames.last().unwrap().laptop, None);
     }
 
     #[test]
-    fn her_status_bubble_waits_while_the_chat_is_open() {
+    fn working_dots_stay_available_beside_another_open_chat_but_yield_to_attention() {
         let b = Brain::new((100.0, 100.0), Instant::now(), 1);
         let mut i = Inputs { busy: true, chat_open: true, ..inputs() };
-        // the chat shows the work itself: no dots over her while it's open
+        // The current transcript already shows the work.
         assert_eq!(b.status(&i), None);
+        i.working_elsewhere = true;
+        assert_eq!(b.status(&i), Some(Status::Dots));
+        assert_eq!(b.status(&Inputs { unread: true, ..i }), None);
+        assert_eq!(b.status(&Inputs { due: true, ..i }), None);
         i.waiting = true;
         assert_eq!(b.status(&i), None);
         // closed, and she says so again
