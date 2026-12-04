@@ -6,11 +6,15 @@ then `ALL PASS`. Screenshots go to `out/`.
 
 ```bash
 cd tests/ui
-npm install
+npm ci
 npx playwright install chromium
 node run.js          # all of them
 node open-chats.js   # just the Open chats behavior
 ```
+
+GitHub Actions runs this suite on Windows for pull requests into `main` and pushes to
+`main`, alongside the Rust tests on Linux. The committed lockfile keeps the Playwright
+version consistent; `npm ci` installs that version.
 
 The suite reports a pass only if the script exits successfully and ends with
 `ALL PASS`. Run an individual script for the full error if the summary is not enough.

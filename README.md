@@ -335,7 +335,7 @@ way you would:
 
 ```bash
 cd tests/ui
-npm install
+npm ci
 npx playwright install chromium
 node run.js
 ```
