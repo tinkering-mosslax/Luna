@@ -54,9 +54,11 @@ an installer. Publishing is separate from merging; keep previous releases availa
 2. Before publishing, make sure the remote version tag points at the exact commit
    used to build the archive, including the version bump. Publish as a regular
    release and verify GitHub's `releases/latest` endpoint returns the expected tag.
-3. Check the update path from an older Luna: let it run for a minute, reopen
-   **Settings → Version** if needed, and confirm the button opens the published
-   release. The installed version only changes after the installer runs.
+3. Check the update path from an older Luna: let it run for a minute. For builds with a
+   clickable announcement, verify that clicking it opens **Settings** at **Version**.
+   Open that section manually if the older build doesn't support this or has already
+   announced the release. Confirm that **Get version …** opens the published release.
+   The installed version only changes after the installer runs.
 
 ## Replacing an everyday copy
 

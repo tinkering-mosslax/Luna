@@ -20,7 +20,7 @@
           { name: "skill:brave-search", description: "Web search via Brave API", source: "skill" },
           { name: "standup", description: "Write my daily standup from today's commits", source: "prompt" },
           { name: "skill:pdf-tools", description: "Extract text and tables from PDFs", source: "skill" }];
-        case "update_info": return { current: "0.1.0", newer: null };
+        case "update_info": return { current: "0.1.0", newer: window.__MOCK.newer || null };
         case "select": return { selection: args.selection, busy: false, running: true, items: [] };
         default: return null;
       }

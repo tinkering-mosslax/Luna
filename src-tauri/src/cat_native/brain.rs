@@ -163,6 +163,9 @@ pub enum Status {
     Ask,
     /// Something you have to do is due.
     Due,
+    /// A release announcement; clicking it opens the version section of Settings.
+    #[cfg(windows)]
+    Update,
 }
 
 /// One picture of Luna.

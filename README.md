@@ -25,8 +25,9 @@ can turn that off in the tray menu).
 
 - **A new install** goes to `%LOCALAPPDATA%\Programs\Luna`. To put her somewhere else, run
   `powershell -ExecutionPolicy Bypass -File .\Install-Luna.ps1 -InstallDir "D:\Apps\Luna"`.
-- **Updating.** **Settings → Version → Get version …** opens the new GitHub release. It
-  does not install the update. Unzip the Windows download and run `Install-Luna.ps1`.
+- **Updating.** Click Luna's update announcement to jump to **Settings → Version**.
+  **Get version …** opens the new GitHub release. It does not install the update.
+  Unzip the Windows download and run `Install-Luna.ps1`.
   It replaces the shipped files and leaves Luna's settings and saved conversations alone.
   If you have both a test copy and an everyday copy, use `-InstallDir` as above to choose
   the everyday folder explicitly. Otherwise the installer looks at the sign-in task,
@@ -68,8 +69,9 @@ can turn that off in the tray menu).
   looking at is working, the dots stay hidden.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
   **Reply** or **Needs OK** pill above her. A timed **Reply** opens the chat that just
-  finished; point at it for a short preview. **Needs OK** takes priority until the
-  waiting questions or approvals are handled. Replies stay unread while they wait.
+  finished; point at it for a short preview. The bubble eases into the new size when
+  its status changes, unless Windows animations are off. **Needs OK** takes priority
+  until the waiting questions or approvals are handled. Replies stay unread while they wait.
   After the timed notice, **Reply** opens a single unread chat directly; **2 replies**
   (or more) opens an unread-chat list so you can choose. The dot on her ordinary
   **Chat** shortcut signals attention but doesn't change where Chat opens.
@@ -197,9 +199,9 @@ your agents can all change it, and Luna's list follows along.
   shown if Luna can't find them).
 - **Your agents.** Adding Codex, Gemini CLI, OpenCode, Aider, or any other.
 - **Version.** The version you have. When a newer one is on her
-  [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, Luna says so once and
-  **Get version …** opens it. She first checks about a minute after launch, then once a day.
-  Nothing is downloaded or installed by itself.
+  [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, Luna says so once.
+  She first checks about a minute after launch, then once a day. Nothing is downloaded or
+  installed by itself.
 
 The tray icon (near the clock) has the rest: open the chat, open Orca, roam, start with
 Windows, and quit.

@@ -30,6 +30,11 @@ The suite reports a pass only if the script exits successfully and ends with
   It also checks navigation from a working-dots request. Rust tests cover target
   selection by visit order, agent-switch restoration, and pause, grouping and
   removal in the native reply queue.
+- `update-navigation.js` simulates the native update request for cold, prewarmed,
+  Chat, and already-open Settings views. It checks that Version is visible and only the
+  **Get version …** button opens the release link. Rust geometry tests check dot
+  centering, pointer coverage and space for both labels during the native changeover;
+  actual Windows hover, timing feel and announcement clicks still need a desktop check.
 - `music-volume.js` exercises the real site bridge on a synthetic page. It checks that
   a site's volume write is blocked immediately, before an event can repair it, and
   checks new playback and media replacement. It also checks reload and restart using

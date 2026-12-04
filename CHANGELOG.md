@@ -1,5 +1,12 @@
 # Luna changelog
 
+## Unreleased
+
+- Center the working dots and ease between status bubbles and reply previews without
+  flickering under the pointer. The transition respects Windows' animation setting.
+- Click a new-version announcement to open **Settings → Version**. The release page
+  still opens only when you choose **Get version …**.
+
 ## 0.1.5
 
 - Timed **Reply** notices open the conversation that replied. If more than one chat
