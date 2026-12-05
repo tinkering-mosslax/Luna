@@ -38,14 +38,20 @@ an installer. Publishing is separate from merging; keep previous releases availa
      [`packaging/`](../packaging)
    - `Manrope-OFL.txt` and `Silkscreen-OFL.txt` from [`ui/fonts/`](../ui/fonts)
 5. Extract the zip into a fresh folder and verify its contents, the Windows
-   executable's version, and the archive's SHA-256. Smoke-test the Windows app. Test
-   an in-place installer update in an isolated Windows environment: confirm the
-   destination, preserved settings and history, executable version, shortcut, and
-   sign-in behavior. The [installer test script](../tests/installer/Test-Installer.ps1)
-   uses stand-in binaries and temporarily stops Luna and changes Windows shortcuts
-   and startup settings; don't run it on someone's live setup without coordinating
-   that interruption. A successful build, archive check, or browser test is not an
-   installer run.
+   executable's version, and the archive's SHA-256. Smoke-test the Windows app.
+   Verify an in-place upgrade from the previous public release with the actual ZIP:
+   check the install destination, version, Start menu shortcut, and that settings and
+   saved chats survive. Check where any enabled sign-in entry points.
+   - If the installer, app startup or install paths, or data migrations changed,
+     test the upgrade in an isolated Windows environment, including sign-in behavior.
+   - Otherwise, a tester's intentional upgrade of a local copy can satisfy this check;
+     a separate Windows environment is not required. Recommend backing up first and
+     using the intended install folder. Record what was tested and any limits.
+
+   The [installer test script](../tests/installer/Test-Installer.ps1) uses stand-in
+   binaries and temporarily stops Luna and changes shortcuts and startup settings.
+   Keep that script in an isolated environment. A successful build, archive check,
+   browser test, or direct launch of the unpacked executable is not an installer run.
 
 ## Draft, publish, and confirm
 
