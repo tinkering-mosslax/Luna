@@ -19,7 +19,17 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     if (c === 'get_settings') return { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st };
     if (c === 'save_settings') { Object.assign(st, a.settings); return null; }
     if (c === 'bubble_looks') return { yours: st.shortcuts.map((s) => ({ icon: s.target.startsWith('http') ? 'globe' : s.kind ? 'open' : s.target.includes('\\\\') ? 'folder' : 'open', glyph: null })) };
-    if (c === 'list_kinds') return { kinds: [{ id: 'todo', name: 'To-do list', about: 'Keep tasks, with tabs and reminders', ext: '.md', glyph: null }], keepIn: 'C:\\\\Users\\\\me\\\\Documents\\\\Luna', folder: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\luna\\\\kinds' };
+    if (c === 'list_kinds') return { kinds: st.widgetDeleted ? [] : [{ id: 'todo', name: 'To-do list', about: 'Keep tasks, with tabs and reminders', ext: '.md', glyph: null }], keepIn: 'C:\\\\Users\\\\me\\\\Documents\\\\Luna', folder: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\luna\\\\kinds' };
+    if (c === 'delete_kind') {
+      if (st.failDelete) throw new Error('The widget folder is busy.');
+      st.widgetDeleted = true;
+      const all = [...st.shortcuts, ...st.archivedShortcuts];
+      const targets = all.filter((s) => s.kind === a.id).map((s) => s.target);
+      st.shortcuts = st.shortcuts.filter((s) => s.kind !== a.id);
+      st.archivedShortcuts = st.archivedShortcuts.filter((s) => s.kind !== a.id);
+      st.menuOrder = st.menuOrder.filter((key) => !targets.includes(key));
+      return { ...st, seenDownloads: [] };
+    }
     if (c === 'pick_folder') return a.title === 'A folder for her bubble' ? 'D:\\\\Photos\\\\Trips' : 'D:\\\\Notes';
   }`;
   fs.writeFileSync(page, fs.readFileSync(UI + '/chat.html', 'utf8').replace('<script src="chat.js"></script>', `<script>window.__MOCK={handle:${handle}};window.__LUNA_ANCHOR={side:'above',tail:340,room:800};window.__LUNA_MODE='chat';${mock}</script><script src="chat.js"></script>`));
@@ -130,7 +140,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await trigger.click();
     await p.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
     check(`${scheme}: first delete does not hide the widget`, await todoTile.isVisible() &&
-      !(await saved()).hiddenKinds?.includes('todo'), '');
+      !(await saved()).widgetDeleted, '');
     await p.getByRole('menuitem', { name: 'Cancel', exact: true }).click();
     await p.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
     await p.keyboard.press('Escape');
@@ -289,13 +299,24 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(350); // Settle the card's scroll before opening a transient menu.
     await todoTile.press('Shift+F10');
     await p.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Delete from gallery', exact: true }).click();
+    await p.evaluate(() => { window.__st.failDelete = true; });
+    const confirm = p.getByRole('menuitem', { name: 'Delete widget and bubbles', exact: true });
+    await confirm.click();
+    await p.getByText("Couldn't delete widget:", { exact: false }).waitFor();
+    check(`${scheme}: a failed recycle leaves the installed widget and its bubbles alone`,
+      await todoTile.isVisible() && (await saved()).shortcuts.some((s) => s.kind === 'todo'), await saved());
+    await p.evaluate(() => { window.__st.failDelete = false; });
+    await todoTile.press('Shift+F10');
+    await p.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
+    await confirm.click();
     await todoTile.waitFor({ state: 'hidden' });
     await addBubble.click();
     await addBubble.click();
-    check(`${scheme}: gallery deletion leaves no restore list and keeps active widgets`,
-      (await saved()).hiddenKinds.includes('todo') &&
-      (await saved()).shortcuts.some((s) => s.kind === 'todo') &&
+    const afterDelete = await saved();
+    check(`${scheme}: gallery deletion removes the widget and its bubbles, but not other shortcuts`,
+      afterDelete.widgetDeleted &&
+      ![...afterDelete.shortcuts, ...afterDelete.archivedShortcuts].some((s) => s.kind === 'todo') &&
+      afterDelete.archivedShortcuts.some((s) => s.name === 'YouTube Music') &&
       await todoTile.count() === 0 &&
       await p.getByText('Hidden from gallery', { exact: true }).count() === 0, await saved());
     check(`${scheme}: no errors`, !errs.length, errs);

@@ -1910,8 +1910,20 @@
     const outgoingOpacity = outgoing ? getComputedStyle(outgoing).opacity : 0;
     // A redraw while the card is already closing lets that close finish.
     if (!showing && !animate && card.inert && cardMotion.length) return;
+    // A redraw of the view already showing (new icons, a download arrived) updates it in
+    // place and never cuts short a transition under way: the gallery glides its tiles,
+    // a bubble's card swaps its words.
+    if (!animate && showing && outgoing && !card.inert && card.dataset.view === showing) {
+      if (showing === "add") return regallery(outgoing);
+      if (b) {
+        outgoing.querySelector(".card-head strong").textContent = b.name;
+        outgoing.querySelector(".card-head small").textContent = b.about;
+        return syncBubbleUpdate(outgoing, b.sc?.kind, true);
+      }
+    }
     for (const animation of cardMotion) animation.cancel();
     cardMotion = [];
+    heightGlide?.cancel();
     if (!showing) {
       if (!animate || reduced.matches || !oldHeight) return hideCard(card);
       card.inert = true;
@@ -1931,12 +1943,12 @@
     card.classList.add("in");
     const contents = b ? bubbleCard(b) : showing === "add" ? gallery() :
       showing === "add:custom" ? kindSetup() : addStep(showing.slice(4));
-    const close = button("", "card-close", () => show(null));
-    close.setAttribute("aria-label", "Close bubble details");
-    close.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
     const incoming = el("div", "card-content");
-    incoming.append(...contents, close);
+    incoming.append(...contents, closeButton());
+    if (b) syncBubbleUpdate(incoming, b.sc?.kind);
     card.replaceChildren(incoming);
+    card.dataset.view = showing;
+    watchDownloads(showing === "add" || !!kindOf(b?.sc?.kind));
     if (!animate || opening || reduced.matches) return;
     const height = card.offsetHeight;
     const options = { duration: 200, easing };
@@ -1960,9 +1972,19 @@
     }));
   }
 
+  function closeButton() {
+    const close = button("", "card-close", () => show(null));
+    close.setAttribute("aria-label", "Close bubble details");
+    close.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+    return close;
+  }
+
   function hideCard(card) {
     for (const animation of cardMotion) animation.cancel();
     cardMotion = [];
+    heightGlide?.cancel();
+    watchDownloads(false);
+    delete card.dataset.view;
     card.hidden = true;
     card.inert = false;
     card.classList.remove("in");
@@ -1989,14 +2011,43 @@
     }
     return [head, acts];
   }
+  // Insert only the Update control: keep Remove and the rest of the card in place.
+  function syncBubbleUpdate(content, id, animate = false) {
+    const card = content.closest(".bubble-card");
+    const acts = content.querySelector(".card-acts");
+    const current = acts.querySelector(".card-update");
+    const download = updateFor(id);
+    if (!!current === !!download) return;
+    const from = card?.getBoundingClientRect().height;
+    if (download) {
+      const update = button("Update", "btn tiny card-update", (e) => {
+        const latest = updateFor(id);
+        if (latest) runUpdate(latest, e.currentTarget);
+      });
+      acts.prepend(update);
+      if (animate && !reduced.matches) update.animate([{ opacity: 0 }, { opacity: 1 }],
+        { duration: 200, easing: cssVar("--enter") });
+    } else {
+      if (document.activeElement === current) current.nextElementSibling?.focus({ preventScroll: true });
+      current.remove();
+    }
+    if (animate && card && !reduced.matches) glideCardHeight(card, from);
+  }
+
   // Remove, Restore and Delete move the grid at once and save in the background. If
   // the save fails, the grid glides back and says why.
   async function changeShortcut(b, action) {
     if (changingShortcuts || (action === "restore" && full())) return;
+    // A card can stay open while Settings reloads the shortcuts as new objects.
+    const same = (s) => s.target === b.key && (s.kind || "") === (b.sc.kind || "");
+    const from = action === "remove" ? shortcuts : archivedShortcuts;
+    const current = from.find(same);
+    if (!current) return;
     changingShortcuts = true;
     try {
       const row = $("menu-row");
-      const tile = [...row.children].find((x) => x.dataset.key === b.key);
+      const tile = [...row.children].find((x) => x.dataset.key === b.key &&
+        x.classList.contains("removed") === (action !== "remove"));
       // Deleting: Luna's pixel dust, as everywhere; the tile fades where it is before the
       // others close the gap. (Removing is not deleting: no dust.)
       if (action === "delete" && tile && !reduced.matches) {
@@ -2006,22 +2057,17 @@
         { duration: 150, easing: cssVar("--exit"), fill: "forwards" }).finished.catch(() => {});
       }
       const before = { shortcuts, archivedShortcuts, looks };
-      const active = action === "remove" ? shortcuts.filter((s) => s !== b.sc)
-        : action === "restore" ? [...shortcuts, b.sc] : shortcuts;
-      const archived = action === "remove" ? [...archivedShortcuts, b.sc]
-        : archivedShortcuts.filter((s) => s !== b.sc);
+      const active = action === "remove" ? shortcuts.filter((s) => !same(s))
+        : action === "restore" && !shortcuts.some(same) ? [...shortcuts, current] : shortcuts;
+      const remaining = archivedShortcuts.filter((s) => !same(s));
+      const archived = action === "remove" ? [...remaining, current] : remaining;
       const patch = { shortcuts: active, archivedShortcuts: archived };
-      if (action === "delete") patch.menuOrder = (settings.menuOrder || []).filter((k) => k !== b.key);
+      if (action === "delete" && !active.some((s) => s.target === b.key)) {
+        patch.menuOrder = (settings.menuOrder || []).filter((k) => k !== b.key);
+      }
       // Each tile keeps the icon it has while it moves; fresh icons follow.
-      const lookOf = new Map([
-        ...shortcuts.map((s, i) => [s.target, looks.yours?.[i]]),
-        ...archivedShortcuts.map((s, i) => [s.target, looks.removed?.[i]]),
-      ]);
       if (showing === b.key && action !== "restore") show(null);
-      arrangeGrid(active, archived, {
-        yours: active.map((s) => lookOf.get(s.target) || {}),
-        removed: archived.map((s) => lookOf.get(s.target) || {}),
-      }, b.key);
+      arrangeGrid(active, archived, retainedLooks(active, archived), b.key);
       if (!await saveSettings(patch)) {
         arrangeGrid(before.shortcuts, before.archivedShortcuts, before.looks, b.key);
         return;
@@ -2033,10 +2079,21 @@
     }
   }
 
+  function retainedLooks(active, archived) {
+    const lookOf = new Map([
+      ...shortcuts.map((s, i) => [s.target, looks.yours?.[i]]),
+      ...archivedShortcuts.map((s, i) => [s.target, looks.removed?.[i]]),
+    ]);
+    return {
+      yours: active.map((s) => lookOf.get(s.target) || {}),
+      removed: archived.map((s) => lookOf.get(s.target) || {}),
+    };
+  }
+
   function arrangeGrid(active, archived, nextLooks, focusKey) {
     const row = $("menu-row");
     const first = gridSnapshot(row);
-    const hadFocus = $("settings").contains(document.activeElement);
+    const hadFocus = row.contains(document.activeElement);
     shortcuts = active;
     archivedShortcuts = archived;
     looks = nextLooks;
@@ -2046,6 +2103,10 @@
     const target = [...row.children].find((x) => x.dataset.key === focusKey) || row.querySelector(".add") || row.lastElementChild;
     target?.firstElementChild.focus({ preventScroll: true });
   }
+
+  // How tiles glide to a new place, in the bubble grid and in the gallery alike: gentler
+  // at the start than --move, so a tile's width or height never reads as a jump.
+  const GLIDE = { duration: 300, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };
 
   // Each tile keeps its identity while the grid rearranges. Within a row it glides
   // sideways; across a row it slips out a few pixels, fading, and slips into its new
@@ -2060,7 +2121,7 @@
   }
   function glideGrid(row, first) {
     if (reduced.matches) return;
-    const duration = 300, glide = "cubic-bezier(0.4, 0, 0.2, 1)";
+    const { duration } = GLIDE;
     for (const x of row.children) {
       const was = first.tiles.get(x.dataset.key || "add");
       const opacity = getComputedStyle(x).opacity;
@@ -2071,12 +2132,12 @@
       const now = x.getBoundingClientRect();
       const dx = was.rect.left - now.left, dy = was.rect.top - now.top;
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
-        if (opacity !== was.opacity) x.animate([{ opacity: was.opacity }, { opacity }], { duration, easing: glide });
+        if (opacity !== was.opacity) x.animate([{ opacity: was.opacity }, { opacity }], GLIDE);
         continue;
       }
       if (Math.abs(dy) < 0.5) {
         x.animate([{ transform: `translateX(${dx}px)`, opacity: was.opacity }, { transform: "none", opacity }],
-          { duration, easing: glide });
+          GLIDE);
         continue;
       }
       // a new row: out the way it's going, in from the other side
@@ -2090,44 +2151,191 @@
     }
     const height = row.offsetHeight;
     if (height !== first.height) {
-      row.animate([{ height: first.height + "px" }, { height: height + "px" }], { duration, easing: glide });
+      row.animate([{ height: first.height + "px" }, { height: height + "px" }], GLIDE);
     }
   }
 
-  // + : what a bubble can be
+  // ---------- the gallery: what a bubble can be ----------
+  // Website, App, every widget installed and not deleted from the gallery, and every
+  // widget download waiting in Downloads (marked New until hovered, or Update when newer
+  // than the installed copy), by name, then Make your own.
+  function galleryWidgets() {
+    const seen = new Set(settings.seenDownloads || []);
+    const entries = new Map(kindsHere.kinds.map((k) => [k.id, { kind: k }]));
+    for (const d of downloadsHere) {
+      const installed = entries.get(d.id);
+      if (installed && installed.kind.version >= d.version) continue; // it's here already
+      const update = !!installed;
+      entries.set(d.id, { kind: update ? installed.kind : d, download: d,
+        badge: update ? "Update" : seen.has(`${d.id}@${d.version}`) ? null : "New" });
+    }
+    return [...entries.values()].sort((x, y) => x.kind.name.localeCompare(y.kind.name));
+  }
+
   function gallery() {
-    const hidden = new Set(settings.hiddenKinds || []);
-    const tiles = [
-      { what: "web", name: "Website", about: "Open a site in your browser", icon: "globe" },
-      { what: "app", name: "App", about: "Open a program on your computer", icon: "open" },
-      ...kindsHere.kinds.filter((k) => !hidden.has(k.id)).map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: "kind", kind: k })),
-    ];
-    const grid = el("div", "tiles");
-    for (const t of tiles) {
+    const tile = (key, name, about, glyph, icon, open) => {
       const b = el("button", "tile");
-      b.innerHTML = `<span class="tile-face">${face(t.glyph, t.icon)}</span><span class="tile-text"><strong></strong><small></small></span>`;
-      b.querySelector("strong").textContent = t.name;
-      b.querySelector("small").textContent = t.about;
-      b.addEventListener("click", () => show(`add:${t.what}`));
-      if (!t.kind) {
-        grid.append(b);
+      b.innerHTML = `<span class="tile-face">${face(glyph, icon)}</span><span class="tile-text"><strong></strong><small></small></span>`;
+      b.querySelector("strong").textContent = name;
+      b.querySelector("small").textContent = about;
+      b.dataset.key = key;
+      b.addEventListener("click", open);
+      return b;
+    };
+    const grid = el("div", "tiles");
+    grid.append(tile("web", "Website", "Open a site in your browser", null, "globe", () => show("add:web")),
+      tile("app", "App", "Open a program on your computer", null, "open", () => show("add:app")));
+    for (const { kind, download, badge } of galleryWidgets()) {
+      const key = `kind:${kind.id}`;
+      const b = tile(key, kind.name, kind.about, (download || kind).glyph, "kind", () => show(`add:${key}`));
+      if (badge) {
+        const tag = el("span", "tile-badge", badge);
+        b.querySelector("strong").append(tag);
+        if (badge === "New") b.addEventListener("pointerenter", () => markSeen(download, tag), { once: true });
+      }
+      if (!kindOf(kind.id)) {
+        grid.append(b); // a download not installed yet: nothing to edit or delete
         continue;
       }
       const row = el("div", "kind-gallery-row");
+      row.dataset.key = key;
+      b.removeAttribute("data-key");
       const actions = el("button", "gallery-more", "⋯");
-      actions.setAttribute("aria-label", `Options for ${t.kind.name}`);
+      actions.setAttribute("aria-label", `Options for ${kind.name}`);
       bindBubbleMenu(row, actions, [
-        { label: "Edit widget", run: () => openKindSetup({ edit: t.kind }) },
-        { label: "Delete…", final: "Delete from gallery", run: () => deleteGalleryKind(t.kind.id, row) },
+        ...(download ? [{ label: "Update", run: () => runUpdate(download) }] : []),
+        { label: "Edit widget", run: () => openKindSetup({ edit: kind }) },
+        { label: "Delete…", final: [...shortcuts, ...archivedShortcuts].some((s) => s.kind === kind.id)
+          ? "Delete widget and bubbles" : "Delete widget", run: () => deleteGalleryKind(kind.id, row) },
       ]);
       row.append(b, actions);
       grid.append(row);
     }
-    const make = el("button", "tile make");
-    make.innerHTML = `<span class="tile-face">${BUBBLE_ICON.add}</span><span class="tile-text"><strong>Make your own</strong><small>Describe one, and an agent builds it</small></span>`;
-    make.addEventListener("click", () => openKindSetup());
+    const make = tile("make", "Make your own", "Describe one, and an agent builds it", null, "add", () => openKindSetup());
+    make.classList.add("make");
     grid.append(make);
     return [el("div", "card-head", "Add a bubble"), grid];
+  }
+
+  // The gallery rebuilt where it stands: tiles that stay glide to their new place, a new
+  // one fades and slides in, a gone one fades out where it was, a mark that went away
+  // fades, and the card eases to its new height. Focus stays on the same tile.
+  function regallery(content) {
+    const grid = content.querySelector(".tiles");
+    if (!grid) return;
+    const card = content.parentElement, height = card.offsetHeight;
+    const was = new Map([...grid.children].map((x) => [x.dataset.key, {
+      el: x, rect: x.getBoundingClientRect(), top: x.offsetTop, left: x.offsetLeft, width: x.offsetWidth,
+      badge: x.querySelector(".tile-badge:not(.gone)"),
+    }]));
+    const focused = grid.contains(document.activeElement) && document.activeElement.closest("[data-key]")?.dataset.key;
+    const next = gallery()[1];
+    grid.replaceWith(next);
+    if (focused) {
+      const match = next.querySelector(`[data-key="${CSS.escape(focused)}"]`) || next.lastElementChild;
+      (match?.querySelector("button") || match)?.focus({ preventScroll: true });
+    }
+    if (reduced.matches) return;
+    for (const x of next.children) {
+      const old = was.get(x.dataset.key);
+      if (!old) {
+        x.animate([{ opacity: 0, transform: "translateY(-4px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: cssVar("--enter") });
+        continue;
+      }
+      const dy = old.rect.top - x.getBoundingClientRect().top;
+      if (Math.abs(dy) >= 0.5) x.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], GLIDE);
+      const badge = x.querySelector(".tile-badge");
+      if (old.badge && !badge) {
+        // the mark went away (it was seen, or the update installed): it fades out
+        const fading = old.badge.cloneNode(true);
+        x.querySelector("strong").append(fading);
+        fading.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: cssVar("--exit"), fill: "forwards" })
+          .finished.then(() => fading.remove(), () => fading.remove());
+      } else if (badge && !old.badge) {
+        badge.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: cssVar("--enter") });
+      }
+    }
+    for (const [key, old] of was) {
+      if (next.querySelector(`:scope > [data-key="${CSS.escape(key)}"]`)) continue;
+      // gone (deleted from Downloads meanwhile): it fades where it was, out of the flow
+      Object.assign(old.el.style, { position: "absolute", top: `${old.top}px`, left: `${old.left}px`, width: `${old.width}px`, pointerEvents: "none" });
+      old.el.inert = true;
+      content.append(old.el);
+      old.el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: cssVar("--exit"), fill: "forwards" })
+        .finished.then(() => old.el.remove(), () => old.el.remove());
+    }
+    glideCardHeight(card, height);
+  }
+
+  let heightGlide;
+  function glideCardHeight(card, from) {
+    heightGlide?.cancel();
+    const to = card.offsetHeight;
+    if (Math.abs(to - from) < 1) return;
+    const glide = card.animate([{ height: `${from}px` }, { height: `${to}px` }], GLIDE);
+    heightGlide = glide;
+    glide.finished.then(() => { if (heightGlide === glide) heightGlide = null; }, () => {});
+  }
+
+  // ---------- widget downloads (.lunawidget files in Downloads; see kind_package.rs) ----------
+  // Poll only while the gallery or an installed widget's card is visible.
+  let downloadsHere = [], downloadWatch = 0;
+  function watchDownloads(on) {
+    if (!on) {
+      clearInterval(downloadWatch);
+      downloadWatch = 0;
+    } else if (!downloadWatch) {
+      downloadWatch = setInterval(loadDownloads, 2000);
+      loadDownloads();
+    }
+  }
+  // `early`: when Settings opens, so the gallery has them from its first frame
+  async function loadDownloads(early = false) {
+    if (!early && (els.settings.hidden || (showing !== "add" && !selectedWidget()))) return watchDownloads(false);
+    const next = await invoke("list_downloads").catch(() => null);
+    if (!next || JSON.stringify(next) === JSON.stringify(downloadsHere)) return;
+    downloadsHere = next;
+    if (showing === "add") refreshShortcuts(true);
+    else if (!els.settings.hidden && selectedWidget()) renderCard();
+  }
+  function selectedWidget() {
+    return kindOf(shortcuts.find((s) => s.target === showing)?.kind);
+  }
+  function updateFor(id) {
+    const installed = kindOf(id);
+    return installed && downloadsHere.find((d) => d.id === id && d.version > installed.version);
+  }
+  let updating = false;
+  async function runUpdate(download, control) {
+    if (updating) return;
+    updating = true;
+    if (control) control.setAttribute("aria-disabled", "true");
+    try {
+      await installDownload(download);
+    } catch (e) {
+      showNote(`Couldn't update widget: ${e}`);
+    } finally {
+      updating = false;
+      control?.removeAttribute("aria-disabled");
+    }
+  }
+  // Hovering a New tile: the mark fades, and stays seen next time.
+  function markSeen(download, tag) {
+    const key = `${download.id}@${download.version}`;
+    const seen = settings.seenDownloads || [];
+    if (seen.includes(key)) return;
+    tag.classList.add("gone");
+    // only downloads still waiting are remembered, so the list never grows without bound
+    const waiting = new Set(downloadsHere.map((d) => `${d.id}@${d.version}`));
+    saveSettings({ seenDownloads: [...seen.filter((s) => waiting.has(s)), key] });
+  }
+  // Install a download: it joins the widgets (back in the gallery if it was deleted from
+  // it), and Luna moves the download to the Recycle Bin, so one copy remains.
+  async function installDownload(download) {
+    await invoke("install_download", { file: download.file });
+    downloadsHere = downloadsHere.filter((d) => d.id !== download.id);
+    await loadKinds();
+    return kindOf(download.id);
   }
 
   function closeBubbleMenu(focus = false) {
@@ -2253,29 +2461,25 @@
     if (changingShortcuts) return;
     changingShortcuts = true;
     try {
-      const next = [...new Set([...(settings.hiddenKinds || []), id])];
-      if (!await saveSettings({ hiddenKinds: next }) || !row.isConnected) return;
-      const sibling = row.nextElementSibling;
-      // as a deleted shortcut: dust, a fade where it is, then the list closes the gap
-      if (!reduced.matches) {
-        row.inert = true;
-        dust(row);
-        await row.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(3px)" }],
-          { duration: 150, easing: cssVar("--exit"), fill: "forwards" }).finished.catch(() => {});
-        const gap = parseFloat(getComputedStyle(row.parentElement).rowGap) || 0;
-        row.style.overflow = "hidden";
-        await row.animate([{ height: row.offsetHeight + "px", marginBottom: "0px" }, { height: "0px", marginBottom: -gap + "px" }],
-          { duration: 200, easing: cssVar("--move"), fill: "forwards" }).finished.catch(() => {});
-      }
-      row.remove();
-      (sibling?.querySelector("button") || sibling)?.focus({ preventScroll: true });
+      const next = await invoke("delete_kind", { id });
+      const active = next.shortcuts, archived = next.archivedShortcuts;
+      settings = { ...settings, shortcuts: active, archivedShortcuts: archived,
+        menuOrder: next.menuOrder, seenDownloads: next.seenDownloads };
+      if (row.isConnected && !reduced.matches) dust(row);
+      kindsHere = { ...kindsHere, kinds: kindsHere.kinds.filter((k) => k.id !== id) };
+      arrangeGrid(active, archived, retainedLooks(active, archived));
+      setTimeout(loadLooks, 400);
+    } catch (e) {
+      showNote(`Couldn't delete widget: ${e}`, 5000);
     } finally {
       changingShortcuts = false;
     }
   }
   // the one thing each needs: a website's address, an app's name, a kind's name
   function addStep(what) {
-    const k = what.startsWith("kind:") ? kindOf(what.slice(5)) : null;
+    // a widget: installed, or a download that Add installs first
+    const entry = what.startsWith("kind:") ? galleryWidgets().find((e) => e.kind.id === what.slice(5)) : null;
+    let k = what.startsWith("kind:") ? entry?.kind || kindOf(what.slice(5)) : null;
     const back = button("", "back-link", () => show("add"));
     back.innerHTML = '<svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>';
     back.setAttribute("aria-label", "Back");
@@ -2295,8 +2499,17 @@
     const add = button(what === "web" ? "Add website" : what === "app" ? "Add app" : "Add", "btn primary", async () => {
       const value = field.value.trim();
       if (what !== "app") {
-        try { addBubble(what, k, value); }
-        catch (err) { error.textContent = err.message; error.hidden = false; }
+        try {
+          if (entry?.download) {
+            add.disabled = field.disabled = true;
+            k = await installDownload(entry.download);
+          }
+          addBubble(what, k, value);
+        } catch (err) {
+          error.textContent = err.message || String(err);
+          error.hidden = false;
+          add.disabled = field.disabled = false;
+        }
         return;
       }
       if (!value || full()) return;
@@ -2393,10 +2606,13 @@
     if (shortcuts.some((s) => s.target.toLowerCase() === sc.target.toLowerCase())) {
       throw new Error("That bubble is already on Luna.");
     }
+    // its tile glides into her row, and the card crossfades to it: added
+    const row = $("menu-row"), first = gridSnapshot(row);
     shortcuts.push(sc);
     setupFor = {};
-    showing = sc.target; // the card shows it: added
-    renderShortcuts();
+    renderShortcuts(true);
+    glideGrid(row, first);
+    show(sc.target);
     saveShortcuts();
   }
   async function loadKinds() {
@@ -2773,6 +2989,7 @@
     renderShortcuts();
     loadKinds();
     loadLooks();
+    loadDownloads(true);
     renderCustomAgents();
     agentNote("Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.");
     els.settings.hidden = false;

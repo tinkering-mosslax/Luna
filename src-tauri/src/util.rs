@@ -156,20 +156,22 @@ pub fn quiet_mode() -> bool {
     }
 }
 
-/// Move a file to the Recycle Bin (elsewhere: delete it).
+/// Move a file or folder to the Recycle Bin (elsewhere: delete it).
 pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         // the Recycle Bin wants an everyday path, not the long \\?\ form
         let path = plain_path(path);
-        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
         // a list of paths, each ending in a zero, and the list in one more
         let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
         from.extend([0, 0]);
         let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
         op.wFunc = FO_DELETE;
         op.pFrom = from.as_ptr();
-        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+        // If Windows can't recycle a widget folder, don't let it delete silently.
+        let warn = if path.is_dir() { FOF_WANTNUKEWARNING } else { 0 };
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | warn) as u16;
         let r = unsafe { SHFileOperationW(&mut op) };
         if r != 0 || op.fAnyOperationsAborted != 0 {
             return Err("It's still open in another app. Close it there and try again.".into());
@@ -178,7 +180,8 @@ pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        std::fs::remove_file(path).map_err(|e| e.to_string())
+        let result = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        result.map_err(|e| e.to_string())
     }
 }
 

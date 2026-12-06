@@ -571,23 +571,92 @@ pub(crate) fn widget_icon(app: AppHandle, label: String, png: String) {
 pub(crate) fn list_kinds() -> serde_json::Value {
     let kinds: Vec<serde_json::Value> = kinds::list()
         .into_iter()
-        .map(|k| json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id) }))
+        .map(|k| {
+            let version = kind_package::installed_version(&k.id).unwrap_or(0);
+            json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id), "version": version })
+        })
         .collect();
     json!({ "kinds": kinds, "keepIn": kinds::keep_dir(), "folder": kinds::dir() })
 }
 
 /// A kind's picture in her line style (as on its bubble), for the gallery in Settings.
 fn kind_glyph(id: &str) -> Option<String> {
+    png_glyph(&std::fs::read(kinds::icon(id)?).ok()?)
+}
+
+/// A PNG in her line style, as a picture the page can show.
+fn png_glyph(bytes: &[u8]) -> Option<String> {
     #[cfg(windows)]
     {
-        let look = cat_native::ShortcutBubble { picture: kinds::icon(id), ..Default::default() };
-        cat_native::glyph_of(&look).and_then(|(px, w, h)| png_data_url(&px, w, h))
+        cat_native::glyph_of_png(bytes).and_then(|(px, w, h)| png_data_url(&px, w, h))
     }
     #[cfg(not(windows))]
     {
-        let _ = id;
+        let _ = bytes;
         None
     }
+}
+
+/// Recycle the installed widget first; only then forget its bubbles and update Luna's menu.
+#[tauri::command]
+pub(crate) async fn delete_kind(app: AppHandle, id: String) -> R<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let agent = app.state::<SharedAgent>();
+        let cfg = {
+            let mut g = lock(&agent.inner);
+            let all = || g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts);
+            kinds::delete(&id, all().filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str()))?;
+            let targets: std::collections::HashSet<_> = all()
+                .filter(|s| s.kind == id).map(|s| s.target.clone()).collect();
+            g.cfg.shortcuts.retain(|s| s.kind != id);
+            g.cfg.archived_shortcuts.retain(|s| s.kind != id);
+            g.cfg.menu_order.retain(|key| !targets.contains(key));
+            let prefix = format!("{id}@");
+            g.cfg.seen_downloads.retain(|key| !key.starts_with(&prefix));
+            config::save(&g.cfg);
+            g.cfg.clone()
+        };
+        sync_shortcuts(&app, &cfg);
+        Ok(get_settings(agent))
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Widget downloads waiting in the Downloads folder, for **Add a bubble** (see
+/// kind_package.rs): what each says about itself, its version, and its picture.
+#[tauri::command]
+pub(crate) async fn list_downloads() -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(|| {
+        kind_package::downloads()
+            .into_iter()
+            .map(|d| {
+                let glyph = d.icon.as_deref().and_then(png_glyph);
+                json!({ "file": d.path, "id": d.kind.id, "name": d.kind.name, "about": d.kind.about,
+                        "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map(serde_json::Value::from)
+    .unwrap_or_default()
+}
+
+/// Install a widget download (only a `.lunawidget` straight in the Downloads folder): it
+/// joins the other kinds and the download goes to the Recycle Bin. Returns the kind's id.
+#[tauri::command]
+pub(crate) async fn install_download(app: AppHandle, file: String) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(file);
+        if !kind_package::is_download(&path) {
+            return Err("That isn't a widget download.".to_string());
+        }
+        let agent = app.state::<SharedAgent>();
+        let g = lock(&agent.inner);
+        let kept = g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts)
+            .filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str());
+        kind_package::install(&path, kept).map(|k| k.id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Resolve the mounted kind's exact kept file; an index can move when another bubble is removed.
