@@ -135,6 +135,10 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 | **Widget** | A widget such as the separate [To-do list](#to-do-lists). A downloaded `.lunawidget` file appears here by itself, marked **New** until you hover it; **Add** installs it and moves the download to the Recycle Bin, so one copy remains. A newer download shows **Update** in the gallery and above **Remove** in the widget bubble's Settings card. Updating keeps your saved files in place. |
 | **Make your own** | Choose a project and continue in a new chat with an unsent draft request; attach files there if needed. **Create a custom website bubble…** and **Create a custom app bubble…** under Website and App use the same flow instead of adding a shortcut. The widget lives in its own kind folder: the how-to the agent reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
 
+- **YouTube Music:** Choose **Website** and enter `https://music.youtube.com/` to use
+  Luna's built-in player. **Spotify:** Choose **Website** and enter
+  `https://open.spotify.com/` to open it in your browser, or choose **App** and enter
+  `Spotify` if the desktop app is installed. Neither needs a widget download.
 - Bubbles take their app's or site's own icon, redrawn in Luna's white line style. A list's
   bubble shows how many are left on it.
 - Settings → Bubbles shows her menu as one grid: Chat, Settings and your active bubbles
@@ -154,7 +158,10 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 
 ## To-do lists
 
-To-do is a separate widget, not installed by Luna. [Download `todo.lunawidget`](https://github.com/tinkering-mosslax/Luna-widgets/releases/download/todo-v15/todo.lunawidget), then open **Settings → Bubbles → +**: it's listed there, marked **New**, ready to add. Existing local copies and lists are kept in place.
+To-do is a separate add-on from [Luna Widgets](https://github.com/tinkering-mosslax/Luna-widgets).
+[Download `todo.lunawidget`](https://github.com/tinkering-mosslax/Luna-widgets/releases/download/todo-v15/todo.lunawidget)
+to Downloads, then open **Settings → Bubbles → +** and choose **To-do list → Add**.
+Existing local copies and lists are kept in place.
 
 A to-do list is a plain Markdown checklist (in `Documents\Luna`), so you, an editor and
 your agents can all change it, and Luna's list follows along.
