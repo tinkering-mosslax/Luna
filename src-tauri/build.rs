@@ -34,6 +34,7 @@ const COMMANDS: &[&str] = &[
     "widget_state",
     "widget_icon",
     "widget_launch",
+    "find_app",
     "list_kinds",
     "bubble_looks",
     "widget_read",

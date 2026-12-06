@@ -29,7 +29,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(120);
   }
   const n = await p.$$eval('#menu-row .mb:not(.add)', (l) => l.length);
-  check('it takes six (nine in her menu with Chat, Orca and Settings)', n === 9, n);
+  check('it takes six (eight in her menu with Chat and Settings)', n === 8, n);
   check('and then says she is full, with no + any more', (await cap()).startsWith("That's the most she can hold") && !(await p.$('#menu-row .mb.add')), await cap());
   const saved = await p.evaluate(() => (window.__calls || []).filter((c) => c[0] === 'save_settings' && c[1].settings.shortcuts).pop()[1].settings.shortcuts.length);
   check('all six are kept', saved === 6, saved);

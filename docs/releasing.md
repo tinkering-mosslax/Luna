@@ -20,14 +20,16 @@ an installer. Publishing is separate from merging; keep previous releases availa
 2. Bump the version in [`src-tauri/Cargo.toml`](../src-tauri/Cargo.toml) and
    [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json), and update the root Luna
    package version in [`src-tauri/Cargo.lock`](../src-tauri/Cargo.lock). Use that
-   version in the Git tag (for example, `v0.1.1`). If a built-in bubble changed,
-   also raise its own `kind.json` version; the app version alone does not replace a
-   widget already installed in the user's kinds folder. For the to-do widget,
-   the Rust upgrade test starts from a copy of the previous manifest and a stale
-   page in a temporary folder, then checks which page is served after installation.
+   version in the Git tag (for example, `v0.1.1`). Optional widget packages are
+   versioned and distributed separately. Do not put them in the app ZIP. The Rust
+   startup test checks that Luna neither installs widgets nor changes existing widget files.
 3. Run the Rust tests (`cargo test --locked` from `src-tauri`) and the full
    [browser suite](../tests/ui/README.md) on the release commit. Passing PR checks
-   don't replace release-package or Windows desktop verification. Build the Windows x64 executable using the
+   don't replace release-package or Windows desktop verification. On Windows, check
+   fresh and upgraded profiles (including previously hidden Chat), removing all
+   optional bubbles, missing-kind recovery, native reply hover near a
+   screen edge, and ordinary app shortcut launching. Retest standalone To-do with
+   `LUNA_TEST_KINDS` if releasing it alongside the app. Build the Windows x64 executable using the
    [README's build instructions](../README.md#building). On a memory-constrained
    machine, `-j 1` runs one build job at a time; keep temporary build output on a
    drive with room. Use separate checkouts for the browser tests and the Windows build:

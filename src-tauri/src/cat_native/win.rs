@@ -103,14 +103,12 @@ pub struct Shared {
     frantic_req: Mutex<Option<bool>>,
     hop_req: Mutex<bool>,
     farewell_req: Mutex<Option<String>>,
-    /// Extra bubbles you added in Settings (after Chat, Orca and Settings).
+    /// Extra bubbles you added in Settings (after Chat and Settings).
     shortcuts: Mutex<Vec<ShortcutBubble>>,
     /// How many are left to do on each of yours that keeps a list (0: none, or no list).
     left: Mutex<Vec<u32>>,
     /// The order her menu bubbles sit in (yours, saved).
     menu_order: Mutex<Vec<usize>>,
-    /// Bubbles you took out of her menu (item numbers: 0 Chat, 1 Orca).
-    hidden_bubbles: Mutex<Vec<usize>>,
     /// Her goodbye has finished (she's walked off and faded out).
     gone: std::sync::atomic::AtomicBool,
     /// Ask Luna to show her three-bubble menu (e.g. "back" from the chat).
@@ -125,8 +123,6 @@ pub struct Shared {
     theme: AtomicU8,
     /// Where her menu's bubbles are while it's out (centre and radius, screen px).
     menu_spots: Mutex<Vec<(f64, f64, f64)>>,
-    /// Orca's program, whose own icon goes on the middle bubble.
-    orca_exe: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Shared {
@@ -157,7 +153,7 @@ impl Shared {
         }
         self.wake();
     }
-    /// Show the Chat / Orca / Settings bubbles around Luna.
+    /// Show the Chat / Settings and local bubbles around Luna.
     pub fn show_menu(&self) {
         if let Ok(mut m) = self.menu_req.lock() {
             *m = true;
@@ -186,11 +182,6 @@ impl Shared {
         }
         self.bubble_hwnd.store(hwnd, Ordering::SeqCst);
         self.wake();
-    }
-    pub fn set_orca_exe(&self, exe: std::path::PathBuf) {
-        if let Ok(mut o) = self.orca_exe.lock() {
-            *o = Some(exe);
-        }
     }
     pub fn sync_unread(&self, unread: Vec<u64>) {
         if let Ok(mut replies) = self.replies.lock() {
@@ -225,11 +216,6 @@ impl Shared {
         let changed = self.left.lock().map(|mut l| std::mem::replace(&mut *l, left.clone()) != left).unwrap_or(false);
         if changed {
             self.wake();
-        }
-    }
-    pub fn set_hidden_bubbles(&self, hidden: Vec<usize>) {
-        if let Ok(mut h) = self.hidden_bubbles.lock() {
-            *h = hidden;
         }
     }
     pub fn set_menu_order(&self, order: Vec<usize>) {
@@ -322,7 +308,7 @@ pub struct Handlers {
     /// Put down somewhere after being carried: where.
     pub on_dropped: Box<dyn Fn(i32, i32) + Send + Sync>,
     pub on_moment: Box<dyn Fn(Moment) + Send + Sync>,
-    /// A bubble in her menu was clicked: 0 chat, 1 Orca, 2 settings.
+    /// A bubble in her menu was clicked: 0 chat, 1 settings.
     pub on_menu: Box<dyn Fn(usize) + Send + Sync>,
     /// The menu bubbles were rearranged: their new order, left to right.
     pub on_reorder: Box<dyn Fn(Vec<usize>) + Send + Sync>,
@@ -333,7 +319,7 @@ pub struct Handlers {
     pub on_files: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
 
-/// The three bubbles that pop out of Luna when you click her.
+/// The menu bubbles that pop out of Luna when you click her.
 struct Menu {
     since: Instant,
     closing: Option<Instant>,
@@ -394,7 +380,6 @@ pub struct ShortcutBubble {
 
 /// The menu bubbles' diameter (at 100% scale): small enough to feel like part of her.
 const MENU_D: f64 = 30.0;
-
 
 struct Bubble {
     text: String,
@@ -521,8 +506,8 @@ struct State {
     /// It's being pressed (it dips a little, like her menu bubbles).
     status_pressed: Option<Status>,
     status_press_at: (i32, i32),
-    /// The pointer is on it.
-    status_hover: bool,
+    /// The pointer is on it: where it came in (a preview fits to that point once per hover).
+    status_hover: Option<(f64, f64)>,
     /// Where Luna was drawn (x, y, w, h), for telling her apart from her menu.
     cat_box: (i32, i32, i32, i32),
     /// The mouse is being tracked for WM_MOUSELEAVE.
@@ -531,8 +516,6 @@ struct State {
     /// Which side of her the window she carries (her chat, a site's page) is on, if any:
     /// her menu comes out on the other side, so it never covers it.
     carried_above: Option<bool>,
-    /// Orca's app icon (straight RGBA), loaded the first time the menu shows.
-    orca_icon: Option<Option<Image>>,
     /// Icons of the apps in your own bubbles.
     app_icons: Vec<(std::path::PathBuf, Option<Image>)>,
     was_chat_open: bool,
@@ -948,10 +931,6 @@ impl State {
         if self.menu.as_ref().map(|m| m.closing.is_none()).unwrap_or(false) {
             return;
         }
-        if self.orca_icon.is_none() {
-            let exe = self.shared.orca_exe.lock().ok().and_then(|o| o.clone());
-            self.orca_icon = Some(exe.and_then(|e| app_icon(&e)));
-        }
         let cb = self.cb.clone();
         std::thread::spawn(move || (cb.on_menu)(99));
         let extra = self.shared.shortcuts.lock().map(|s| s.clone()).unwrap_or_default();
@@ -963,11 +942,9 @@ impl State {
                 }
             }
         }
-        let n = 3 + extra.len();
+        let n = 2 + extra.len();
         let saved = self.shared.menu_order.lock().map(|o| o.clone()).unwrap_or_default();
-        // bubbles you took out of her menu (Chat or Orca) don't come out
-        let hidden = self.shared.hidden_bubbles.lock().map(|h| h.clone()).unwrap_or_default();
-        let order: Vec<usize> = menu_order(&saved, n).into_iter().filter(|i| !hidden.contains(i)).collect();
+        let order = menu_order(&saved, n);
         let mut slot = vec![0.0; n];
         for (place, &item) in order.iter().enumerate() {
             slot[item] = place as f64;
@@ -1034,7 +1011,7 @@ impl State {
         if !self.menu_open() {
             return None;
         }
-        self.menu_hits.iter().position(|(cx, cy, r)| (x as f64 - cx).hypot(y as f64 - cy) <= r + 2.0)
+        self.menu_hits.iter().position(|(cx, cy, r)| has_geometry(*cx, *cy, *r) && (x as f64 - cx).hypot(y as f64 - cy) <= r + 2.0)
     }
 
     fn update_shown(&mut self) {
@@ -1055,7 +1032,7 @@ impl State {
             self.dragging = false;
             self.pressed = None;
             self.status_pressed = None;
-            self.status_hover = false;
+            self.status_hover = None;
             self.status_hit = None;
             self.status_target = None;
             if let Ok(mut replies) = self.shared.replies.lock() {
@@ -1160,7 +1137,7 @@ impl State {
             let (x, y, w, h) = self.cat_box;
             let (mut l, mut t, mut r, mut b) = (x as f64, y as f64, (x + w) as f64, (y + h) as f64);
             for (cx, cy, rad) in &self.menu_hits {
-                if *cx > -1e8 {
+                if has_geometry(*cx, *cy, *rad) {
                     l = l.min(cx - rad);
                     t = t.min(cy - rad);
                     r = r.max(cx + rad);
@@ -1451,7 +1428,7 @@ impl State {
         let (reply, unread, grouped) = self.shared.replies.lock().map(|mut replies| {
             let count = replies.unread_count();
             let reply = if self.leaving.is_none() {
-                replies.advance(now, self.inputs.waiting, self.status_hover, self.status_pressed.is_some()).cloned()
+                replies.advance(now, self.inputs.waiting, self.status_hover.is_some(), self.status_pressed.is_some()).cloned()
             } else { None };
             (reply, count, replies.grouped())
         }).unwrap_or_default();
@@ -1477,7 +1454,7 @@ impl State {
         let spoken = self.bubble.as_ref().filter(|_| !working_dots && !notification);
         let is_spoken = update_age.is_some() || spoken.is_some();
         let target = if update_age.is_some() { Some(Status::Update) } else { status };
-        let on_status = self.status_hover && target.is_some();
+        let on_status = self.status_hover.is_some() && target.is_some();
         // (never over her open chat)
         let hover_ok = self.leaving.is_none() && self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
         let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
@@ -1624,11 +1601,8 @@ impl State {
 
         let text_mask = ink.as_ref().and_then(BubbleInk::text).and_then(|text| self.glyphs(text, 13.0, 400));
         let (tw, th) = text_mask.as_ref().map(|g| (g.1 as f64, g.2 as f64)).unwrap_or((1.0, 1.0));
-        let hover_point = if on_status && !is_spoken && matches!(ink, Some(BubbleInk::Words(_))) {
-            let mut pt = POINT { x: 0, y: 0 };
-            (unsafe { GetCursorPos(&mut pt) } != 0 && self.on_status(pt.x, pt.y))
-                .then_some((pt.x as f64, pt.y as f64))
-        } else { None };
+        // Fit to the point where hover began, not to each subsequent pointer move.
+        let hover_anchor = self.status_hover.filter(|_| on_status && !is_spoken && matches!(ink, Some(BubbleInk::Words(_))));
         let mut shape = over.as_ref().map(|o| {
             let (rise, opacity) = match o {
                 _ if morph.is_some() => (0.0, 1.0),
@@ -1663,9 +1637,7 @@ impl State {
             let toward = if sh.tip.1 < sh.y { -1.0 } else { 1.0 };
             sh.y += toward * (rise - press);
             sh.tip.1 += toward * (rise - press);
-            if let Some(point) = hover_point {
-                sh.keep_pointer_inside(point, self.area);
-            }
+            if let Some(point) = hover_anchor { sh.keep_pointer_inside(point, self.area); }
             sh
         });
         let mut mix = 1.0;
@@ -1673,9 +1645,6 @@ impl State {
             let progress = (now - m.since).as_secs_f64() / STATUS_MORPH_TIME;
             if progress < 1.0 {
                 (*sh, mix) = m.from.status_morph(*sh, progress, self.area);
-                if let Some(point) = hover_point {
-                    sh.keep_pointer_inside(point, self.area);
-                }
             } else {
                 morph = None;
             }
@@ -1709,7 +1678,7 @@ impl State {
             let mut settled = true;
             for i in 0..m.hov.len() {
                 let target = match (hits.get(i), m.closing) {
-                    (Some(&(cx_, cy_, r)), None) => {
+                    (Some(&(cx_, cy_, r)), None) if has_geometry(cx_, cy_, r) => {
                         let d = ((pt.x as f64 - cx_).hypot(pt.y as f64 - cy_) - r * 0.55).max(0.0);
                         (-(d / (r * 1.2)).powi(2)).exp()
                     }
@@ -1722,7 +1691,7 @@ impl State {
                     settled = false;
                 }
                 // slide toward its place in the row (the others make room for a held one)
-                let place = m.order.iter().position(|&x| x == i).unwrap_or(i) as f64;
+                let Some(place) = m.order.iter().position(|&x| x == i).map(|p| p as f64) else { continue; };
                 let ks = if self.reduced_motion { 1.0 } else { 1.0 - (-dt * 18.0).exp() };
                 m.slot[i] += (place - m.slot[i]) * ks;
                 if (place - m.slot[i]).abs() > 0.002 {
@@ -1773,7 +1742,8 @@ impl State {
                 // its place in the row (sliding, if the row is being rearranged)
                 let s = m.slot[i];
                 let Some(place) = m.order.iter().position(|&x| x == i) else {
-                    // not in her menu: nowhere, so it can't be seen or clicked
+                    // not in her order (the set changed while the menu was out): nowhere, so it
+                    // can't be seen, clicked or widen the window (see `has_geometry`)
                     btns.push(Btn { cx: -1e9, cy: -1e9, r: 0.0, scale: 0.0, opacity: 0.0, hov: 0.0 });
                     continue;
                 };
@@ -1850,7 +1820,7 @@ impl State {
         if !btns.is_empty() {
             let m = 16.0 * dpi;
             let label_room = 34.0 * dpi;
-            for b in &btns {
+            for b in btns.iter().filter(|b| has_geometry(b.cx, b.cy, b.r)) {
                 let r = b.r * 1.1;
                 left = left.min((b.cx - r - m - 30.0 * dpi).floor() as i32);
                 right = right.max((b.cx + r + m + 30.0 * dpi).ceil() as i32);
@@ -1974,20 +1944,14 @@ impl State {
                 };
                 sh.lift = b.hov;
                 sh.paint(&mut cv, &theme);
-                let extra = self.menu.as_ref().and_then(|m| m.extra.get(i.wrapping_sub(3))).cloned();
+                let extra = self.menu.as_ref().and_then(|m| m.extra.get(i.wrapping_sub(2))).cloned();
                 let icon = match i {
                     0 => Icon::Chat,
-                    1 => Icon::Orca,
-                    2 => Icon::Settings,
+                    1 => Icon::Settings,
                     _ => extra.as_ref().map(|e| e.icon).unwrap_or(Icon::Open),
                 };
                 let own = |p: &std::path::PathBuf| self.app_icons.iter().find(|(x, _)| x == p).and_then(|(_, i)| i.as_ref());
-                let image = match (&icon, &extra) {
-                    // Orca's own app icon, straight from your Orca install
-                    (Icon::Orca, _) => self.orca_icon.as_ref().and_then(|o| o.as_ref()),
-                    (_, Some(e)) => e.picture.as_ref().and_then(own).or_else(|| e.exe.as_ref().and_then(own)),
-                    _ => None,
-                };
+                let image = extra.as_ref().and_then(|e| e.picture.as_ref().and_then(own).or_else(|| e.exe.as_ref().and_then(own)));
                 let color = theme.ink;
                 match image {
                     Some(im) => paint_image(&mut cv, im, b.cx - dx, b.cy - dy, 18.0 * dpi * b.scale, b.opacity),
@@ -1999,7 +1963,7 @@ impl State {
                     paint_dot(&mut cv, bx, by, 3.7 * dpi * b.scale, theme.surface, b.opacity);
                     paint_dot(&mut cv, bx, by, 2.8 * dpi * b.scale, col, b.opacity);
                 }
-                if let Some(n) = i.checked_sub(3).and_then(|k| to_do.get(k)).copied().filter(|&n| n > 0) {
+                if let Some(n) = i.checked_sub(2).and_then(|k| to_do.get(k)).copied().filter(|&n| n > 0) {
                     let h = 11.0 * dpi * b.scale;
                     let label = if n > 9 { "9+".to_string() } else { n.to_string() };
                     if let Some(m) = crate::text::render(&label, h * 0.74, 100.0 * dpi) {
@@ -2144,8 +2108,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         m.last_active = now;
                     }
                     let on_status = s.on_status(pt.x, pt.y);
-                    if on_status != s.status_hover {
-                        s.status_hover = on_status;
+                    if on_status != s.status_hover.is_some() {
+                        s.status_hover = on_status.then_some((pt.x as f64, pt.y as f64));
                         s.last_key = None;
                     }
                     let (x, y, w, h) = s.cat_box;
@@ -2264,7 +2228,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         // the chat is open: clicking her brings it back to front, never closes it
                         Some((true, (0, 0), s.cb.clone()))
                     } else {
-                        // otherwise her three bubbles pop out (or tuck away)
+                        // otherwise her menu bubbles pop out (or tuck away)
                         if s.menu_open() {
                             s.close_menu(now);
                         } else {
@@ -2324,7 +2288,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSELEAVE => {
             with_state(|s| {
                 s.tracking = false;
-                s.status_hover = false;
+                s.status_hover = None;
                 s.last_key = None;
                 s.brain.set_hover(false, now);
                 if let Some(m) = s.menu.as_mut() {
@@ -2367,7 +2331,6 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         shortcuts: Mutex::new(Vec::new()),
         left: Mutex::new(Vec::new()),
         menu_order: Mutex::new(Vec::new()),
-        hidden_bubbles: Mutex::new(Vec::new()),
         gone: std::sync::atomic::AtomicBool::new(false),
         menu_req: Mutex::new(false),
         bubble_hwnd: AtomicIsize::new(0),
@@ -2375,7 +2338,6 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         chat_attached: std::sync::atomic::AtomicBool::new(false),
         theme: AtomicU8::new(0),
         menu_spots: Mutex::new(vec![]),
-        orca_exe: Mutex::new(None),
     });
     let cb = Arc::new(handlers);
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
@@ -2466,12 +2428,11 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
                 status_visual: None,
                 status_pressed: None,
                 status_press_at: (0, 0),
-                status_hover: false,
+                status_hover: None,
                 cat_box: (0, 0, 0, 0),
                 tracking: false,
                 bubble_last: (0, 0, 0),
                 carried_above: None,
-                orca_icon: None,
                 app_icons: Vec::new(),
                 was_chat_open: false,
                 leaving: None,

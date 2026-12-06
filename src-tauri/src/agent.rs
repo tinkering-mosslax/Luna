@@ -765,21 +765,6 @@ impl Agent {
         lock(&self.inner).chats.values().any(|c| c.busy && c.sel.agent == agent && c.sel.conversation == id)
     }
 
-    /// Start the chat on screen afresh in the same conversation, its agent stopped (as when
-    /// it's handed over to Orca).
-    pub fn reopen(self: &Arc<Self>) {
-        let mut g = lock(&self.inner);
-        g.leave();
-        let shown = g.shown;
-        let mut chat = Chat::new(g.sel.clone());
-        chat.listed = g.listed;
-        chat.saved_title = g.saved_title.clone();
-        self.stop_chat(&mut g, shown);
-        g.chats.insert(shown, chat);
-        self.open_conversation(&mut g);
-        self.emit_status(&g);
-    }
-
     fn close(self: &Arc<Self>, g: &mut Inner, chat: u64) {
         if chat == g.shown {
             let sel = Selection { conversation: String::new(), ..g.sel.clone() };

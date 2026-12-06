@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680" font-family="Manrope, 'Segoe UI', sans-serif">
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#626269"/></marker></defs>
+<rect width="1280" height="680" fill="#ffffff"/>
+<text x="30" y="40" font-size="20" font-weight="700" fill="#1c1c21">Luna architecture</text>
+<text x="30" y="60" font-size="12" fill="#626269">Drawn by tools/architecture-diagram.js. Update it with every architecture change (see AGENTS.md).</text>
+<rect x="16" y="74" width="328" height="580" rx="14" fill="#fafafc" stroke="#d8d8de"/>
+<text x="30" y="96" font-size="12" font-weight="700" letter-spacing="0.06em" fill="#626269">ON SCREEN</text>
+<rect x="456" y="74" width="328" height="580" rx="14" fill="#fafafc" stroke="#d8d8de"/>
+<text x="470" y="96" font-size="12" font-weight="700" letter-spacing="0.06em" fill="#626269">RUST HOST (SRC-TAURI/SRC)</text>
+<text x="470" y="642" font-size="11" fill="#626269">lib.rs routes every command and event to these modules.</text>
+<rect x="936" y="74" width="328" height="580" rx="14" fill="#fafafc" stroke="#d8d8de"/>
+<text x="950" y="96" font-size="12" font-weight="700" letter-spacing="0.06em" fill="#626269">OUTSIDE LUNA</text>
+<polyline points="330,140 470,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="356.8" y="131" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="144" font-size="11" text-anchor="middle" fill="#626269">menu, status</text>
+<polyline points="330,252 470,155" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="344.4" y="194.5" width="111.2" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="207.5" font-size="11" text-anchor="middle" fill="#626269">commands, events</text>
+<polyline points="180,334 180,282" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="133.7" y="299" width="92.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="180" y="312" font-size="11" text-anchor="middle" fill="#626269">luna.* bridge</text>
+<polyline points="770,140 950,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="823" y="131" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="144" font-size="11" text-anchor="middle" fill="#626269">save, load</text>
+<polyline points="770,252 950,252" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="804.4" y="243" width="111.2" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="256" font-size="11" text-anchor="middle" fill="#626269">prompts, replies</text>
+<polyline points="770,352 950,352" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<rect x="816.8" y="343" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="356" font-size="11" text-anchor="middle" fill="#626269">open, launch</text>
+<polyline points="620,394 620,446" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<rect x="576.8" y="411" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="620" y="424" font-size="11" text-anchor="middle" fill="#626269">which widget</text>
+<polyline points="770,464 950,464" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<rect x="826.1" y="455" width="67.80000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="468" font-size="11" text-anchor="middle" fill="#626269">read only</text>
+<polyline points="770,576 950,576" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<rect x="823" y="567" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="580" font-size="11" text-anchor="middle" fill="#626269">checklists</text>
+<polyline points="770,379 915,379 915,603 950,603" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="881.1" y="523" width="67.80000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="915" y="536" font-size="11" text-anchor="middle" fill="#626269">kept file</text>
+<rect x="30" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="44" y="131" font-size="14" font-weight="700" fill="#1c1c21">Luna on the desktop</text>
+<text x="44" y="146" font-size="12" fill="#626269">cat_native/: her sprite, menu,</text>
+<text x="44" y="161" font-size="12" fill="#626269">reply previews; Win32 window</text>
+<rect x="30" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="44" y="243" font-size="14" font-weight="700" fill="#1c1c21">Chat and Settings</text>
+<text x="44" y="258" font-size="12" fill="#626269">ui/chat.js, chat.html, chat.css</text>
+<text x="44" y="273" font-size="12" fill="#626269">one WebView panel beside her</text>
+<rect x="30" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="44" y="355" font-size="14" font-weight="700" fill="#1c1c21">Widget page</text>
+<text x="44" y="370" font-size="12" fill="#626269">a kind's view.html in a sealed</text>
+<text x="44" y="385" font-size="12" fill="#626269">iframe, with ui/kinds/kit.js</text>
+<rect x="470" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="131" font-size="14" font-weight="700" fill="#1c1c21">lib.rs + config.rs</text>
+<text x="484" y="146" font-size="12" fill="#626269">startup, commands, tray;</text>
+<text x="484" y="161" font-size="12" fill="#626269">settings and shortcut lists</text>
+<rect x="470" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs</text>
+<text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals,</text>
+<text x="484" y="273" font-size="12" fill="#626269">Open chats (agent/acp.rs)</text>
+<rect x="470" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="355" font-size="14" font-weight="700" fill="#1c1c21">widget_host.rs + widgets.rs</text>
+<text x="484" y="370" font-size="12" fill="#626269">what a bubble is, and opening it;</text>
+<text x="484" y="385" font-size="12" fill="#626269">file bridge by kind + target</text>
+<rect x="470" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="467" font-size="14" font-weight="700" fill="#1c1c21">kinds.rs</text>
+<text x="484" y="482" font-size="12" fill="#626269">finds usable widget folders,</text>
+<text x="484" y="497" font-size="12" fill="#626269">serves their sealed pages</text>
+<rect x="470" y="558" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="579" font-size="14" font-weight="700" fill="#1c1c21">reminders.rs</text>
+<text x="484" y="594" font-size="12" fill="#626269">times on checklists;</text>
+<text x="484" y="609" font-size="12" fill="#626269">Due and the to-do count</text>
+<rect x="950" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="131" font-size="14" font-weight="700" fill="#1c1c21">config.json</text>
+<text x="964" y="146" font-size="12" fill="#626269">%APPDATA%\luna: settings, shortcuts,</text>
+<text x="964" y="161" font-size="12" fill="#626269">archived shortcuts, hidden kinds</text>
+<rect x="950" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="243" font-size="14" font-weight="700" fill="#1c1c21">Agent programs</text>
+<text x="964" y="258" font-size="12" fill="#626269">Pi, Claude Code, ACP agents</text>
+<text x="964" y="273" font-size="12" fill="#626269">(stdin/stdout, ACP)</text>
+<rect x="950" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="355" font-size="14" font-weight="700" fill="#1c1c21">Browser and apps</text>
+<text x="964" y="370" font-size="12" fill="#626269">websites open in the browser;</text>
+<text x="964" y="385" font-size="12" fill="#626269">apps launch directly</text>
+<rect x="950" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="467" font-size="14" font-weight="700" fill="#1c1c21">%APPDATA%\luna\kinds</text>
+<text x="964" y="482" font-size="12" fill="#626269">one folder per widget:</text>
+<text x="964" y="497" font-size="12" fill="#626269">kind.json, view.html, icon.png</text>
+<rect x="950" y="558" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="579" font-size="14" font-weight="700" fill="#1c1c21">Documents\Luna</text>
+<text x="964" y="594" font-size="12" fill="#626269">each bubble's kept file</text>
+<text x="964" y="609" font-size="12" fill="#626269">(a checklist, notes, ...)</text>
+</svg>

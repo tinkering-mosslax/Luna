@@ -7,9 +7,10 @@ use super::*;
 use widgets::{resolve_shortcut, widget_of, TargetKind};
 
 /// How a bubble you added looks in her menu: its own picture (a site's icon, an app's, a
-/// kind's), or one of hers (a globe, "open") until it has one.
+/// kind's), or one of hers (a globe, "open") until it has one. `fetch`: download a missing
+/// site icon (active bubbles only).
 #[cfg(windows)]
-fn bubble_look(app: &AppHandle, s: &config::Shortcut) -> cat_native::ShortcutBubble {
+fn bubble_look(app: &AppHandle, s: &config::Shortcut, fetch: bool) -> cat_native::ShortcutBubble {
     use cat_native::{Icon, ShortcutBubble};
     // a kind: its icon.png (see kinds.rs)
     if !s.kind.is_empty() {
@@ -21,7 +22,7 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut) -> cat_native::ShortcutBub
         // a site: its own icon (fetched the first time), a globe until it arrives
         TargetKind::Web(url) => {
             let picture = widgets::icon_path(&url).filter(|p| p.is_file());
-            if picture.is_none() {
+            if fetch && picture.is_none() {
                 fetch_icon_later(app, &url);
             }
             ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
@@ -30,15 +31,28 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut) -> cat_native::ShortcutBub
     }
 }
 
-/// Hand Luna the bubbles you added (and the apps whose icons to show on them).
+/// Hand Luna the bubbles you added (and the apps whose icons to show on them). Only active
+/// shortcuts reach her menu; a site window whose bubble is no longer active is closed and
+/// its cached state dropped.
 #[allow(unused_variables)]
 pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     let list = &cfg.shortcuts;
+    let active_sites = list.iter().filter_map(|sc| match widget_of(sc) {
+        widgets::Widget::Web { url } => Some(widgets::web_label(&url)),
+        _ => None,
+    }).collect::<Vec<_>>();
+    for (label, window) in app.windows() {
+        if label.starts_with("web-") && !active_sites.contains(&label) {
+            let _ = window.close();
+            if let Ok(mut states) = WIDGET_STATE.lock() {
+                if let Some(states) = states.as_mut() { states.remove(&label); }
+            }
+        }
+    }
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
-        n.set_shortcuts(list.iter().map(|s| bubble_look(app, s)).collect());
+        n.set_shortcuts(list.iter().map(|s| bubble_look(app, s, true)).collect());
         n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
-        n.set_hidden_bubbles(cfg.hidden_bubbles.iter().filter_map(|k| match k.as_str() { "chat" => Some(0), "orca" => Some(1), _ => None }).collect());
         // (what's left on each list, for her menu bubbles: counted afresh for the new set)
         let app = app.clone();
         std::thread::spawn(move || reminders::check(&app));
@@ -56,46 +70,31 @@ pub(crate) fn sync_theme(app: &AppHandle, cfg: &Config) {
     }
 }
 
-/// Her bubbles as Settings shows them, looking as they do in her menu: for each of yours,
-/// its glyph (her line-style picture of it, a PNG) or, until it has one, which of hers it
-/// shows ("globe", "open"); and Orca's glyph, from its own icon.
+/// Her bubbles as Settings shows them, looking as they do in her menu: for each active
+/// (`yours`) and removed (`removed`) shortcut, its glyph (her line-style picture of it, a
+/// PNG) or, until it has one, which of hers it shows ("globe", "open"). Removed sites use
+/// only an icon already saved; nothing is fetched for them.
 #[tauri::command]
 pub(crate) fn bubble_looks(app: AppHandle) -> serde_json::Value {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
-    #[cfg(windows)]
-    {
-        use cat_native::Icon;
-        let glyph = |b: &cat_native::ShortcutBubble| cat_native::glyph_of(b).and_then(|(px, w, h)| png_data_url(&px, w, h));
-        let yours: Vec<serde_json::Value> = cfg
-            .shortcuts
-            .iter()
-            .map(|s| {
-                let look = bubble_look(&app, s);
-                let icon = match look.icon {
-                    Icon::Globe => "globe",
-                    _ => "open",
-                };
-                json!({ "icon": icon, "glyph": glyph(&look) })
-            })
-            .collect();
-        let orca = util::find_orca(&cfg.orca_path).0.and_then(|exe| glyph(&cat_native::ShortcutBubble { exe: Some(exe), ..Default::default() }));
-        json!({ "yours": yours, "orca": orca })
-    }
-    #[cfg(not(windows))]
-    {
-        let yours: Vec<serde_json::Value> = cfg
-            .shortcuts
-            .iter()
-            .map(|s| {
-                let icon = match resolve_shortcut(s) {
-                    TargetKind::Web(_) => "globe",
-                    _ => "open",
-                };
-                json!({ "icon": if s.kind.is_empty() { icon } else { "open" }, "glyph": null })
-            })
-            .collect();
-        json!({ "yours": yours, "orca": null })
-    }
+    let look_for = |s: &config::Shortcut, fetch: bool| {
+        #[cfg(windows)]
+        {
+            let look = bubble_look(&app, s, fetch);
+            let icon = if matches!(look.icon, cat_native::Icon::Globe) { "globe" } else { "open" };
+            let glyph = cat_native::glyph_of(&look).and_then(|(px, w, h)| png_data_url(&px, w, h));
+            json!({ "icon": icon, "glyph": glyph })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fetch;
+            let icon = if s.kind.is_empty() && matches!(resolve_shortcut(s), TargetKind::Web(_)) { "globe" } else { "open" };
+            json!({ "icon": icon, "glyph": null })
+        }
+    };
+    let yours: Vec<_> = cfg.shortcuts.iter().map(|s| look_for(s, true)).collect();
+    let removed: Vec<_> = cfg.archived_shortcuts.iter().map(|s| look_for(s, false)).collect();
+    json!({ "yours": yours, "removed": removed })
 }
 
 /// A glyph (white marks on clear) as a picture the page can show.
@@ -139,9 +138,17 @@ fn fetch_icon_later(app: &AppHandle, url: &str) {
     });
 }
 
-/// Open one of the bubbles you added.
-pub(crate) fn open_shortcut(app: &AppHandle, k: usize) {
-    let Some(sc) = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned()) else { return };
+/// Validate an App entry before Settings saves it.
+#[tauri::command]
+pub(crate) async fn find_app(input: String) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        widgets::find_app(&input).map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| "I couldn't find that app. Check its Start menu name or enter the full path to its .exe or .lnk.".into())
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Open a resolved shortcut, reporting failures through Luna without opening a panel.
+pub(crate) fn open_shortcut(app: &AppHandle, sc: &config::Shortcut) {
     let t = sc.target.trim().trim_matches('"').to_string();
     let result = if !sc.kind.is_empty() {
         // a kind: its file, in whatever you open it with (there from the start, if need be)
@@ -151,7 +158,7 @@ pub(crate) fn open_shortcut(app: &AppHandle, k: usize) {
         }
         util::open_with_windows(path)
     } else {
-        match resolve_shortcut(&sc) {
+        match resolve_shortcut(sc) {
             TargetKind::App(exe) => {
                 let mut c = std::process::Command::new(&exe);
                 if let Some(dir) = exe.parent() {
@@ -159,8 +166,9 @@ pub(crate) fn open_shortcut(app: &AppHandle, k: usize) {
                 }
                 c.spawn().map(|_| ()).map_err(|e| e.to_string())
             }
-            TargetKind::Installed(lnk) => util::open_with_windows(lnk),
-            TargetKind::Web(url) => util::open_with_windows(url),
+            TargetKind::Installed(lnk) if lnk.is_file() => util::open_with_windows(lnk),
+            TargetKind::Installed(_) => Err("The app shortcut no longer exists.".into()),
+            TargetKind::Web(url) => open_link(url),
             _ => util::open_with_windows(&t),
         }
     };
@@ -582,20 +590,22 @@ fn kind_glyph(id: &str) -> Option<String> {
     }
 }
 
-/// The file bubble `index` keeps (it must be a kind: a link's target is never read here).
-fn kept_file(app: &AppHandle, index: usize) -> R<std::path::PathBuf> {
-    let sc = shortcut_at(app, index).ok_or("That bubble was removed.")?;
-    match widget_of(&sc) {
-        widgets::Widget::Kind { path, .. } => Ok(path.into()),
-        _ => Err("Not a kind of bubble".into()),
+/// Resolve the mounted kind's exact kept file; an index can move when another bubble is removed.
+fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf, bool)> {
+    let agent = app.state::<SharedAgent>();
+    let g = lock(&agent.inner);
+    if kind.is_empty() || !g.cfg.shortcuts.iter().any(|s| s.kind == kind && s.target == target) {
+        return Err("That bubble was removed.".into());
     }
+    drop(g);
+    let manifest = kinds::find(kind).ok_or("That kind of bubble isn't there any more.")?;
+    Ok((target.into(), manifest.reminders == "checklist"))
 }
 
 /// A kind's page reading its bubble's file.
 #[tauri::command]
-pub(crate) fn widget_read(app: AppHandle, index: usize) -> R<kinds::Kept> {
-    let path = kept_file(&app, index)?;
-    let checklist = shortcut_at(&app, index).and_then(|sc| kinds::find(&sc.kind)).is_some_and(|k| k.reminders == "checklist");
+pub(crate) fn widget_read(app: AppHandle, kind: String, target: String) -> R<kinds::Kept> {
+    let (path, checklist) = kept_file(&app, &kind, &target)?;
     if checklist {
         reminders::today(&path)
     } else {
@@ -605,8 +615,9 @@ pub(crate) fn widget_read(app: AppHandle, index: usize) -> R<kinds::Kept> {
 
 /// ...saving it (its new stamp).
 #[tauri::command]
-pub(crate) fn widget_write(app: AppHandle, index: usize, text: String) -> R<u64> {
-    let stamp = kinds::keep(&kept_file(&app, index)?, &text)?;
+pub(crate) fn widget_write(app: AppHandle, kind: String, target: String, text: String) -> R<u64> {
+    let (path, _) = kept_file(&app, &kind, &target)?;
+    let stamp = kinds::keep(&path, &text)?;
     // ticked off, or given a time: Luna's reminders know at once
     std::thread::spawn(move || reminders::check(&app));
     Ok(stamp)
@@ -614,8 +625,9 @@ pub(crate) fn widget_write(app: AppHandle, index: usize, text: String) -> R<u64>
 
 /// ...and whether it has changed elsewhere since (its stamp now).
 #[tauri::command]
-pub(crate) fn widget_stamp(app: AppHandle, index: usize) -> R<u64> {
-    Ok(kinds::stamp(&kept_file(&app, index)?))
+pub(crate) fn widget_stamp(app: AppHandle, kind: String, target: String) -> R<u64> {
+    let (path, _) = kept_file(&app, &kind, &target)?;
+    Ok(kinds::stamp(&path))
 }
 
 /// A kind's page asking Luna to hop (something worth a little celebration).
@@ -632,7 +644,9 @@ pub(crate) fn widget_hop(app: AppHandle) {
 /// Open what a widget points at the usual way (a program, a file, the folder itself).
 #[tauri::command]
 pub(crate) fn widget_launch(app: AppHandle, index: usize) {
-    open_shortcut(&app, index);
+    if let Some(sc) = shortcut_at(&app, index) {
+        open_shortcut(&app, &sc);
+    }
 }
 
 #[cfg(test)]

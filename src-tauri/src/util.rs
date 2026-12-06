@@ -172,7 +172,7 @@ pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
         op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
         let r = unsafe { SHFileOperationW(&mut op) };
         if r != 0 || op.fAnyOperationsAborted != 0 {
-            return Err("It's still open somewhere, maybe Orca. Close it there and try again.".into());
+            return Err("It's still open in another app. Close it there and try again.".into());
         }
         Ok(())
     }
@@ -194,166 +194,6 @@ pub fn plain_path(path: &Path) -> PathBuf {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
         _ => path.to_path_buf(),
     }
-}
-
-/// The program named at the start of a command or icon entry:
-/// `"C:\Apps\Orca\Orca.exe" --x` or `C:\Apps\Orca\Orca.exe,0` -> that .exe.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn exe_in(s: &str) -> Option<PathBuf> {
-    let s = s.trim();
-    let path = if let Some(rest) = s.strip_prefix('"') { rest.split('"').next()? } else { s.split(',').next()?.split(" --").next()? };
-    let path = path.trim();
-    path.to_lowercase().ends_with(".exe").then(|| PathBuf::from(path))
-}
-
-/// Where Orca is installed: (app, bundled `orca` CLI). Looks at the setting, Orca's usual
-/// install folders and Windows' list of installed apps.
-pub fn find_orca(override_path: &str) -> (Option<PathBuf>, Option<PathBuf>) {
-    let mut apps: Vec<PathBuf> = vec![];
-    let o = override_path.trim().trim_matches('"');
-    if !o.is_empty() {
-        apps.push(PathBuf::from(o));
-    }
-    #[cfg(windows)]
-    {
-        if let Some(local) = dirs::data_local_dir() {
-            for name in ["Orca", "orca"] {
-                apps.push(local.join("Programs").join(name).join("Orca.exe"));
-            }
-        }
-        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(pf) = std::env::var_os(var) {
-                apps.push(PathBuf::from(pf).join("Orca").join("Orca.exe"));
-            }
-        }
-        // Windows' "Installed apps" list (the installer records where Orca went).
-        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-        use winreg::RegKey;
-        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            if let Ok(un) = RegKey::predef(hive).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall") {
-                for key in un.enum_keys().flatten() {
-                    if let Ok(k) = un.open_subkey(&key) {
-                        let name: String = k.get_value("DisplayName").unwrap_or_default();
-                        if name == "Orca" || name.starts_with("Orca ") {
-                            let loc: String = k.get_value("InstallLocation").unwrap_or_default();
-                            if !loc.is_empty() {
-                                apps.push(PathBuf::from(loc.trim_matches('"')).join("Orca.exe"));
-                            }
-                            // installers often leave the location empty but name the icon:
-                            // "C:\...\Orca.exe,0"
-                            for v in ["DisplayIcon", "UninstallString"] {
-                                let icon: String = k.get_value(v).unwrap_or_default();
-                                if let Some(exe) = exe_in(&icon) {
-                                    apps.push(exe.with_file_name("Orca.exe"));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        // Orca opens orca:// links, so Windows knows which program that is
-        use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
-        use winreg::RegKey;
-        for (hive, key) in [(HKEY_CURRENT_USER, r"Software\Classes\orca\shell\open\command"), (HKEY_CLASSES_ROOT, r"orca\shell\open\command")] {
-            if let Ok(k) = RegKey::predef(hive).open_subkey(key) {
-                let cmd: String = k.get_value("").unwrap_or_default();
-                if let Some(exe) = exe_in(&cmd) {
-                    apps.push(exe);
-                }
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        for p in ["/opt/Orca/orca", "/usr/bin/orca-app", "/Applications/Orca.app/Contents/MacOS/Orca"] {
-            apps.push(PathBuf::from(p));
-        }
-    }
-    let app = apps.into_iter().find(|p| p.is_file());
-    let cli = app
-        .as_ref()
-        .and_then(|a| a.parent().map(|d| d.join("resources").join("bin").join(if cfg!(windows) { "orca.exe" } else { "orca" })))
-        .filter(|p| p.is_file())
-        .or_else(|| find_executable("orca", ""));
-    (app, cli)
-}
-
-/// Open Orca on the given worktree, showing its chat.
-/// Starts Orca (or focuses it if it's already running), waits for it to be ready, asks it
-/// to switch to the worktree, and if no agent chat is open there, opens one with the same
-/// agent (`orca agent launch --surface chat --focus`). Runs in the background.
-pub fn open_in_orca(app: Option<PathBuf>, cli: Option<PathBuf>, worktree: String, agent: Option<String>) -> Result<(), String> {
-    match &app {
-        Some(exe) => {
-            // A second launch of Orca just focuses the window that's already open.
-            Command::new(exe).spawn().map_err(|e| format!("Couldn't start Orca: {e}"))?;
-        }
-        None => {
-            // Last resort: Orca registers orca:// links with Windows.
-            #[cfg(windows)]
-            {
-                let mut c = Command::new("cmd");
-                c.args(["/C", "start", "", "orca://"]);
-                hide_console(&mut c);
-                c.spawn().map_err(|_| "Couldn't find Orca. Set its location in Settings.".to_string())?;
-            }
-            #[cfg(not(windows))]
-            return Err("Couldn't find Orca. Set its location in Settings.".into());
-        }
-    }
-    if let (Some(cli), false) = (cli, worktree.is_empty()) {
-        std::thread::spawn(move || {
-            // Orca takes a moment to start; keep asking for up to ~30 seconds.
-            for _ in 0..20 {
-                let mut c = Command::new(&cli);
-                let target = format!("path:{worktree}");
-                c.args(["worktree", "activate", "--worktree", &target, "--json"]);
-                hide_console(&mut c);
-                if c.output().map(|o| o.status.success()).unwrap_or(false) {
-                    if let Some(agent) = &agent {
-                        open_orca_chat(&cli, &target, agent);
-                    }
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-            }
-        });
-    }
-    Ok(())
-}
-
-/// Make sure Orca shows a chat in this worktree: if none is open there, start one.
-fn open_orca_chat(cli: &std::path::Path, target: &str, agent: &str) {
-    let mut c = Command::new(cli);
-    c.args(["agent", "list", "--worktree", target, "--json"]);
-    hide_console(&mut c);
-    let open_agents = c
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-        .map(|v| count_agents(&v));
-    // unknown (an older Orca) counts as "don't start another one"
-    if open_agents == Some(0) {
-        let mut c = Command::new(cli);
-        c.args(["agent", "launch", "--agent", agent, "--worktree", target, "--surface", "chat", "--focus", "--json"]);
-        hide_console(&mut c);
-        let _ = c.output();
-    }
-}
-
-/// How many agents `orca agent list --json` reports (its result may be wrapped).
-pub fn count_agents(v: &serde_json::Value) -> usize {
-    for p in [&v["result"]["agents"], &v["agents"], &v["result"]["result"]["agents"]] {
-        if let Some(a) = p.as_array() {
-            return a.len();
-        }
-    }
-    usize::MAX
 }
 
 /// Split a command line into arguments: spaces separate, "double quotes" group.
@@ -554,23 +394,7 @@ pub fn log(msg: &str) {
 }
 
 #[cfg(test)]
-mod orca_cli_tests {
-    use super::count_agents;
-    use serde_json::json;
-
-    #[test]
-    fn reads_how_many_agents_orca_has_open() {
-        assert_eq!(count_agents(&json!({"result": {"agents": [{"id": "a"}, {"id": "b"}], "truncated": false}})), 2);
-        assert_eq!(count_agents(&json!({"agents": []})), 0);
-        // something we don't understand never counts as "none open"
-        assert_eq!(count_agents(&json!({"ok": true})), usize::MAX);
-    }
-}
-
-#[cfg(test)]
-mod exe_in_tests {
-    use super::exe_in;
-
+mod geometry_tests {
     #[test]
     fn long_windows_paths_become_everyday_ones() {
         use crate::util::plain_path;
@@ -631,13 +455,5 @@ mod exe_in_tests {
         assert!(!up && y == 1040 - 700, "{y}");
         // kept above her past the middle, where it doesn't fit and below has more room: below
         assert!(!bubble_spot((900, 420, 100, 60), work, 1.0, 600.0, 500.0, Some(true)).2);
-    }
-
-    #[test]
-    fn finds_the_program_in_command_and_icon_entries() {
-        assert_eq!(exe_in(r#""C:\Users\Me\AppData\Local\Programs\Orca\Orca.exe" "%1""#).unwrap().to_string_lossy(), r"C:\Users\Me\AppData\Local\Programs\Orca\Orca.exe");
-        assert_eq!(exe_in(r"D:\Apps\Orca\Orca.exe,0").unwrap().to_string_lossy(), r"D:\Apps\Orca\Orca.exe");
-        assert_eq!(exe_in(r"D:\Apps\Orca\Uninstall Orca.exe /currentuser").map(|p| p.to_string_lossy().into_owned()), None);
-        assert_eq!(exe_in(""), None);
     }
 }

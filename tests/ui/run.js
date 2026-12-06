@@ -4,7 +4,10 @@
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const tests = fs.readdirSync(__dirname).filter((f) => f.endsWith('.js') && !['run.js', 'mock.js'].includes(f)).sort();
+const optional = new Set(['due.js', 'kinds.js', 'tabs.js', 'when-test.js']);
+const includeOptional = !!process.env.LUNA_TEST_KINDS;
+const tests = fs.readdirSync(__dirname).filter((f) => f.endsWith('.js') &&
+  !['run.js', 'mock.js'].includes(f) && (includeOptional || !optional.has(f))).sort();
 let failed = 0;
 for (const t of tests) {
   let out = '';
@@ -22,5 +25,5 @@ for (const t of tests) {
     console.log(lines.length ? lines.slice(0, 5).map((line) => '    ' + line).join('\n') : '    No passing summary');
   }
 }
-console.log(failed ? `${failed} of ${tests.length} failed` : `all ${tests.length} passed`);
+console.log(failed ? `${failed} of ${tests.length} failed` : `${tests.length} passed${includeOptional ? ' (including standalone To-do)' : ' (core only)'}`);
 process.exit(failed ? 1 : 0);

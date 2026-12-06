@@ -70,6 +70,22 @@
   // kit.js, for the pages in her bubbles.)
   function poof(el) {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+    dust(el);
+    el.classList.add("poofing");
+    // the space closes along the way it's laid out: a row in a list, or a chip in a line
+    const across = /row/.test(getComputedStyle(el.parentElement).flexDirection) && /flex/.test(getComputedStyle(el.parentElement).display);
+    return new Promise((gone) =>
+      setTimeout(() => {
+        el.style[across ? "width" : "height"] = `${across ? el.offsetWidth : el.offsetHeight}px`;
+        void el.offsetWidth;
+        el.classList.add("closing-up");
+        Object.assign(el.style, across ? { width: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px", marginLeft: "0px", marginRight: "0px" } : { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", marginBottom: "0px" });
+        setTimeout(gone, 220);
+      }, 170)
+    );
+  }
+  // just the puff, over where `el` is (for a grid or list that closes its own gap)
+  function dust(el) {
     const r = el.getBoundingClientRect();
     const puff = document.createElement("i");
     puff.className = "puff";
@@ -85,19 +101,9 @@
     }
     document.body.append(puff);
     setTimeout(() => puff.remove(), 700);
-    el.classList.add("poofing");
-    // the space closes along the way it's laid out: a row in a list, or a chip in a line
-    const across = /row/.test(getComputedStyle(el.parentElement).flexDirection) && /flex/.test(getComputedStyle(el.parentElement).display);
-    return new Promise((gone) =>
-      setTimeout(() => {
-        el.style[across ? "width" : "height"] = `${across ? el.offsetWidth : el.offsetHeight}px`;
-        void el.offsetWidth;
-        el.classList.add("closing-up");
-        Object.assign(el.style, across ? { width: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px", marginLeft: "0px", marginRight: "0px" } : { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", marginBottom: "0px" });
-        setTimeout(gone, 220);
-      }, 170)
-    );
   }
+  // a motion token from chat.css (--enter, --exit, --move), for scripted animations
+  const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const esc = (s) =>
     String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -1719,7 +1725,7 @@
   const menuDone = () => (nativeMenuOpen = false);
   for (const ev of ["focus", "input", "keydown", "pointerdown"]) window.addEventListener(ev, menuDone, true);
   listen("bubble-close", (e) => {
-    if (e.payload && e.payload.outside && nativeMenuOpen) return menuDone();
+    if (e.payload?.outside && nativeMenuOpen) return menuDone();
     closeBubble();
   });
 
@@ -1749,15 +1755,38 @@
   // ---------- settings ----------
   // your own bubbles in Luna's menu (as many as she holds: `maxShortcuts`, from Luna)
   const maxShortcuts = () => settings.maxShortcuts;
-  let shortcuts = [];
+  let shortcuts = [], archivedShortcuts = [];
+  // what the shared new-chat setup is for: a website or app to customize, a widget to
+  // edit, or (all empty) a new kind; `back`: where its Back goes
+  let setupFor = {}, changingShortcuts = false;
+  let actionFlyout = null; // the open action menu of a tile or gallery item
+  // Icon and gallery refreshes arrive asynchronously. They wait while a menu is open,
+  // so a refresh never closes the menu under the pointer, and they redraw the card only
+  // when it shows what changed (`card`), so nothing open is rebuilt under the user.
+  let refreshPending = null;
+  function refreshShortcuts(card = false) {
+    // a setup form keeps what's typed in it
+    card = card && !String(showing || "").startsWith("add:");
+    if (actionFlyout || openList) refreshPending = { card: card || !!refreshPending?.card };
+    else renderShortcuts(!card);
+  }
+  function flushRefresh() {
+    if (!refreshPending || actionFlyout || openList) return;
+    const { card } = refreshPending;
+    const focused = document.activeElement;
+    const label = focused && $("settings").contains(focused) ? focused.getAttribute("aria-label") : null;
+    renderShortcuts(!card);
+    if (!label) return;
+    const match = [...$("settings").querySelectorAll("button[aria-label]")]
+      .find((x) => x.getAttribute("aria-label") === label);
+    match?.focus({ preventScroll: true });
+  }
   // ---------- her bubbles ----------
-  // Settings shows her menu as it is: her bubbles in her order, with the same pictures
-  // (bubble_looks: hers, or a site's, an app's or a kind's own, in her line style), the ones
-  // removed faded, and + at the end. Drag one to move it. Tap one to see what it is (and
-  // remove it, or add it back). + is a gallery of what a bubble can be (a website, an app, a
-  // to-do list, any kind you made); each then asks just the one thing it needs.
-  let hiddenBubbles = [];
-  let looks = { yours: [], orca: null };
+  // Settings shows her menu as one grid: Chat, Settings and your active bubbles in her
+  // order (drag to reorder), then removed ones in one dim shade (Restore or Delete
+  // shortcut from their menu), then Add. Selecting a tile shows its card underneath.
+  // Active bubbles alone reach her desktop menu; removing one deletes no files.
+  let looks = { yours: [] };
   let kindsHere = { kinds: [], keepIn: "", folder: "" };
   let keepIn = ""; // where a new kind of bubble keeps its file ("": Luna's usual folder)
   let showing = null; // in the card: a bubble's key, "add" (the gallery), or "add:<what>"
@@ -1767,11 +1796,9 @@
   const shortPath = (p) => String(p || "").split(/[\\/]/).filter(Boolean).slice(-2).join(" › ");
   const BUBBLE_ICON = {
     chat: '<svg viewBox="0 0 24 24"><path d="M5 7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6a2.5 2.5 0 0 1-2.5 2.5H11l-4 3.5v-3.5h.5A2.5 2.5 0 0 1 5 13Z"/><path d="M9 10h.01M12 10h.01M15 10h.01"/></svg>',
-    orca: '<svg viewBox="0 0 24 24"><path d="M3.5 15.5c3.5.5 6-1.5 7.5-6.5 1 3.5 3 6 9.5 6.5"/><path d="M3.5 15.5c4 2.5 12 2.5 17 0"/></svg>',
     settings: '<svg viewBox="0 0 24 24"><path d="M5 8h14M5 16h14"/><circle cx="9" cy="8" r="2.2"/><circle cx="15" cy="16" r="2.2"/></svg>',
     globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16"/></svg>',
     open: '<svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="3.5"/><path d="M10 14l4-4M10.5 10H14v3.5"/></svg>',
-    todo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 7 1.5 1.5L9 6m-4 7 1.5 1.5L9 12m3-4h7m-7 6h7m-7 5h7"/></svg>',
     kind: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="5" width="15" height="14" rx="3"/><path d="M5 10h14m-11-2.5h.01"/></svg>',
     add: '<svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg>',
   };
@@ -1786,31 +1813,55 @@
   }
   const nameOf = (sc) => sc.name || (sc.kind ? kindOf(sc.kind) && kindOf(sc.kind).name : "") || sc.target.replace(/^https?:\/\/(www\.)?/, "").split(/[\\/]/).filter(Boolean).pop() || sc.target;
 
-  // every bubble, in her order: Chat, Orca and Settings, and yours
+  // every bubble, in her order: Chat and Settings, and yours
   function bubbles() {
     const all = [
       { key: "chat", name: "Chat", icon: "chat", about: "Talk to your agents" },
-      { key: "orca", name: "Orca", icon: "orca", glyph: looks.orca, about: "Open Orca on the worktree you're in" },
-      { key: "settings", name: "Settings", icon: "settings", fixed: true, about: "Always in her menu, so you can find your way back" },
-    ].concat(shortcuts.map((sc, i) => ({ key: sc.target, name: nameOf(sc), sc, icon: sc.kind ? (sc.kind === "todo" ? "todo" : "kind") : (looks.yours[i] || {}).icon || "open", glyph: (looks.yours[i] || {}).glyph, about: whatItIs(sc, looks.yours[i]) })));
-    const order = (settings.menuOrder || []).filter((k) => all.some((b) => b.key === k));
+      { key: "settings", name: "Settings", icon: "settings", about: "Always in her menu, so you can find your way back" },
+    ].concat(shortcuts.map((sc, i) => ({ key: sc.target, name: nameOf(sc), sc, icon: sc.kind ? "kind" : (looks.yours[i] || {}).icon || "open", glyph: (looks.yours[i] || {}).glyph, about: whatItIs(sc, looks.yours[i]) })));
+    const order = [...new Set(settings.menuOrder || [])].filter((k) => all.some((b) => b.key === k));
     return order.map((k) => all.find((b) => b.key === k)).concat(all.filter((b) => !order.includes(b.key)));
   }
   const full = () => shortcuts.length >= maxShortcuts();
 
-  function renderShortcuts() {
+  // `keepCard`: a background refresh redraws the grid and leaves the card (and any
+  // input in it) alone.
+  function renderShortcuts(keepCard = false) {
+    refreshPending = null;
+    closeBubbleMenu();
+    if (!keepCard) closeList();
     const row = $("menu-row");
-    const items = bubbles().map((b) => {
+    const tile = (b) => {
       const li = document.createElement("li");
-      li.className = "mb" + (!b.sc && hiddenBubbles.includes(b.key) ? " out" : "");
+      li.className = b.removed ? "mb removed" : "mb";
       li.dataset.key = b.key;
       li.innerHTML = `<button class="mb-face" aria-pressed="${showing === b.key}">${face(b.glyph, b.icon)}</button><span class="mb-name"></span>`;
       li.querySelector(".mb-name").textContent = b.name;
       li.querySelector("button").setAttribute("aria-label", b.name);
       li.querySelector("button").title = b.name;
-      holdToMove(li, () => show(showing === b.key ? null : b.key));
+      if (b.removed) {
+        const trigger = li.querySelector("button");
+        trigger.removeAttribute("aria-pressed");
+        trigger.setAttribute("aria-description", "Removed from Luna’s menu");
+        bindBubbleMenu(li, trigger, [
+          { label: "Restore", disabled: full(), hint: "Remove an active bubble to make room", run: () => changeShortcut(b, "restore") },
+          { label: "Delete shortcut…", final: "Delete shortcut", run: () => changeShortcut(b, "delete") },
+        ], { centered: true });
+      } else {
+        const tap = () => show(showing === b.key ? null : b.key);
+        holdToMove(li, tap);
+        // right-click: an optional bubble's actions; Chat and Settings just show their card
+        if (b.sc) bindBubbleMenu(li, li.querySelector("button"), activeActions(b), { centered: true, onClick: false });
+        else li.addEventListener("contextmenu", (event) => { event.preventDefault(); show(b.key); });
+      }
       return li;
-    });
+    };
+    const items = bubbles().map(tile);
+    items.push(...archivedShortcuts.map((sc, index) => {
+      const look = looks.removed?.[index] || {};
+      return tile({ key: sc.target, name: nameOf(sc), sc, removed: true,
+        icon: sc.kind ? "kind" : look.icon || "open", glyph: look.glyph });
+    }));
     if (!full()) {
       const add = document.createElement("li");
       add.className = "mb add";
@@ -1819,30 +1870,103 @@
       items.push(add);
     }
     row.replaceChildren(...items);
-    $("shortcut-cap").textContent = full() ? "That's the most she can hold. Remove one to add another." : "Drag one to move it. Tap one to see it.";
-    renderCard();
+    $("shortcut-cap").textContent = full() ? "That's the most she can hold. Remove one to add another." :
+      archivedShortcuts.length ? "Drag active bubbles to reorder. Select a faded bubble to restore or delete it." : "Drag one to move it. Tap one to see it.";
+    if (!keepCard) renderCard();
   }
   function show(what) {
+    closeList();
+    closeBubbleMenu();
+    const previous = showing;
     showing = what;
-    renderShortcuts();
-    const card = $("bubble-card"), first = card.querySelector("input");
-    if (first) first.focus({ preventScroll: true });
-    if (what) card.scrollIntoView({ block: "nearest", behavior: reduced.matches ? "auto" : "smooth" });
+    const row = $("menu-row");
+    for (const tile of row.querySelectorAll(".mb:not(.removed)")) {
+      tile.firstElementChild.setAttribute("aria-pressed", String(tile.classList.contains("add") ?
+        !!what?.startsWith("add") : tile.dataset.key === what));
+    }
+    renderCard(true);
+    if (!what && previous) {
+      const origin = previous.startsWith("add") ? row.querySelector(".add") :
+        [...row.children].find((tile) => tile.dataset.key === previous);
+      origin?.firstElementChild.focus({ preventScroll: true });
+    }
+    const card = $("bubble-card"), first = card.querySelector(".card-content:not([inert]) input");
+    if (what && first) first.focus({ preventScroll: true });
+    // Settle the card before its controls can open an anchored flyout.
+    if (what && !previous) card.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
 
   // ---------- the card: one bubble, or adding one ----------
-  function renderCard() {
+  let cardMotion = [];
+  function renderCard(animate = false) {
     const card = $("bubble-card");
     const b = showing && !showing.startsWith("add") && bubbles().find((x) => x.key === showing);
     if (showing && !showing.startsWith("add") && !b) showing = null;
-    card.hidden = !showing;
-    if (!showing) return card.replaceChildren();
-    card.classList.remove("in");
-    void card.offsetWidth;
+    const oldHeight = card.offsetHeight;
+    const style = getComputedStyle(card);
+    const oldOpacity = style.opacity, oldMargin = style.marginTop;
+    const easing = cssVar("--move");
+    const outgoing = card.querySelector(".card-content:not([inert])");
+    const outgoingOpacity = outgoing ? getComputedStyle(outgoing).opacity : 0;
+    // A redraw while the card is already closing lets that close finish.
+    if (!showing && !animate && card.inert && cardMotion.length) return;
+    for (const animation of cardMotion) animation.cancel();
+    cardMotion = [];
+    if (!showing) {
+      if (!animate || reduced.matches || !oldHeight) return hideCard(card);
+      card.inert = true;
+      const closing = card.animate([
+        { height: oldHeight + "px", opacity: oldOpacity, marginTop: oldMargin },
+        { height: "0px", opacity: 0, marginTop: "0px" },
+      ], { duration: 180, easing, fill: "forwards" });
+      cardMotion = [closing];
+      closing.finished.then(() => {
+        if (cardMotion.includes(closing)) hideCard(card);
+      }, () => {});
+      return;
+    }
+    const opening = card.hidden;
+    card.hidden = false;
+    card.inert = false;
     card.classList.add("in");
-    if (b) return card.replaceChildren(...bubbleCard(b));
-    if (showing === "add") return card.replaceChildren(...gallery());
-    card.replaceChildren(...addStep(showing.slice(4)));
+    const contents = b ? bubbleCard(b) : showing === "add" ? gallery() :
+      showing === "add:custom" ? kindSetup() : addStep(showing.slice(4));
+    const close = button("", "card-close", () => show(null));
+    close.setAttribute("aria-label", "Close bubble details");
+    close.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+    const incoming = el("div", "card-content");
+    incoming.append(...contents, close);
+    card.replaceChildren(incoming);
+    if (!animate || opening || reduced.matches) return;
+    const height = card.offsetHeight;
+    const options = { duration: 200, easing };
+    cardMotion.push(card.animate([
+      { height: oldHeight + "px", opacity: oldOpacity, marginTop: oldMargin },
+      { height: height + "px", opacity: 1, marginTop: "12px" },
+    ], options));
+    if (outgoing) {
+      outgoing.inert = true;
+      outgoing.setAttribute("aria-hidden", "true");
+      outgoing.classList.add("card-outgoing");
+      card.prepend(outgoing);
+      const fade = outgoing.animate([{ opacity: outgoingOpacity }, { opacity: 0 }], {
+        duration: 90, easing: "ease-out", fill: "forwards",
+      });
+      cardMotion.push(fade);
+      fade.finished.then(() => outgoing.remove(), () => {});
+    }
+    cardMotion.push(incoming.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: 130, delay: outgoing ? 55 : 0, easing: "ease-out", fill: "backwards",
+    }));
+  }
+
+  function hideCard(card) {
+    for (const animation of cardMotion) animation.cancel();
+    cardMotion = [];
+    card.hidden = true;
+    card.inert = false;
+    card.classList.remove("in");
+    card.replaceChildren();
   }
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -1857,28 +1981,126 @@
   }
   // a bubble: its name, what it is, and what can be done with it
   function bubbleCard(b) {
-    const out = !b.sc && hiddenBubbles.includes(b.key);
     const head = el("div", "card-head");
-    head.append(el("strong", "", b.name), el("small", "", out ? "Not in her menu" : b.about));
+    head.append(el("strong", "", b.name), el("small", "", b.about));
     const acts = el("div", "card-acts");
     if (b.sc) {
-      acts.append(button("Remove", "btn tiny danger", async () => {
-        const mb = [...$("menu-row").children].find((x) => x.dataset.key === b.key);
-        if (mb) await poof(mb);
-        shortcuts = shortcuts.filter((x) => x !== b.sc);
-        showing = null;
-        renderShortcuts();
-        saveShortcuts();
-      }));
-    } else if (!b.fixed) acts.append(button(out ? "Add back" : "Remove", out ? "btn tiny" : "btn tiny danger", () => setHidden(b.key, !out)));
+      acts.append(button("Remove", "btn tiny", () => changeShortcut(b, "remove")));
+    }
     return [head, acts];
   }
+  // Remove, Restore and Delete move the grid at once and save in the background. If
+  // the save fails, the grid glides back and says why.
+  async function changeShortcut(b, action) {
+    if (changingShortcuts || (action === "restore" && full())) return;
+    changingShortcuts = true;
+    try {
+      const row = $("menu-row");
+      const tile = [...row.children].find((x) => x.dataset.key === b.key);
+      // Deleting: Luna's pixel dust, as everywhere; the tile fades where it is before the
+      // others close the gap. (Removing is not deleting: no dust.)
+      if (action === "delete" && tile && !reduced.matches) {
+        dust(tile.firstElementChild);
+        await tile.animate([{ opacity: getComputedStyle(tile).opacity, transform: "none" },
+          { opacity: 0, transform: "translateY(3px)" }],
+        { duration: 150, easing: cssVar("--exit"), fill: "forwards" }).finished.catch(() => {});
+      }
+      const before = { shortcuts, archivedShortcuts, looks };
+      const active = action === "remove" ? shortcuts.filter((s) => s !== b.sc)
+        : action === "restore" ? [...shortcuts, b.sc] : shortcuts;
+      const archived = action === "remove" ? [...archivedShortcuts, b.sc]
+        : archivedShortcuts.filter((s) => s !== b.sc);
+      const patch = { shortcuts: active, archivedShortcuts: archived };
+      if (action === "delete") patch.menuOrder = (settings.menuOrder || []).filter((k) => k !== b.key);
+      // Each tile keeps the icon it has while it moves; fresh icons follow.
+      const lookOf = new Map([
+        ...shortcuts.map((s, i) => [s.target, looks.yours?.[i]]),
+        ...archivedShortcuts.map((s, i) => [s.target, looks.removed?.[i]]),
+      ]);
+      if (showing === b.key && action !== "restore") show(null);
+      arrangeGrid(active, archived, {
+        yours: active.map((s) => lookOf.get(s.target) || {}),
+        removed: archived.map((s) => lookOf.get(s.target) || {}),
+      }, b.key);
+      if (!await saveSettings(patch)) {
+        arrangeGrid(before.shortcuts, before.archivedShortcuts, before.looks, b.key);
+        return;
+      }
+      // fresh icons, once the tiles have settled (it redraws only if one changed)
+      setTimeout(loadLooks, 400);
+    } finally {
+      changingShortcuts = false;
+    }
+  }
+
+  function arrangeGrid(active, archived, nextLooks, focusKey) {
+    const row = $("menu-row");
+    const first = gridSnapshot(row);
+    const hadFocus = $("settings").contains(document.activeElement);
+    shortcuts = active;
+    archivedShortcuts = archived;
+    looks = nextLooks;
+    renderShortcuts();
+    glideGrid(row, first);
+    if (!hadFocus) return;
+    const target = [...row.children].find((x) => x.dataset.key === focusKey) || row.querySelector(".add") || row.lastElementChild;
+    target?.firstElementChild.focus({ preventScroll: true });
+  }
+
+  // Each tile keeps its identity while the grid rearranges. Within a row it glides
+  // sideways; across a row it slips out a few pixels, fading, and slips into its new
+  // place, so nothing sweeps diagonally over the others. Opacity follows the way.
+  function gridSnapshot(row) {
+    return {
+      height: row.offsetHeight,
+      tiles: new Map([...row.children].map((x) => [x.dataset.key || "add", {
+        rect: x.getBoundingClientRect(), opacity: getComputedStyle(x).opacity,
+      }])),
+    };
+  }
+  function glideGrid(row, first) {
+    if (reduced.matches) return;
+    const duration = 300, glide = "cubic-bezier(0.4, 0, 0.2, 1)";
+    for (const x of row.children) {
+      const was = first.tiles.get(x.dataset.key || "add");
+      const opacity = getComputedStyle(x).opacity;
+      if (!was) {
+        x.animate([{ opacity: 0 }, { opacity }], { duration, easing: "ease-out" });
+        continue;
+      }
+      const now = x.getBoundingClientRect();
+      const dx = was.rect.left - now.left, dy = was.rect.top - now.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+        if (opacity !== was.opacity) x.animate([{ opacity: was.opacity }, { opacity }], { duration, easing: glide });
+        continue;
+      }
+      if (Math.abs(dy) < 0.5) {
+        x.animate([{ transform: `translateX(${dx}px)`, opacity: was.opacity }, { transform: "none", opacity }],
+          { duration, easing: glide });
+        continue;
+      }
+      // a new row: out the way it's going, in from the other side
+      const way = dy > 0 ? 1 : -1, slip = 14 * way;
+      x.animate([
+        { transform: `translate(${dx}px, ${dy}px)`, opacity: was.opacity, easing: "cubic-bezier(0.4, 0, 1, 1)" },
+        { transform: `translate(${dx + slip}px, ${dy}px)`, opacity: 0, offset: 0.42 },
+        { transform: `translateX(${-slip}px)`, opacity: 0, offset: 0.5, easing: "cubic-bezier(0, 0, 0.2, 1)" },
+        { transform: "none", opacity },
+      ], { duration: duration + 40 });
+    }
+    const height = row.offsetHeight;
+    if (height !== first.height) {
+      row.animate([{ height: first.height + "px" }, { height: height + "px" }], { duration, easing: glide });
+    }
+  }
+
   // + : what a bubble can be
   function gallery() {
+    const hidden = new Set(settings.hiddenKinds || []);
     const tiles = [
-      { what: "web", name: "Website", about: "Use a site inside her bubble", icon: "globe" },
+      { what: "web", name: "Website", about: "Open a site in your browser", icon: "globe" },
       { what: "app", name: "App", about: "Open a program on your computer", icon: "open" },
-      ...kindsHere.kinds.map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: k.id === "todo" ? "todo" : "kind" })),
+      ...kindsHere.kinds.filter((k) => !hidden.has(k.id)).map((k) => ({ what: `kind:${k.id}`, name: k.name, about: k.about, glyph: k.glyph, icon: "kind", kind: k })),
     ];
     const grid = el("div", "tiles");
     for (const t of tiles) {
@@ -1887,13 +2109,169 @@
       b.querySelector("strong").textContent = t.name;
       b.querySelector("small").textContent = t.about;
       b.addEventListener("click", () => show(`add:${t.what}`));
-      grid.append(b);
+      if (!t.kind) {
+        grid.append(b);
+        continue;
+      }
+      const row = el("div", "kind-gallery-row");
+      const actions = el("button", "gallery-more", "⋯");
+      actions.setAttribute("aria-label", `Options for ${t.kind.name}`);
+      bindBubbleMenu(row, actions, [
+        { label: "Edit widget", run: () => openKindSetup({ edit: t.kind }) },
+        { label: "Delete…", final: "Delete from gallery", run: () => deleteGalleryKind(t.kind.id, row) },
+      ]);
+      row.append(b, actions);
+      grid.append(row);
     }
     const make = el("button", "tile make");
     make.innerHTML = `<span class="tile-face">${BUBBLE_ICON.add}</span><span class="tile-text"><strong>Make your own</strong><small>Describe one, and an agent builds it</small></span>`;
-    make.addEventListener("click", makeKind);
+    make.addEventListener("click", () => openKindSetup());
     grid.append(make);
     return [el("div", "card-head", "Add a bubble"), grid];
+  }
+
+  function closeBubbleMenu(focus = false) {
+    if (!actionFlyout) return;
+    const { menu, trigger } = actionFlyout;
+    actionFlyout = null;
+    menu.remove();
+    trigger.setAttribute("aria-expanded", "false");
+    if (focus && trigger.isConnected) trigger.focus({ preventScroll: true });
+    flushRefresh();
+  }
+
+  // An active optional bubble's right-click actions: change it (through the shared
+  // new-chat setup, returning here on Back) or take it off Luna's menu.
+  function activeActions(b) {
+    const back = b.key;
+    const change = b.sc.kind
+      ? { label: "Edit widget", disabled: !kindOf(b.sc.kind), hint: "This widget isn't installed", run: () => openKindSetup({ edit: kindOf(b.sc.kind), back }) }
+      : /^https?:\/\//i.test(b.sc.target)
+        ? { label: "Customize website…", run: () => openKindSetup({ url: b.sc.target, back }) }
+        : { label: "Customize app…", run: () => openKindSetup({ app: b.sc.name || b.sc.target, back }) };
+    return [change, { label: "Remove", run: () => changeShortcut(b, "remove") }];
+  }
+
+  // `onClick`: the trigger's click opens the menu too (a ⋯ or a removed tile); an active
+  // tile's click shows its card instead, so only right-click and the keyboard open it.
+  function bindBubbleMenu(item, trigger, actions, { centered = false, onClick = true } = {}) {
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    const open = () => {
+      closeList();
+      closeBubbleMenu();
+      const clip = bubbleEl.querySelector(".clip");
+      const menu = el("div", "bubble-action-flyout");
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", "Bubble actions");
+      actionFlyout = { menu, trigger, item, top: item.getBoundingClientRect().top };
+      trigger.setAttribute("aria-expanded", "true");
+      clip.append(menu);
+      let preferBelow;
+      const draw = (confirm) => {
+        const run = (action) => {
+          closeBubbleMenu(true);
+          action.run();
+        };
+        // An action with `final` asks once more: Cancel, or its final label.
+        const contents = [];
+        if (confirm) {
+          contents.push(button("Cancel", "", () => draw()), button(confirm.final, "danger", () => run(confirm)));
+        } else {
+          contents.push(...actions.map((action) => {
+            const control = button(action.label, action.final ? "danger" : "",
+              () => action.final ? draw(action) : run(action));
+            control.disabled = !!action.disabled;
+            if (action.disabled && action.hint) control.title = action.hint;
+            return control;
+          }));
+        }
+        for (const control of contents) control.setAttribute("role", "menuitem");
+        menu.replaceChildren(...contents);
+        const bounds = clip.getBoundingClientRect(), anchor = item.getBoundingClientRect(), gap = 8;
+        menu.style.maxWidth = Math.max(0, bounds.width - gap * 2) + "px";
+        menu.style.maxHeight = Math.max(0, bounds.height - gap * 2) + "px";
+        const below = anchor.bottom - bounds.top + gap;
+        const above = anchor.top - bounds.top - menu.offsetHeight - gap;
+        const fitsBelow = below + menu.offsetHeight <= bounds.height - gap;
+        const fitsAbove = above >= gap;
+        if (preferBelow == null || (preferBelow && !fitsBelow) || (!preferBelow && !fitsAbove)) {
+          preferBelow = fitsBelow || !fitsAbove;
+        }
+        const top = preferBelow ? below : above;
+        menu.classList.toggle("up", !preferBelow); // it slides in from the side it opens on
+        const fit = (start, room) => Math.max(gap, Math.min(start, room - gap));
+        // Center removed-bubble actions in the panel; gallery actions stay by their row.
+        const x = centered ? (bounds.width - menu.offsetWidth) / 2 : anchor.right - bounds.left - menu.offsetWidth;
+        menu.style.left = fit(x, bounds.width - menu.offsetWidth) + "px";
+        menu.style.top = fit(top, bounds.height - menu.offsetHeight) + "px";
+        menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+      };
+      draw();
+    };
+    if (onClick) trigger.addEventListener("click", () => actionFlyout?.trigger === trigger ? closeBubbleMenu(true) : open());
+    item.addEventListener("contextmenu", (event) => { event.preventDefault(); open(); });
+    item.addEventListener("keydown", (event) => {
+      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+      event.preventDefault();
+      open();
+    });
+  }
+
+  document.addEventListener("pointerdown", (event) => {
+    if (actionFlyout && !actionFlyout.menu.contains(event.target) && !actionFlyout.trigger.contains(event.target)) closeBubbleMenu();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (!actionFlyout) return;
+    // arrow keys move between its actions, as in Luna's dropdowns
+    const moves = { ArrowDown: 1, ArrowUp: -1, Home: "first", End: "last" };
+    if (event.key in moves) {
+      event.preventDefault();
+      const items = [...actionFlyout.menu.querySelectorAll("button:not(:disabled)")];
+      const at = items.indexOf(document.activeElement), move = moves[event.key];
+      const next = move === "first" ? 0 : move === "last" ? items.length - 1 : (at + move + items.length) % items.length;
+      return items[next]?.focus({ preventScroll: true });
+    }
+    if (event.key !== "Escape" && event.key !== "Tab") return;
+    closeBubbleMenu(true);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  els.settings.addEventListener("scroll", (event) => {
+    if (event.target !== els.settings.querySelector(".sheet-body")) return;
+    // A scroll queued before a menu opened can arrive after it; close only when its
+    // anchor really moved, so a menu never vanishes the moment it appears.
+    const moved = (anchor, top) => Math.abs(anchor.getBoundingClientRect().top - top) > 1;
+    if (actionFlyout && moved(actionFlyout.item, actionFlyout.top)) closeBubbleMenu();
+    if (openList && els.settings.contains(openList.btn) && moved(openList.btn, openList.top)) closeList();
+  }, true);
+  window.addEventListener("resize", () => closeBubbleMenu());
+
+  async function deleteGalleryKind(id, row) {
+    if (changingShortcuts) return;
+    changingShortcuts = true;
+    try {
+      const next = [...new Set([...(settings.hiddenKinds || []), id])];
+      if (!await saveSettings({ hiddenKinds: next }) || !row.isConnected) return;
+      const sibling = row.nextElementSibling;
+      // as a deleted shortcut: dust, a fade where it is, then the list closes the gap
+      if (!reduced.matches) {
+        row.inert = true;
+        dust(row);
+        await row.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(3px)" }],
+          { duration: 150, easing: cssVar("--exit"), fill: "forwards" }).finished.catch(() => {});
+        const gap = parseFloat(getComputedStyle(row.parentElement).rowGap) || 0;
+        row.style.overflow = "hidden";
+        await row.animate([{ height: row.offsetHeight + "px", marginBottom: "0px" }, { height: "0px", marginBottom: -gap + "px" }],
+          { duration: 200, easing: cssVar("--move"), fill: "forwards" }).finished.catch(() => {});
+      }
+      row.remove();
+      (sibling?.querySelector("button") || sibling)?.focus({ preventScroll: true });
+    } finally {
+      changingShortcuts = false;
+    }
   }
   // the one thing each needs: a website's address, an app's name, a kind's name
   function addStep(what) {
@@ -1906,14 +2284,66 @@
     head.append(back, title);
     const field = el("input", "field");
     field.type = "text";
-    field.placeholder = k ? "Name" : what === "web" ? "Its address, like music.youtube.com" : "Its name, like Spotify, or where it is";
+    field.placeholder = k ? "Name" : what === "web" ? "example.com" : "App name or path";
     if (k) field.value = k.name;
-    field.setAttribute("aria-label", field.placeholder);
-    const add = button("Add", "btn primary", () => addBubble(what, k, field.value.trim()));
+    if (what === "web") field.value = setupFor.url || "";
+    if (what === "app") field.value = setupFor.app || "";
+    field.setAttribute("aria-label", k ? "Bubble name" : what === "web" ? "Website address" : "App name or path");
+    const error = el("p", "bubble-error");
+    error.hidden = true;
+    error.setAttribute("role", "alert");
+    const add = button(what === "web" ? "Add website" : what === "app" ? "Add app" : "Add", "btn primary", async () => {
+      const value = field.value.trim();
+      if (what !== "app") {
+        try { addBubble(what, k, value); }
+        catch (err) { error.textContent = err.message; error.hidden = false; }
+        return;
+      }
+      if (!value || full()) return;
+      add.disabled = field.disabled = custom.disabled = true;
+      error.hidden = true;
+      try {
+        const target = await invoke("find_app", { input: value });
+        if (!field.isConnected || showing !== "add:app" || $("settings").hidden) return;
+        addBubble(what, k, target, value);
+      } catch (err) {
+        if (!field.isConnected) return;
+        error.textContent = String(err);
+        error.hidden = false;
+      } finally {
+        add.disabled = field.disabled = false;
+        custom.disabled = !field.value.trim();
+        if (!error.hidden && field.isConnected) field.focus();
+      }
+    });
     field.addEventListener("keydown", (e) => e.key === "Enter" && add.click());
     const row = el("div", "card-form");
     row.append(field, add);
     const parts = [head, row];
+    parts.push(error);
+    let custom;
+    if (what === "web" || what === "app") {
+      custom = button(what === "web" ? "Create a custom website bubble…" : "Create a custom app bubble…", "link-btn shortcut-customize", async () => {
+        const input = field.value.trim();
+        if (!input) return;
+        if (what === "app") add.disabled = field.disabled = custom.disabled = true;
+        error.hidden = true;
+        try {
+          if (what === "web") return openKindSetup({ url: websiteAddress(input) });
+          await invoke("find_app", { input });
+          if (field.isConnected && showing === "add:app" && !$("settings").hidden) openKindSetup({ app: input });
+        } catch (err) {
+          error.textContent = String(err);
+          error.hidden = false;
+        } finally {
+          add.disabled = field.disabled = false;
+          custom.disabled = !field.value.trim();
+        }
+      });
+      custom.disabled = !field.value.trim();
+      field.addEventListener("input", () => { custom.disabled = !field.value.trim(); });
+      parts.push(custom);
+    }
     if (k) {
       // where its file is kept, quietly; Change: Windows' folder picker
       const dir = keepIn || kindsHere.keepIn;
@@ -1938,31 +2368,55 @@
     const base = name.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() || k.name;
     for (let n = 1; ; n++) {
       const path = `${dir}${sep}${n > 1 ? `${base} ${n}` : base}${k.ext}`;
-      if (!shortcuts.some((s) => s.target.toLowerCase() === path.toLowerCase())) return path;
+      if (![...shortcuts, ...archivedShortcuts].some((s) => s.target.toLowerCase() === path.toLowerCase())) return path;
     }
   }
-  function addBubble(what, k, value) {
-    if (full() || (!k && !value)) return;
+  function websiteAddress(value) {
     const target = value.replace(/^"|"$/g, "");
-    // (a website's address in full: "github.com" is https://github.com)
-    const address = what === "web" && !/^https?:\/\//i.test(target) ? `https://${target}` : target;
-    const sc = k ? { name: value || k.name, target: fileFor(k, value), kind: k.id } : { name: "", target: address };
+    try {
+      if (!target || /\s/.test(target)) throw new Error();
+      const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(target) ? target : `https://${target}`);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error();
+      return /^https?:\/\//i.test(target) ? target : `https://${target}`;
+    } catch (_) {
+      throw new Error("Enter a website address.");
+    }
+  }
+
+  function addBubble(what, k, value, appName = "") {
+    if (changingShortcuts || full() || (!k && !value)) return;
+    const address = what === "web" ? websiteAddress(value) : value;
+    const sc = k ? { name: value || k.name, target: fileFor(k, value), kind: k.id } : { name: appName, target: address };
+    if (archivedShortcuts.some((s) => s.target.toLowerCase() === sc.target.toLowerCase())) {
+      throw new Error("It's already here as a faded bubble. Select it to restore it.");
+    }
+    if (shortcuts.some((s) => s.target.toLowerCase() === sc.target.toLowerCase())) {
+      throw new Error("That bubble is already on Luna.");
+    }
     shortcuts.push(sc);
+    setupFor = {};
     showing = sc.target; // the card shows it: added
     renderShortcuts();
     saveShortcuts();
   }
   async function loadKinds() {
     try {
-      kindsHere = (await invoke("list_kinds")) || kindsHere;
-    } catch (_) {}
-    renderShortcuts();
+      const next = (await invoke("list_kinds")) || kindsHere;
+      if (JSON.stringify(next) === JSON.stringify(kindsHere)) return;
+      kindsHere = next;
+    } catch (_) { return; }
+    refreshShortcuts(true);
   }
-  async function loadLooks() {
+  // `force`: the lists changed, so redraw even when the icons did not.
+  async function loadLooks(force = false) {
     try {
-      looks = (await invoke("bubble_looks")) || looks;
-    } catch (_) {}
-    renderShortcuts();
+      const next = (await invoke("bubble_looks")) || looks;
+      if (!force && JSON.stringify(next) === JSON.stringify(looks)) return;
+      looks = next;
+    } catch (_) {
+      if (!force) return;
+    }
+    refreshShortcuts(force);
   }
 
   // Drag one along to move it (the others make room); a tap is a tap.
@@ -1990,12 +2444,12 @@
         // the place it's over: before the bubble whose middle it's passed (where each one
         // sits, not where it's drawn while it slides out of the way)
         const box = row.getBoundingClientRect();
-        const others = [...row.querySelectorAll(".mb:not(.add)")].filter((x) => x !== li);
+        const others = [...row.querySelectorAll(".mb:not(.add, .removed)")].filter((x) => x !== li);
         const before = others.find((o) => {
           const left = box.left + o.offsetLeft - row.offsetLeft, top = box.top + o.offsetTop - row.offsetTop;
           return ev.clientY < top + o.offsetHeight && (ev.clientY < top || ev.clientX < left + o.offsetWidth / 2);
         });
-        const anchor = before || row.querySelector(".mb.add");
+        const anchor = before || row.querySelector(".mb.add, .mb.removed");
         if (li.nextElementSibling !== anchor) slide(row, () => placeBefore(row, li, anchor));
         // it follows the pointer, held where you took hold of it
         const [mx, my] = middle();
@@ -2012,7 +2466,7 @@
         if (!moving) return ev.type === "pointerup" && tap();
         li.classList.remove("moving");
         li.style.transform = "";
-        const order = [...row.querySelectorAll(".mb:not(.add)")].map((x) => x.dataset.key);
+        const order = [...row.querySelectorAll(".mb:not(.add, .removed)")].map((x) => x.dataset.key);
         settings.menuOrder = order;
         saveSettings({ menuOrder: order });
       };
@@ -2042,30 +2496,87 @@
   }
 
   // a new kind: the chat, with a start on asking for one (how they're made is beside them)
-  async function makeKind() {
-    const sep = sepOf(kindsHere.folder);
-    await present("chat");
-    // (the how-to's rules keep the agent to one new folder: nothing else of Luna's changes)
-    els.input.value = `Read ${kindsHere.folder}${sep}README.md and follow its rules for agents: work only in one new folder there, and change nothing else. Then make me a new kind of bubble for Luna: `;
-    autosize();
-    els.input.focus();
-    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+  function openKindSetup(next = {}) {
+    setupFor = next;
+    show("add:custom");
   }
 
-  async function setHidden(key, hide) {
-    hiddenBubbles = hide ? [...new Set(hiddenBubbles.concat(key))] : hiddenBubbles.filter((k) => k !== key);
-    renderShortcuts();
-    if (!(await saveSettings({ hiddenBubbles: [...hiddenBubbles] }))) {
-      hiddenBubbles = [...(settings.hiddenBubbles || [])];
-      renderShortcuts();
+  let setupCount = 0;
+  function kindSetup() {
+    const head = el("div", "card-head row");
+    const { url, app, edit } = setupFor;
+    const back = button("", "back-link", () => show(setupFor.back || (url ? "add:web" : app ? "add:app" : "add")));
+    back.setAttribute("aria-label", "Back");
+    back.innerHTML = '<svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>';
+    head.append(back, el("strong", "", url ? "Custom website bubble" : app ? "Custom app bubble" : edit ? "Edit widget" : "Make your own"));
+    const options = el("div", "kind-setup");
+    const current = sel.worktree;
+    const folders = el("select", "field");
+    const label = el("span", "kind-project-label", "Project");
+    label.id = `kind-project-${++setupCount}`; // unique: a fading copy may still be on screen
+    const placeholder = el("option", "", "Choose a project");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    placeholder.hidden = true;
+    folders.append(placeholder);
+    const available = new Map(projects.map((p) => [p.path, p.name]));
+    if (current && !available.has(current)) available.set(current, lastPart(current));
+    for (const [path, name] of available) {
+      const option = el("option", "", name || lastPart(path));
+      option.value = path;
+      option.dataset.detail = path;
+      option.dataset.path = "true";
+      folders.append(option);
     }
+    folders.value = current || "";
+    options.append(label, folders);
+    const picker = enhanceSelect(folders, { labelledBy: label.id });
+    let starting = false;
+    const start = button("Continue in new chat", "btn primary", async () => {
+      if (!folders.value || starting) return;
+      starting = start.disabled = true;
+      picker.disabled = true;
+      const request = panelRequest, guide = kindsHere.folder;
+      try {
+        const project = folders.value;
+        await applySelection({ ...sel, project: project === current ? sel.project || project : project, worktree: project, conversation: "" });
+        if (request !== panelRequest) return;
+        await present("chat");
+        // one shape for every draft: the guide's rules, the scope, then what you want
+        const sep = sepOf(guide);
+        els.input.value = `Read ${guide}${sep}README.md and follow its rules for agents. ` + (edit
+          ? `Change only the existing widget folder ${guide}${sep}${edit.id}: keep its ID and data, and raise its kind.json version.\nWhat I want to change: `
+          : `Work only in one new folder there, and change nothing else.\n` + (url
+            ? `Make me a custom Luna bubble for this website: ${url}\nWhat I want it to do: `
+            : app ? `Make me a custom Luna bubble for this app: ${JSON.stringify(app)}\nWhat I want it to do: `
+            : "Make me a new kind of bubble for Luna: "));
+        autosize();
+        els.input.focus();
+        els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+      } catch (err) {
+        showNote(String(err));
+      } finally {
+        starting = picker.disabled = false;
+        start.disabled = !folders.value;
+      }
+    });
+    start.disabled = !folders.value;
+    folders.addEventListener("change", () => { start.disabled = !folders.value || starting; });
+    options.append(start);
+    return [head, options];
   }
+
   // bubbles apply straight away: add one and it's on Luna the next time you click her
   async function saveShortcuts() {
     // (then their pictures, as her menu has them now)
-    if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) return loadLooks();
-    shortcuts = (settings.shortcuts || []).map((x) => ({ ...x }));
-    renderShortcuts();
+    changingShortcuts = true;
+    try {
+      if (await saveSettings({ shortcuts: shortcuts.map((x) => ({ ...x })) })) return await loadLooks(true);
+      shortcuts = (settings.shortcuts || []).map((x) => ({ ...x }));
+      renderShortcuts();
+    } finally {
+      changingShortcuts = false;
+    }
   }
   let customAgents = [];
   // each agent you added: its name, where it stands, and the next step (Install, Sign in)
@@ -2258,7 +2769,7 @@
     });
     customAgents = (settings.customAgents || []).map((a) => ({ ...a }));
     shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts()).map((x) => ({ ...x }));
-    hiddenBubbles = [...(settings.hiddenBubbles || [])];
+    archivedShortcuts = (settings.archivedShortcuts || []).map((x) => ({ ...x }));
     renderShortcuts();
     loadKinds();
     loadLooks();
@@ -2380,6 +2891,7 @@
     btn.setAttribute("aria-expanded", "false");
     list.remove();
     if (focusBtn) btn.focus({ preventScroll: true });
+    flushRefresh();
   }
   // `extra.search`: with more than this many choices, a search box at the top of the list.
   // `extra.onDelete(value)`: choices marked data-deletable get a delete button, after a
@@ -2391,6 +2903,7 @@
     btn.type = "button";
     btn.className = "select-btn";
     btn.setAttribute("aria-haspopup", "listbox");
+    if (extra.labelledBy) btn.setAttribute("aria-labelledby", extra.labelledBy);
     btn.setAttribute("aria-expanded", "false");
     btn.innerHTML = `<span></span>${CHEV}`;
     sel.before(wrap);
@@ -2608,7 +3121,7 @@
       const step = (dir) => {
         for (let i = active + dir; i >= 0 && i < opts.length; i += dir) if (!opts[i].hidden) return setActive(i);
       };
-      openList = { list, btn, keys(e) {
+      openList = { list, btn, top: btn.getBoundingClientRect().top, keys(e) {
         // Let search type spaces and dropdown action buttons handle their own activation.
         if (e.target === query && e.key === " ") return;
         if (e.target.closest?.("button") && list.contains(e.target) && (e.key === "Enter" || e.key === " ")) return;
@@ -2629,6 +3142,7 @@
         open();
       }
     });
+    return btn;
   }
   document.addEventListener("keydown", (e) => openList && openList.keys(e), true);
   document.addEventListener("pointerdown", (e) => {
@@ -2687,8 +3201,7 @@
     widget = { index, info, signedInAt: justSignedIn ? performance.now() : 0 };
     $("widget-title").textContent = info.name || "";
     const open = $("btn-widget-open");
-    const openLabel = info.widget.kind === "kind" && info.widget.id === "todo" ? "Open checklist file" :
-      ({ kind: "Open file", web: "Open full page", app: "Open app", file: "Open file", folder: "Open folder" }[info.widget.kind] || "Open");
+    const openLabel = ({ kind: "Open file", web: "Open full page", app: "Open app", file: "Open file", folder: "Open folder" }[info.widget.kind] || "Open");
     open.hidden = info.widget.kind === "missing";
     open.title = openLabel;
     open.setAttribute("aria-label", openLabel);
@@ -3170,7 +3683,7 @@
     frame.sandbox = "allow-scripts";
     frame.title = widget.info.name || "";
     frame.src = widget.info.widget.url;
-    Object.assign(widget, { frame, stamp: 0 });
+    Object.assign(widget, { frame, stamp: 0, fileKey: { kind: widget.info.widget.id, target: widget.info.target } });
     widgetBody.replaceChildren(frame);
     const w = widget;
     widgetPoll = setInterval(() => shown && widget === w && keptChanged(w), 1000);
@@ -3188,16 +3701,16 @@
     if (!w || !w.frame || e.source !== w.frame.contentWindow || !m || m.luna !== 1) return;
     const answer = (p) => p.then((value) => tellKind(w, { re: m.id, value }), (err) => tellKind(w, { re: m.id, error: String(err) }));
     if (m.op === "hello") tellKind(w, kindLook());
-    else if (m.op === "read") answer(invoke("widget_read", { index: w.index }).then((k) => ((w.stamp = k.stamp), k.text)));
-    else if (m.op === "write") answer(invoke("widget_write", { index: w.index, text: String(m.data) }).then((s) => void (w.stamp = s)));
+    else if (m.op === "read") answer(invoke("widget_read", w.fileKey).then((k) => ((w.stamp = k.stamp), k.text)));
+    else if (m.op === "write") answer(invoke("widget_write", { ...w.fileKey, text: String(m.data) }).then((s) => void (w.stamp = s)));
     else if (m.op === "say") showNote(String(m.data).slice(0, 160), 3500);
     else if (m.op === "hop") invoke("widget_hop").catch(() => {});
     else if (m.op === "key" && m.data === "Escape") goBackToLuna();
   });
   async function keptChanged(w) {
-    const stamp = await invoke("widget_stamp", { index: w.index }).catch(() => w.stamp);
-    if (stamp === w.stamp) return;
-    const k = await invoke("widget_read", { index: w.index }).catch(() => null);
+    const stamp = await invoke("widget_stamp", w.fileKey).catch(() => w.stamp);
+    if (widget !== w || stamp === w.stamp) return;
+    const k = await invoke("widget_read", w.fileKey).catch(() => null);
     // (it may be the page's own save, landing meanwhile)
     if (!k || widget !== w || k.stamp === w.stamp) return;
     w.stamp = k.stamp;
@@ -3248,9 +3761,9 @@
   $("btn-approve-back").addEventListener("click", () => goBackToLuna());
   $("btn-approve-chat").addEventListener("click", () => present("chat"));
 
-  // ---------- back: one step at a time, ending at Luna's three bubbles ----------
+  // ---------- back: one step at a time, ending at Luna's menu ----------
   let settingsFromMenu = window.__LUNA_MODE === "settings";
-  // Back: the bubble tucks into Luna, then her three bubbles come out again. The page stays
+  // Back: the bubble tucks into Luna, then her menu bubbles come out again. The page stays
   // loaded (hidden), so coming back to the chat is instant and nothing is lost.
   const goBackToLuna = () => {
     if (closing || !shown) return;
@@ -3258,6 +3771,7 @@
     closing = true;
     reportChatView();
     closeList();
+    closeBubbleMenu();
     // one continuous motion: the bubble sinks into Luna, and as it reaches her, her
     // bubbles start popping out, so there's never a gap with nothing on screen
     sinkIntoLuna(
@@ -3274,6 +3788,7 @@
   // the chat and Settings never show through each other.
   async function present(mode, toVersion = false, request = ++panelRequest) {
     panelChanging = true;
+    closeBubbleMenu();
     reportChatView();
     sinking++; // (a close still on its way in is called off)
     bubbleEl.classList.remove("live", "pop", "closing", "settle");

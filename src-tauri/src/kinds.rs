@@ -31,26 +31,10 @@ pub struct Kind {
     /// The kind of file a bubble of it keeps ("To-do.md": a Markdown file). Each bubble's
     /// own is named after the bubble, in Documents\Luna unless you choose somewhere else.
     pub file: String,
-    /// Bumped when it changes, so a newer one that comes with Luna replaces the old copy.
-    pub version: u32,
     /// What Luna minds in its file for you: "checklist", a Markdown checklist whose to-dos
     /// may have a time (see reminders.rs). Empty: nothing.
     pub reminders: String,
 }
-
-/// A kind's files, by name.
-type Files = &'static [(&'static str, &'static [u8])];
-
-/// The kinds Luna comes with.
-const BUILT_IN: &[(&str, Files)] = &[(
-    "todo",
-    &[
-        ("kind.json", include_bytes!("../../ui/kinds/todo/kind.json")),
-        ("view.html", include_bytes!("../../ui/kinds/todo/view.html")),
-        ("when.js", include_bytes!("../../ui/kinds/todo/when.js")),
-        ("icon.png", include_bytes!("../../ui/kinds/todo/icon.png")),
-    ],
-)];
 
 /// How kinds are made (written beside them, for you and for an agent asked to make one).
 const README: &str = include_str!("../../ui/kinds/README.md");
@@ -81,25 +65,12 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Put the kinds Luna comes with (and the how-to) in place: missing ones, and ones she has a
-/// newer version of. Your own kinds, and your changes to an older one, are left alone.
-pub fn install() {
+/// Prepare local widget storage without installing or changing widgets.
+pub fn prepare_directory() {
     let root = dir();
-    for (id, files) in BUILT_IN {
-        let Some(json) = files.iter().find(|(n, _)| *n == "kind.json").map(|(_, b)| *b) else { continue };
-        let ours: Kind = serde_json::from_slice(json).unwrap_or_default();
-        let theirs = read(&root, id).map(|k| k.version).unwrap_or(0);
-        if theirs >= ours.version && root.join(id).join("view.html").is_file() {
-            continue;
-        }
-        let d = root.join(id);
-        if std::fs::create_dir_all(&d).is_ok() {
-            for (name, bytes) in *files {
-                let _ = std::fs::write(d.join(name), bytes);
-            }
-        }
+    if std::fs::create_dir_all(&root).is_ok() {
+        let _ = std::fs::write(root.join("README.md"), README);
     }
-    let _ = std::fs::write(root.join("README.md"), README);
 }
 
 fn read(root: &Path, id: &str) -> Option<Kind> {
@@ -112,24 +83,28 @@ fn read(root: &Path, id: &str) -> Option<Kind> {
     Some(k)
 }
 
-/// Every kind there is, by name.
+/// A usable kind: a valid folder name with a readable manifest and a page. Anything
+/// less is left out, so a missing or broken widget never reaches the gallery or a frame.
+fn usable(root: &Path, id: &str) -> Option<Kind> {
+    (valid_id(id) && root.join(id).join("view.html").is_file()).then(|| read(root, id)).flatten()
+}
+
+/// Every usable kind there is, by name.
 pub fn list() -> Vec<Kind> {
     let root = dir();
     let mut kinds: Vec<Kind> = std::fs::read_dir(&root)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| {
-            let id = e.file_name().to_string_lossy().into_owned();
-            (valid_id(&id) && e.path().join("view.html").is_file()).then(|| read(&root, &id)).flatten()
-        })
+        .filter_map(|e| usable(&root, &e.file_name().to_string_lossy()))
         .collect();
     kinds.sort_by_key(|k| k.name.to_lowercase());
     kinds
 }
 
+/// One usable kind, by its folder name.
 pub fn find(id: &str) -> Option<Kind> {
-    valid_id(id).then(|| read(&dir(), id)).flatten()
+    usable(&dir(), id)
 }
 
 /// Its picture for Luna's menu, if it has one.
@@ -265,60 +240,38 @@ mod tests {
     }
 
     #[test]
-    fn the_kinds_luna_comes_with_are_put_in_place_and_yours_left_alone() {
+    fn startup_leaves_local_widgets_and_data_alone() {
         let _env = crate::tests::env_lock();
         let d = temp("install");
         std::env::set_var("LUNA_KINDS", &d);
-        install();
-        let todo = find("todo").expect("the to-do list is there");
-        assert_eq!(todo.name, "To-do list");
-        assert!(d.join("README.md").is_file() && icon("todo").is_some());
-        // your change to it stays (it isn't older than Luna's)
+        prepare_directory();
+        assert!(d.join("README.md").is_file() && list().is_empty());
+        std::fs::create_dir_all(d.join("todo")).unwrap();
+        let manifest = r#"{"name":"Local list","file":"To-do.md","reminders":"checklist","version":1}"#;
+        std::fs::write(d.join("todo/kind.json"), manifest).unwrap();
         std::fs::write(d.join("todo/view.html"), "<p>mine</p>").unwrap();
-        install();
+        std::fs::write(d.join("To-do.md"), "- [ ] Keep my list").unwrap();
+        prepare_directory();
+        assert_eq!(find("todo").unwrap().reminders, "checklist");
+        assert_eq!(std::fs::read_to_string(d.join("todo/kind.json")).unwrap(), manifest);
         assert_eq!(std::fs::read_to_string(d.join("todo/view.html")).unwrap(), "<p>mine</p>");
-        // a kind of your own is listed too; a folder that isn't a kind isn't
-        std::fs::create_dir_all(d.join("habits")).unwrap();
-        std::fs::write(d.join("habits/kind.json"), r#"{"name":"Habits","about":"Days in a row","file":"Habits.md"}"#).unwrap();
-        std::fs::write(d.join("habits/view.html"), "<p>habits</p>").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("To-do.md")).unwrap(), "- [ ] Keep my list");
+        std::fs::remove_file(d.join("todo/view.html")).unwrap();
+        assert!(find("todo").is_none() && list().is_empty());
+        assert!(d.join("To-do.md").is_file());
+        // your own kinds are listed by name; a folder that isn't a kind isn't
+        for (id, name) in [("habits", "Habits"), ("notes", "Notes")] {
+            std::fs::create_dir_all(d.join(id)).unwrap();
+            std::fs::write(d.join(id).join("kind.json"), format!(r#"{{"name":"{name}","file":"{name}.md"}}"#)).unwrap();
+            std::fs::write(d.join(id).join("view.html"), "<p>kind</p>").unwrap();
+        }
         std::fs::create_dir_all(d.join("Not A Kind")).unwrap();
         let names: Vec<String> = list().into_iter().map(|k| k.name).collect();
-        assert_eq!(names, vec!["Habits", "To-do list"]);
+        assert_eq!(names, vec!["Habits", "Notes"]);
         assert_eq!(extension(&find("habits").unwrap()), ".md");
         assert_eq!(extension(&Kind::default()), ".txt");
         std::env::remove_var("LUNA_KINDS");
-    }
-
-    #[test]
-    fn older_installed_todos_are_replaced_with_the_current_widget() {
-        let _env = crate::tests::env_lock();
-        // The everyday 0.1.2 widget and the prior corrected local previews.
-        for previous in [10, 11, 12, 13, 14] {
-            let d = temp(&format!("upgrade-todo-v{previous}"));
-            let todo = d.join("todo");
-            std::fs::create_dir_all(&todo).unwrap();
-            let manifest = serde_json::json!({
-                "name": "To-do list", "file": "To-do.md", "reminders": "checklist", "version": previous
-            });
-            std::fs::write(todo.join("kind.json"), manifest.to_string()).unwrap();
-            std::fs::write(todo.join("view.html"), "<html><head></head><body>Old to-do widget</body></html>").unwrap();
-            let checklist = d.join("To-do.md");
-            std::fs::write(&checklist, "- [ ] Keep my list\n").unwrap();
-
-            std::env::set_var("LUNA_KINDS", &d);
-            install();
-            let version = find("todo").unwrap().version;
-            let (status, mime, page) = serve("/todo/");
-            std::env::remove_var("LUNA_KINDS");
-
-            assert!(version > previous, "the installed version must advance past v{previous}");
-            assert_eq!((status, mime), (200, "text/html"));
-            let page = String::from_utf8(page).unwrap();
-            assert!(page.contains("grid-template-columns: subgrid") && page.contains("id=\"undo-note\""));
-            assert!(!page.contains("Old to-do widget"));
-            assert_eq!(std::fs::read_to_string(checklist).unwrap(), "- [ ] Keep my list\n");
-            std::fs::remove_dir_all(d).unwrap();
-        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

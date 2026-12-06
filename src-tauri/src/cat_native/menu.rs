@@ -2,7 +2,7 @@
 //! round her to the other side.
 
 /// The order her menu bubbles sit in (left to right): your saved order, with anything new
-/// added at the end and anything gone left out. Items are 0 Chat, 1 Orca, 2 Settings, then
+/// added at the end and anything gone left out. Items are 0 Chat, 1 Settings, then
 /// your own bubbles.
 pub fn menu_order(saved: &[usize], n: usize) -> Vec<usize> {
     let mut order: Vec<usize> = vec![];
@@ -14,6 +14,12 @@ pub fn menu_order(saved: &[usize], n: usize) -> Vec<usize> {
     let missing: Vec<usize> = (0..n).filter(|i| !order.contains(i)).collect();
     order.extend(missing);
     order
+}
+
+/// A slot outside her order keeps its item ID but has no geometry. It must never
+/// affect the shared surface, pointer hit testing, or hover easing.
+pub fn has_geometry(x: f64, y: f64, radius: f64) -> bool {
+    x.is_finite() && y.is_finite() && radius.is_finite() && radius > 0.0
 }
 
 /// Move `item` to `slot`, the others closing up around it.
@@ -99,6 +105,16 @@ mod menu_order_tests {
         // a bubble added since: at the end; one removed: gone; repeats ignored
         assert_eq!(menu_order(&[2, 0, 1], 5), vec![2, 0, 1, 3, 4]);
         assert_eq!(menu_order(&[4, 0, 0, 1, 2, 3], 4), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn hidden_slot_cannot_expand_the_shared_surface() {
+        let slots = [(85.0, 100.0, 12.0), (-1e9, -1e9, 0.0), (115.0, 100.0, 12.0)];
+        let visible: Vec<_> = slots.into_iter().enumerate()
+            .filter(|(_, (x, y, r))| has_geometry(*x, *y, *r)).collect();
+        assert_eq!(visible, vec![(0, slots[0]), (2, slots[2])]);
+        assert_eq!(visible.iter().map(|(_, (x, _, r))| x-r).fold(f64::INFINITY, f64::min), 73.0);
+        assert!(!has_geometry(f64::NAN, 0.0, 1.0));
     }
 
     #[test]

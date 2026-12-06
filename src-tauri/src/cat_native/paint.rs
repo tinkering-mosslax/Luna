@@ -522,7 +522,6 @@ pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th:
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Icon {
     Chat,
-    Orca,
     Settings,
     Globe,
     /// Something else you added (a file, a script): "open".
@@ -553,29 +552,6 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
                     // keep the tail's join clean: hide the outline where the tail leaves it
                     let gap = if p.1 > 3.0 && p.0 > -4.0 && p.0 < 0.0 { f64::MAX } else { body };
                     (gap.min(tail), dots)
-                }
-                Icon::Orca => {
-                    // an orca: body, dorsal fin and tail flukes as one shape, with its
-                    // white eye patch cut out (drawn ~15% larger: it's a solid shape on a
-                    // smaller footprint than the outlined icons)
-                    const K: f64 = 1.15;
-                    let p = (p.0 / K + 0.3, p.1 / K);
-                    let ell = |p: (f64, f64), c: (f64, f64), r: (f64, f64)| {
-                        let q = ((p.0 - c.0) / r.0, (p.1 - c.1) / r.1);
-                        (q.0.hypot(q.1) - 1.0) * r.0.min(r.1)
-                    };
-                    let body = ell(p, (0.6, 1.6), (7.2, 3.5));
-                    let fin = sd_triangle(p, (-1.6, -1.0), (1.9, -1.0), (-1.2, -6.6));
-                    let stem = sd_segment(p, (-6.0, 1.4), (-8.4, 0.4)) - 1.1;
-                    let fluke1 = sd_triangle(p, (-7.6, 0.6), (-10.4, -2.6), (-8.9, 1.2));
-                    let fluke2 = sd_triangle(p, (-7.6, 0.6), (-10.4, 3.4), (-8.6, 0.0));
-                    let flipper = sd_triangle(p, (0.4, 3.6), (3.2, 3.9), (0.2, 7.0));
-                    let mut shape = smin(body, fin, 1.2);
-                    shape = smin(shape, stem, 1.0).min(fluke1).min(fluke2);
-                    shape = smin(shape, flipper, 0.8);
-                    let eye = ell(p, (4.4, 0.4), (1.7, 0.85));
-                    let belly = ell(p, (2.6, 3.4), (3.6, 0.9));
-                    (f64::MAX, shape.max(-eye).max(-belly) * K)
                 }
                 Icon::Globe => {
                     // ellipse distance with an even stroke all round (gradient-corrected)

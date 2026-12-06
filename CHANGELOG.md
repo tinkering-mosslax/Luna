@@ -1,5 +1,29 @@
 # Luna changelog
 
+## Unreleased
+
+- Luna stands on her own. **Chat** and **Settings** are her only built-in bubbles and
+  can't be removed; the built-in **Orca** bubble and tray item are gone. To keep Orca
+  handy, add it as an ordinary **App** bubble.
+- **To-do is no longer bundled.** Luna installs and updates no widgets. Copies and lists
+  you already have are kept; new installs get To-do as a separate add-on.
+- **Settings → Bubbles** is one grid: active bubbles, then removed ones (dimmed), then
+  **+**. **Remove** keeps a bubble as a dimmed tile to **Restore** later; **Delete
+  shortcut…** forgets it after a second confirmation, never its app, widget or files.
+  Six optional bubbles can be active at once.
+- Right-click a bubble for its actions: **Edit widget**, **Customize website…** or
+  **Customize app…**, and **Remove**. In **Add a bubble**, a widget's **⋯** offers
+  **Edit widget** and **Delete…** (from the gallery only).
+- Websites open in your browser; **YouTube Music** keeps its player inside Luna. Apps
+  launch directly, and Luna won't add an app it can't find.
+- **Make your own**, custom website and app bubbles, and **Edit widget** start a new chat
+  with an unsent draft for an agent, after you choose a project.
+- A widget's file is tied to that widget, not its place in the list, so removing or
+  moving another bubble can't redirect it.
+- Smoother Settings motion: the details card crossfades between bubbles and closes in
+  place, and removed tiles glide to their new place.
+- The reply preview over Luna stays where your pointer came in instead of following it.
+
 ## 0.1.6
 
 - Center the working dots and ease between status bubbles and reply previews without

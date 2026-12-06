@@ -7,6 +7,10 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const UI = path.join(__dirname, '..', '..', 'ui');
 const KINDS = UI + '/kinds';
+const LOCAL_KINDS = process.env.LUNA_TEST_KINDS;
+if (!LOCAL_KINDS || !fs.existsSync(path.join(LOCAL_KINDS, 'todo', 'view.html'))) {
+  throw new Error('Set LUNA_TEST_KINDS to a folder containing todo/view.html');
+}
 (async () => {
   const b = await chromium.launch();
   const mock = fs.readFileSync(__dirname + '/mock.js', 'utf8');
@@ -31,12 +35,12 @@ const KINDS = UI + '/kinds';
     const kit = { '/_luna/kit.js': ['text/javascript', KINDS + '/kit.js'], '/_luna/kit.css': ['text/css', KINDS + '/kit.css'], '/_luna/fonts/manrope-500.woff2': ['font/woff2', UI + '/fonts/manrope-latin-500-normal.woff2'], '/_luna/fonts/manrope-600.woff2': ['font/woff2', UI + '/fonts/manrope-latin-600-normal.woff2'], '/_luna/fonts/manrope-700.woff2': ['font/woff2', UI + '/fonts/manrope-latin-700-normal.woff2'] };
     if (kit[path]) return route.fulfill({ contentType: kit[path][0], headers, body: fs.readFileSync(kit[path][1]) });
     if (path === '/todo/') {
-      const html = fs.readFileSync(KINDS + '/todo/view.html', 'utf8');
+      const html = fs.readFileSync(LOCAL_KINDS + '/todo/view.html', 'utf8');
       const tag = '<meta charset="utf-8"><meta name="color-scheme" content="light dark"><link rel="stylesheet" href="/_luna/kit.css"><script src="/_luna/kit.js"></script>';
       return route.fulfill({ contentType: 'text/html', headers, body: html.replace('<head>', '<head>' + tag) });
     }
     // a file beside the page (its scripts, its pictures)
-    const beside = KINDS + path;
+    const beside = LOCAL_KINDS + path;
     if (/^\/[a-z0-9-]+\/[\w.-]+$/.test(path) && fs.existsSync(beside)) return route.fulfill({ contentType: path.endsWith('.js') ? 'text/javascript' : 'application/octet-stream', headers, body: fs.readFileSync(beside) });
     route.fulfill({ status: 404, body: '' });
   });

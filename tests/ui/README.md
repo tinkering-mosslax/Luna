@@ -45,7 +45,28 @@ The suite reports a pass only if the script exits successfully and ends with
   picker and shows the destination.
 - `theme.js` checks the contrast of secondary labels and destructive actions over
   representative light and dark surfaces; it does not measure live desktop backgrounds.
-- `bubbles.js` checks that the gallery gives the to-do list a distinct checklist icon.
+- `bubbles.js` checks Settings → Bubbles: Chat and Settings survive legacy hidden
+  settings and remain after removing all six optional bubbles; a local widget has a
+  fallback icon distinct from App; App validation rejects a typo without saving and saves
+  a resolved shortcut. It covers website and app customization entry, the one grid
+  (active, then dimmed removed tiles in one fixed shade, then Add), clearing the
+  selection, the project picker closing on scroll, Remove gliding the same tile into the
+  dimmed group without dust, Restore and the six-slot cap, and two-step deletion for
+  removed shortcuts and gallery widgets. Right-clicking an active bubble offers its own
+  change (Edit widget, Customize website… or Customize app…, whose Back returns to it) and
+  Remove; right-clicking Chat shows its card. Action menus open by right-click, **⋯** or
+  Shift+F10, move by arrow keys, close with Escape returning focus, keep the card's
+  height and scroll position, and stay centered and still between actions and
+  confirmation.
+- `local-host.js` is mandatory in CI. It uses a small fixture under `tests/ui/fixtures/`
+  to test the shared sandbox, file bridge, tabs, and recovery after a missing kind. It
+  also checks that the project picker opens without an Orca action. The fixture is not
+  part of the app payload. The optional kind suite checks the project picker and that a
+  new widget chat does not inherit draft attachments.
+- The core suite runs without a To-do package. Set `LUNA_TEST_KINDS` to the folder containing the standalone `todo/` package to also run `kinds.js`, `due.js`, `tabs.js`, and `when-test.js`. A supplied but incomplete fixture fails rather than silently skipping. Rust reminder tests cover the host's checklist timing regardless of whether To-do is present.
+- `architecture-diagram.js` checks that `docs/architecture.svg` is exactly what
+  `tools/architecture-diagram.js` draws, so the diagram is regenerated with every
+  architecture change. It needs no browser.
 - `menuopen.js` checks first render without a show event, switching between panels,
   the hidden startup window (it reports ready without showing or marking anything read,
   and a first request opens the panel asked for), and one opening duration for every

@@ -29,13 +29,15 @@ UPDATE
   Luna waits for a clear moment before showing the announcement.
 
 USE
-  - Hover over Luna      -> her bubbles pop out: Chat, Orca, Settings
-                            (and yours); they tuck away when you move off
+  - Hover over Luna      -> Chat, Settings, and any bubbles you added pop out.
+                            They tuck away when you move off
                             (click her again or elsewhere to tuck them away)
+  - Chat and Settings cannot be removed. Removing a shortcut keeps its files.
   - Ctrl+Alt+L           -> straight to the chat
-  - "<" Back or Esc      -> one step back (ends at her three bubbles)
-  - Your own bubbles     -> widgets: a site plays inside Luna (search,
-                            play, skip, seek), a to-do list reminds you
+  - "<" Back or Esc      -> one step back (ends at her menu)
+  - Your own bubbles     -> a website opens in your browser (YouTube Music
+                            plays inside Luna), an app launches, a
+                            widget such as a to-do list opens in Luna
   - Hold and drag one    -> rearrange her bubbles
   - Drag Luna            -> put her anywhere, on any monitor (let go over a
                             window's top edge and she'll sit on it).
