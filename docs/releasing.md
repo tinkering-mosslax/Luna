@@ -25,8 +25,9 @@ an installer. Publishing is separate from merging; keep previous releases availa
    startup test checks that Luna neither installs widgets nor changes existing widget files.
 3. Run the Rust tests (`cargo test --locked` from `src-tauri`) and the full
    [browser suite](../tests/ui/README.md) on the release commit. Passing PR checks
-   don't replace release-package or Windows desktop verification. On Windows, check
-   fresh and upgraded profiles (including previously hidden Chat), removing all
+   don't replace release-package checks. Use Windows desktop verification for the
+   behavior affected by the release. Check fresh and upgraded profiles (including
+   previously hidden Chat), removing all
    optional bubbles, missing-kind recovery, native reply hover near a
    screen edge, and ordinary app shortcut launching. With a disposable widget, check
    that a browser download appears in **Add a bubble** (including with Downloads moved),
@@ -44,21 +45,24 @@ an installer. Publishing is separate from merging; keep previous releases availa
    - `Install-Luna.ps1`, `Uninstall-Luna.ps1`, and `README.txt` from
      [`packaging/`](../packaging)
    - `Manrope-OFL.txt` and `Silkscreen-OFL.txt` from [`ui/fonts/`](../ui/fonts)
-5. Extract the zip into a fresh folder and verify its contents, the Windows
-   executable's version, and the archive's SHA-256. Smoke-test the Windows app.
-   Verify an in-place upgrade from the previous public release with the actual ZIP:
-   check the install destination, version, Start menu shortcut, and that settings and
-   saved chats survive. Check where any enabled sign-in entry points.
-   - If the installer, app startup or install paths, or data migrations changed,
-     test the upgrade in an isolated Windows environment, including sign-in behavior.
-   - Otherwise, a tester's intentional upgrade of a local copy can satisfy this check;
-     a separate Windows environment is not required. Recommend backing up first and
-     using the intended install folder. Record what was tested and any limits.
+5. Extract the final zip into a fresh folder and verify its contents, the Windows
+   executable's version, and the archive's SHA-256. Check the packaged PowerShell
+   scripts for syntax errors. A manual installer run is not required for every release:
+   - If the installer, install destinations, or sign-in integration changed, run the
+     actual ZIP on isolated Windows, manually or through automation. Check fresh install
+     and in-place upgrade from the previous public release, including the destination,
+     executable version, Start menu shortcut, data retention, and sign-in target.
+   - Otherwise, if an installer run is unavailable, compare the packaged install and
+     uninstall scripts against the previous public ZIP and verify the destination and
+     sign-in integration code is unchanged. Use automated regression checks for any
+     changed startup or data migration behavior, and record the Windows runtime checks
+     already performed. If the evidence is incomplete, keep the release in draft.
+     If this route passes, disclose that the actual ZIP installer was not run.
 
    The [installer test script](../tests/installer/Test-Installer.ps1) uses stand-in
    binaries and temporarily stops Luna and changes shortcuts and startup settings.
-   Keep that script in an isolated environment. A successful build, archive check,
-   browser test, or direct launch of the unpacked executable is not an installer run.
+   Keep that script in an isolated environment. A build, archive check, browser test,
+   or direct launch of the unpacked executable is not an installer run.
 
 ## Draft, publish, and confirm
 
