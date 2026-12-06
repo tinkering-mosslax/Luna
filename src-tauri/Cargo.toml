@@ -19,6 +19,7 @@ ureq = { version = "2", default-features = false, features = ["tls", "native-cer
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
 dirs = "5"
 png = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

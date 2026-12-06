@@ -77,7 +77,7 @@
 <rect x="470" y="558" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="579" font-size="14" font-weight="700" fill="#1c1c21">kind_package.rs</text>
 <text x="484" y="594" font-size="12" fill="#626269">reads .lunawidget downloads;</text>
-<text x="484" y="609" font-size="12" fill="#626269">feeds gallery and card updates</text>
+<text x="484" y="609" font-size="12" fill="#626269">checks the selected download</text>
 <rect x="470" y="670" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="691" font-size="14" font-weight="700" fill="#1c1c21">reminders.rs</text>
 <text x="484" y="706" font-size="12" fill="#626269">times on checklists;</text>

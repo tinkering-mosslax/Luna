@@ -72,7 +72,8 @@ The suite reports a pass only if the script exits successfully and ends with
   stays seen; one arriving while the gallery is open slides in while a frame recording
   shows no tile or card height moving more than 12 px a frame; one that goes fades out;
   a newer copy shows **Update** in the gallery and on an open bubble card without
-  stealing focus. Removing a bubble after reopening Settings moves it to the faded
+  stealing focus. Replacing the selected package before Add or Update refreshes the
+  selection without installing it. Removing a bubble after reopening Settings moves it to the faded
   list exactly once, even when the details card survived the reload. **Add** installs a
   download before adding its bubble, the card crossfading to it.
 - `pack-widget.js` checks `tools/pack-widget.js`: format 1, the folder name as id, every

@@ -1,5 +1,10 @@
 # Luna changelog
 
+## Unreleased
+
+- **Add** and **Update** no longer install a widget download that changed after it was
+  shown in Settings. Luna refreshes the downloads and asks you to choose again.
+
 ## 0.1.7
 
 - Luna stands on her own. **Chat** and **Settings** are her only built-in bubbles and

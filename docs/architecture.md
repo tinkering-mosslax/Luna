@@ -161,7 +161,10 @@ the file is moved. A failed recycle leaves the shortcuts in place.
 straight in Windows' Downloads folder: once when Settings opens and every two seconds
 while **Add a bubble** or an installed widget's bubble details card is visible in
 Settings. The card offers **Update** above **Remove**, using the same installer as the
-gallery. Nothing runs in the background.
+gallery. Nothing runs in the background. Listing records a SHA-256 fingerprint of the
+package bytes. Add and Update pass that fingerprint to the Rust host, which checks the
+bytes it will install. If the download changed or disappeared, nothing is installed or
+recycled; Settings refreshes the available downloads and waits for another choice.
 A file Luna can't read, that is over 4 MB or 64 files, or whose files would leave their
 own folder is ignored; of several copies of one widget, the newest counts. A download
 not installed shows **New** until hovered (`seenDownloads` remembers `id@version`); one

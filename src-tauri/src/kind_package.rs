@@ -4,9 +4,9 @@
 //! "view.html": "<base64>", ... } }`. `luna` is the format's version, the key Luna looks for;
 //! `id` is the widget's folder name; `files` are the widget folder's files, by path.
 //!
-//! Luna looks for these in your Downloads folder only while Settings' **Add a bubble** is
-//! open, and lists them there (see `downloads`). Showing one reads only what it says about
-//! itself; nothing is installed until you add it. Installing (see `install`) writes its
+//! Settings checks Downloads on open, then while **Add a bubble** or a widget's details
+//! card is visible (see `downloads`). Listing reads packages without running them;
+//! nothing is installed until Add or Update. Installing (see `install`) writes its
 //! folder beside the other kinds, replacing an older copy of the same widget (never the
 //! files bubbles keep: any inside its folder are carried forward), then recycles that
 //! widget's downloads at the installed version or older.
@@ -14,7 +14,9 @@
 use crate::kinds::{self, Kind};
 use base64::Engine;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The `.lunawidget` format this Luna reads.
@@ -23,6 +25,7 @@ const EXTENSION: &str = "lunawidget";
 /// The largest download Luna reads (its files are base64, about a third larger).
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FILES: usize = 64;
+const DOWNLOAD_CHANGED: &str = "download-changed";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +45,8 @@ struct Version {
 /// A widget download that passed every check.
 pub struct Download {
     pub path: PathBuf,
+    /// Identifies the exact package bytes listed, not just its ID and version.
+    pub fingerprint: String,
     /// What it says about itself; `id` is its folder name.
     pub kind: Kind,
     pub version: u32,
@@ -50,12 +55,13 @@ pub struct Download {
 }
 
 /// Where downloads land: Windows' Downloads folder, wherever you've moved it.
-pub fn downloads_dir() -> Option<PathBuf> {
+fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("LUNA_DOWNLOADS").map(PathBuf::from).or_else(dirs::download_dir)
 }
 
 /// A widget's files, read and checked: the id, kind.json, its version, and every file.
 struct Unpacked {
+    fingerprint: String,
     kind: Kind,
     version: u32,
     files: Vec<(String, Vec<u8>)>,
@@ -64,10 +70,16 @@ struct Unpacked {
 /// Read a `.lunawidget`, refusing anything malformed, oversized, of another format, or
 /// with a file that would land outside its own folder.
 fn unpack(path: &Path) -> Option<Unpacked> {
-    if std::fs::metadata(path).ok()?.len() > MAX_BYTES {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
-    let package: Package = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let package: Package = serde_json::from_slice(&bytes).ok()?;
     if package.luna != FORMAT || !kinds::valid_id(&package.id) || package.files.len() > MAX_FILES {
         return None;
     }
@@ -87,7 +99,8 @@ fn unpack(path: &Path) -> Option<Unpacked> {
     if kind.name.trim().is_empty() {
         kind.name = kind.id.clone();
     }
-    Some(Unpacked { kind, version, files })
+    let fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes));
+    Some(Unpacked { fingerprint, kind, version, files })
 }
 
 /// The version of the installed widget `id`, if it's installed and usable.
@@ -121,7 +134,7 @@ pub fn downloads() -> Vec<Download> {
         let later = newest.get(&widget.kind.id).is_none_or(|(v, t, _)| (widget.version, when) > (*v, *t));
         if later {
             let icon = widget.files.iter().find(|(n, _)| n == "icon.png").map(|(_, b)| b.clone());
-            let download = Download { path, kind: widget.kind, version: widget.version, icon };
+            let download = Download { path, fingerprint: widget.fingerprint, kind: widget.kind, version: widget.version, icon };
             newest.insert(download.kind.id.clone(), (download.version, when, download));
         }
     }
@@ -131,8 +144,8 @@ pub fn downloads() -> Vec<Download> {
 /// Install the widget download at `path`: its folder replaces any older copy (atomically:
 /// a failed write leaves the old one in place), then every download of that widget at
 /// this version or older goes to the Recycle Bin.
-pub fn install<'a>(path: &Path, kept: impl Iterator<Item = &'a str>) -> Result<Kind, String> {
-    let widget = unpack(path).ok_or("This widget download can't be read.")?;
+pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a str>) -> Result<Kind, String> {
+    let widget = unpack(path).filter(|w| w.fingerprint == expected).ok_or(DOWNLOAD_CHANGED)?;
     let id = widget.kind.id.clone();
     if installed_version(&id).is_some_and(|v| v > widget.version) {
         return Err("A newer copy of this widget is already installed.".into());
@@ -192,7 +205,8 @@ pub fn install<'a>(path: &Path, kept: impl Iterator<Item = &'a str>) -> Result<K
     let _ = std::fs::remove_dir_all(&previous);
     // one copy remains, Luna's: this widget's downloads (copies included) go to the bin
     for (download, _, other) in scan() {
-        if other.kind.id == id && other.version <= widget.version {
+        if other.kind.id == id && other.version <= widget.version
+            && (download != path || other.fingerprint == expected) {
             let _ = crate::util::to_recycle_bin(&download);
         }
     }
@@ -231,7 +245,7 @@ fn saved_files<'a>(target: &Path, kept: impl Iterator<Item = &'a str>) -> Result
 /// Downloads folder (never any other file the page names).
 pub fn is_download(path: &Path) -> bool {
     let in_downloads = downloads_dir().zip(path.parent()).is_some_and(|(dir, parent)| parent == dir);
-    in_downloads && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) && path.is_file()
+    in_downloads && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
 
 #[cfg(test)]
@@ -269,7 +283,7 @@ mod tests {
         assert_eq!(installed_version("notes"), None);
 
         // installing: its folder appears beside the others; both downloads of it go
-        let kind = install(&found[0].path, std::iter::empty()).unwrap();
+        let kind = install(&found[0].path, &found[0].fingerprint, std::iter::empty()).unwrap();
         assert_eq!((kind.id.as_str(), kind.name.as_str()), ("notes", "Widget notes"));
         assert_eq!(installed_version("notes"), Some(2));
         assert!(!downloads.join("notes.lunawidget").exists() && !downloads.join("notes (1).lunawidget").exists());
@@ -278,7 +292,8 @@ mod tests {
 
         // an older download never replaces a newer install; a newer one updates it in place
         std::fs::write(downloads.join("old.lunawidget"), package("notes", 1, &[])).unwrap();
-        assert!(install(&downloads.join("old.lunawidget"), std::iter::empty()).is_err());
+        let old = &super::downloads()[0];
+        assert!(install(&old.path, &old.fingerprint, std::iter::empty()).is_err());
         std::fs::write(downloads.join("new.lunawidget"), package("notes", 3, &[("view.html", "<p>three</p>")])).unwrap();
         let saved = kinds_dir.join("notes/lists/Groceries.md");
         let outside = kinds_dir.join("Outside.md");
@@ -286,12 +301,14 @@ mod tests {
         std::fs::write(&saved, "- [x] Apples\n").unwrap();
         std::fs::write(&outside, "unchanged").unwrap();
         let kept = || [&saved, &outside].into_iter().map(|p| p.to_str().unwrap());
-        install(&downloads.join("new.lunawidget"), kept()).unwrap();
+        let update = &super::downloads()[0];
+        install(&update.path, &update.fingerprint, kept()).unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "- [x] Apples\n");
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
         let conflict = downloads.join("conflict.lunawidget");
         std::fs::write(&conflict, package("notes", 4, &[("lists/Groceries.md", "replacement")])).unwrap();
-        assert!(install(&conflict, kept()).is_err());
+        let update = &super::downloads()[0];
+        assert!(install(&conflict, &update.fingerprint, kept()).is_err());
         assert!(conflict.is_file());
         assert_eq!(installed_version("notes"), Some(3));
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "- [x] Apples\n");
@@ -301,6 +318,45 @@ mod tests {
         std::env::remove_var("LUNA_KINDS");
         std::env::remove_var("LUNA_DOWNLOADS");
         let _ = std::fs::remove_dir_all(kinds_dir);
+        let _ = std::fs::remove_dir_all(downloads);
+    }
+
+    #[test]
+    fn rejects_a_changed_selection_without_installing_or_recycling() {
+        let _env = crate::tests::env_lock();
+        let (root, downloads) = (temp("changed-kinds"), temp("changed-downloads"));
+        std::env::set_var("LUNA_KINDS", &root);
+        std::env::set_var("LUNA_DOWNLOADS", &downloads);
+        let path = downloads.join("notes.lunawidget");
+        std::fs::write(&path, package("notes", 1, &[])).unwrap();
+        let first = super::downloads().remove(0);
+        install(&path, &first.fingerprint, std::iter::empty()).unwrap();
+        std::fs::write(&path, package("notes", 2, &[])).unwrap();
+        let selected = super::downloads().remove(0);
+
+        for replacement in [
+            package("other", 2, &[]),
+            package("notes", 3, &[]),
+            package("notes", 2, &[("view.html", "<p>different, same version</p>")]),
+            "incomplete".into(),
+        ] {
+            std::fs::write(&path, &replacement).unwrap();
+            assert_eq!(install(&path, &selected.fingerprint, std::iter::empty()).unwrap_err(), DOWNLOAD_CHANGED);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+            assert_eq!(installed_version("notes"), Some(1));
+            assert!(kinds::find("other").is_none());
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(install(&path, &selected.fingerprint, std::iter::empty()).unwrap_err(), DOWNLOAD_CHANGED);
+        std::fs::write(&path, package("notes", 2, &[("view.html", "<p>different, same version</p>")])).unwrap();
+        let refreshed = super::downloads().remove(0);
+        install(&path, &refreshed.fingerprint, std::iter::empty()).unwrap();
+        assert_eq!(installed_version("notes"), Some(2));
+        assert!(!path.exists());
+
+        std::env::remove_var("LUNA_KINDS");
+        std::env::remove_var("LUNA_DOWNLOADS");
+        let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(downloads);
     }
 

@@ -121,5 +121,6 @@ bubble, and moves the download to the Recycle Bin, so one copy remains. A later 
 with a higher `version` shows **Update** and replaces the kind's folder; the files its
 bubbles keep stay at their existing paths, including files saved inside the widget folder.
 If the package tries to supply a file at a saved file's path, Luna rejects the update.
+If a download changes after Luna shows it, Add or Update waits for you to choose again.
 A download Luna can't read, or one
 whose files would land outside its own folder, never appears.

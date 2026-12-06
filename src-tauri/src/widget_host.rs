@@ -631,7 +631,7 @@ pub(crate) async fn list_downloads() -> serde_json::Value {
             .map(|d| {
                 let glyph = d.icon.as_deref().and_then(png_glyph);
                 json!({ "file": d.path, "id": d.kind.id, "name": d.kind.name, "about": d.kind.about,
-                        "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph })
+                        "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph, "fingerprint": d.fingerprint })
             })
             .collect::<Vec<_>>()
     })
@@ -643,7 +643,7 @@ pub(crate) async fn list_downloads() -> serde_json::Value {
 /// Install a widget download (only a `.lunawidget` straight in the Downloads folder): it
 /// joins the other kinds and the download goes to the Recycle Bin. Returns the kind's id.
 #[tauri::command]
-pub(crate) async fn install_download(app: AppHandle, file: String) -> R<String> {
+pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: String) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = std::path::PathBuf::from(file);
         if !kind_package::is_download(&path) {
@@ -653,7 +653,7 @@ pub(crate) async fn install_download(app: AppHandle, file: String) -> R<String> 
         let g = lock(&agent.inner);
         let kept = g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts)
             .filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str());
-        kind_package::install(&path, kept).map(|k| k.id)
+        kind_package::install(&path, &fingerprint, kept).map(|k| k.id)
     })
     .await
     .map_err(|e| e.to_string())?
