@@ -227,7 +227,7 @@ fn open_link(url: String) -> R<()> {
 }
 
 /// "Back" from the chat or Settings: the bubble (which has already tucked itself away)
-/// is hidden, kept warm for coming back, and Luna's three bubbles return.
+/// is hidden, kept warm for coming back, and Luna's menu returns.
 #[tauri::command]
 fn back_to_menu(app: AppHandle) {
     tuck_away(app.clone());
@@ -259,7 +259,7 @@ fn tuck_away(app: AppHandle) {
     }
 }
 
-/// Bring Luna's three bubbles out (the chat is on its way back into her).
+/// Bring Luna's menu out (the chat is on its way back into her).
 #[tauri::command]
 fn show_luna_menu(app: AppHandle) {
     #[cfg(windows)]
@@ -281,22 +281,19 @@ fn menu_action(app: &AppHandle, i: usize) {
             }
         }
         1 => {
-            if let Err(e) = open_in_orca(app.clone()) {
-                let slot = app.state::<NativeSlot>().0.clone();
-                say(&slot, format!("I couldn't open Orca: {e}"), Duration::from_secs(5));
-            }
-        }
-        2 => {
             let _ = open_bubble(app, "settings");
         }
-        // your own bubbles: each one is a widget
         k => {
-            let _ = open_bubble(app, &format!("widget:{}", k - 3));
-            let wants_page = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k - 3).map(widget_of));
-            if let Some(widgets::Widget::Web { url }) = wants_page {
-                // start the site straight away (hidden), so it's ready by the time you look
-                let name = shortcut_at(app, k - 3).map(|s| s.name).unwrap_or_default();
-                let _ = web_window(app, &url, &name);
+            let index = k - 2;
+            let Some(sc) = shortcut_at(app, index) else { return };
+            match widget_of(&sc) {
+                widgets::Widget::App { .. } | widgets::Widget::Link { .. } => widget_host::open_shortcut(app, &sc),
+                widget => {
+                    let _ = open_bubble(app, &format!("widget:{index}"));
+                    if let widgets::Widget::Web { url } = widget {
+                        let _ = web_window(app, &url, &sc.name);
+                    }
+                }
             }
         }
     }
@@ -625,7 +622,9 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         }
         let mut new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
         new_cfg.shortcuts.retain(|s| !s.target.trim().is_empty());
-        new_cfg.shortcuts.truncate(config::MAX_SHORTCUTS);
+        if new_cfg.shortcuts.len() > config::MAX_SHORTCUTS {
+            return Err(format!("Only {} optional bubbles can be active. Remove one first.", config::MAX_SHORTCUTS));
+        }
         restart_agent = new_cfg.claude_permission_mode != g.cfg.claude_permission_mode
             || new_cfg.claude_path != g.cfg.claude_path
             || new_cfg.pi_path != g.cfg.pi_path;
@@ -641,26 +640,6 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
     let cfg = lock(&agent.inner).cfg.clone();
     sync_shortcuts(&app, &cfg);
     widget_host::sync_theme(&app, &cfg);
-    Ok(())
-}
-
-/// Hand the current chat over to Orca: open Orca on the same worktree, step Luna's agent
-/// aside so the two never write to the same conversation, and tuck the bubble away.
-fn open_in_orca(app: AppHandle) -> R<()> {
-    let agent = app.state::<SharedAgent>();
-    let (sel, orca_path) = {
-        let g = lock(&agent.inner);
-        (g.sel.clone(), g.cfg.orca_path.clone())
-    };
-    let (exe, cli) = util::find_orca(&orca_path);
-    // Orca opens on the same worktree, in a chat with the same agent (Pi or Claude Code)
-    let orca_agent = matches!(sel.agent.as_str(), "pi" | "claude").then(|| sel.agent.clone());
-    util::open_in_orca(exe, cli, sel.worktree.clone(), orca_agent)?;
-    // Luna's agent for this chat stops; the conversation is saved and Orca picks it up.
-    agent.reopen();
-    close_chat_window(&app);
-    let slot = app.state::<NativeSlot>().0.clone();
-    say(&slot, "See you in Orca!".into(), Duration::from_millis(2600));
     Ok(())
 }
 
@@ -724,19 +703,17 @@ fn farewell_line() -> String {
     lines[n % lines.len()].to_string()
 }
 
-
 // ---------- tray ----------
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     let open = MenuItem::with_id(app, "open", "Open chat", true, None::<&str>)?;
-    let orca = MenuItem::with_id(app, "orca", "Open Orca", true, None::<&str>)?;
     let roam = CheckMenuItem::with_id(app, "roam", "Let Luna roam", true, cfg.wander, None::<&str>)?;
     let home = MenuItem::with_id(app, "home", "Bring Luna back", true, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "autostart", "Start with Windows", cfg!(windows), config::autostart_enabled(), None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Luna", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &orca, &roam, &home, &auto, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &roam, &home, &auto, &sep, &quit])?;
 
     let roam2 = roam.clone();
     let auto2 = auto.clone();
@@ -747,9 +724,6 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(move |app, e| match e.id.as_ref() {
             "open" => {
                 let _ = open_chat_window(app);
-            }
-            "orca" => {
-                let _ = open_in_orca(app.clone());
             }
             "roam" => {
                 let agent = app.state::<SharedAgent>();
@@ -822,7 +796,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let cfg = config::load();
-            kinds::install();
+            kinds::prepare_directory();
             reminders::start(&handle);
             // checking/updating "start with Windows" can take a moment: never make her wait
             std::thread::spawn(|| config::ensure_autostart(&mut config::load()));
@@ -958,13 +932,6 @@ pub fn run() {
                         // Replies left unread before the last quit: her Chat bubble's dot and
                         // "Reply" show from the start, not only after the next chat event.
                         sync_cat_status(&n, &luna_view(&startup_state(&handle)));
-                        // Orca's own icon for the middle bubble (looked up off the main thread)
-                        let (n2, orca_path) = (n.clone(), cfg.orca_path.clone());
-                        std::thread::spawn(move || {
-                            if let (Some(exe), _) = util::find_orca(&orca_path) {
-                                n2.set_orca_exe(exe);
-                            }
-                        });
                         let _ = slot.set(n);
                         sync_shortcuts(&handle, &cfg);
                         // the sites in your bubbles load (hidden) once she's settled in, so
@@ -1044,6 +1011,7 @@ pub fn run() {
             widget_host::widget_state,
             widget_host::widget_icon,
             widget_host::widget_launch,
+            widget_host::find_app,
             widget_host::list_kinds,
             widget_host::bubble_looks,
             widget_host::widget_read,
@@ -1077,7 +1045,6 @@ pub fn run() {
             }
         });
 }
-
 
 #[cfg(test)]
 mod permission_tests {

@@ -55,9 +55,11 @@ keys within the menu, and return focus to the opener on Esc.
 Native status bubbles use a roughly 220 ms changeover between dots, labels and
 reply previews. The same glass surface stays visible and clickable as it resizes.
 It makes room for the incoming words before crossfading the unscaled content, then
-settles to the new size. Windows' reduced-motion setting skips the changeover.
+settles to the new size. A hovered preview fits to the pointer's entry point once
+per hover, not to every pointer movement. Windows' reduced-motion setting skips
+the changeover.
 
-To-do rows that change position glide vertically for 220 ms with `--move`, starting from
+In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically
 and the other rows glide around an outlined landing slot. Dropping or canceling settles
 the held row from where it was released, without bounce or scale. The grip hides
@@ -65,6 +67,34 @@ immediately on pointer release, independent of the landing glide. It can reappea
 the pointer moves again or the user returns to keyboard navigation. With reduced motion,
 the list previews and applies the new order in place. Task deletion keeps its pixel
 dust; the Undo notice then enters with a short fade and translation above the add field.
+
+## Settings bubbles
+
+The grid, its details card and the action menus in Settings → Bubbles follow the rules
+above. With reduced motion, every change below applies in place.
+
+- **Card.** It opens with the existing short entrance. Switching tiles keeps the one card:
+  the old content fades out (90 ms), the new fades in (130 ms) without scaling text, and
+  the card eases to its new height (200 ms, `--move`). Closing disables its controls at
+  once, then fades and collapses it in place (180 ms); a new selection overrides a
+  pending close.
+- **Action menus.** Tile and gallery menus use the dropdowns' surface, rows and entrance
+  (`list-in`, sliding from the side they open on). A grid tile's menu (active or removed)
+  is centered in the panel; a gallery item's is right-aligned to its row. Confirmation replaces the
+  actions in the same menu, which stays in place.
+- **Remove and Restore.** The grid moves on the click and saves in the background; a
+  failed save glides it back. Each tile keeps its identity and icon while it moves,
+  dimming or brightening on the way. Within a row, tiles glide sideways (300 ms,
+  `cubic-bezier(0.4, 0, 0.2, 1)`, gentler at the start than `--move` over a tile's
+  width). A tile changing rows slips 14 px out the way it is going while fading, then
+  slips in from the other side at its new place, so nothing sweeps diagonally across the
+  grid. The grid's height eases too, so nothing below it jumps. Removing is not
+  deleting, so it has no pixel dust. Fresh icons follow once the tiles settle.
+- **Delete.** Deleting a shortcut or a gallery entry uses Luna's pixel dust, as deleting
+  does everywhere. The item fades where it stands (150 ms, `--exit`), then the others
+  close the gap: tiles glide as above, a gallery row collapses (200 ms, `--move`).
+- **One shade.** A removed tile keeps one opacity; hover and focus show on its outline,
+  as on active tiles.
 
 ## Sources
 

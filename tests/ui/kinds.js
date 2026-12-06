@@ -7,6 +7,10 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const UI = path.join(__dirname, '..', '..', 'ui');
 const KINDS = UI + '/kinds';
+const LOCAL_KINDS = process.env.LUNA_TEST_KINDS;
+if (!LOCAL_KINDS || !fs.existsSync(path.join(LOCAL_KINDS, 'todo', 'view.html'))) {
+  throw new Error('Set LUNA_TEST_KINDS to a folder containing todo/view.html');
+}
 (async () => {
   const b = await chromium.launch();
   const mock = fs.readFileSync(__dirname + '/mock.js', 'utf8');
@@ -15,6 +19,10 @@ const KINDS = UI + '/kinds';
     const s = window.__kept || (window.__kept = { text: '# Today\\n- [ ] Reply to Sam about the venue\\n- [ ] Renew passport\\nnotes stay as they are\\n- [x] Set up Tavily\\n', stamp: 5 });
     if (c === 'get_settings') return { maxShortcuts: 6, customAgents: [], extraProjects: [], shortcuts: window.__shortcuts || [] };
     if (c === 'list_kinds') return { kinds: [{ id: 'todo', name: 'To-do list', about: 'Keep tasks, with tabs and reminders', ext: '.md' }], keepIn: 'C:\\\\Users\\\\me\\\\Documents\\\\Luna', folder: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\luna\\\\kinds' };
+    if (c === 'get_projects') return { projects: [{ path: 'Old', name: 'Old' }, { path: 'D:/Widget Project', name: 'Widget Project' }] };
+    if (c === 'get_worktrees') return [{ path: a.path, name: a.path }];
+    if (c === 'get_snapshot') return { selection: { project: 'Old', worktree: 'Old', agent: 'pi', conversation: 'previous-session' }, chat: 1, items: [] };
+    if (c === 'select') return { selection: a.selection, chat: 2, items: [] };
     if (c === 'pick_folder') return 'D:\\\\Notes';
     if (c === 'widget_info') return { name: 'To-do list', target: 'C:\\\\x\\\\To-do.md', widget: { kind: 'kind', id: 'todo', path: 'C:\\\\x\\\\To-do.md', url: 'http://luna-kind.localhost/todo/' } };
     if (c === 'widget_read') return { text: s.text, stamp: s.stamp };
@@ -32,12 +40,12 @@ const KINDS = UI + '/kinds';
     const kit = { '/_luna/kit.js': ['text/javascript', KINDS + '/kit.js'], '/_luna/kit.css': ['text/css', KINDS + '/kit.css'], '/_luna/fonts/manrope-500.woff2': ['font/woff2', UI + '/fonts/manrope-latin-500-normal.woff2'], '/_luna/fonts/manrope-600.woff2': ['font/woff2', UI + '/fonts/manrope-latin-600-normal.woff2'], '/_luna/fonts/manrope-700.woff2': ['font/woff2', UI + '/fonts/manrope-latin-700-normal.woff2'] };
     if (kit[path]) return route.fulfill({ contentType: kit[path][0], headers, body: fs.readFileSync(kit[path][1]) });
     if (path === '/todo/') {
-      const html = fs.readFileSync(KINDS + '/todo/view.html', 'utf8');
+      const html = fs.readFileSync(LOCAL_KINDS + '/todo/view.html', 'utf8');
       const tag = '<meta charset="utf-8"><meta name="color-scheme" content="light dark"><link rel="stylesheet" href="/_luna/kit.css"><script src="/_luna/kit.js"></script>';
       return route.fulfill({ contentType: 'text/html', headers, body: html.replace('<head>', '<head>' + tag) });
     }
     // a file beside the page (its scripts, its pictures)
-    const beside = KINDS + path;
+    const beside = LOCAL_KINDS + path;
     if (/^\/[a-z0-9-]+\/[\w.-]+$/.test(path) && fs.existsSync(beside)) return route.fulfill({ contentType: path.endsWith('.js') ? 'text/javascript' : 'application/octet-stream', headers, body: fs.readFileSync(beside) });
     route.fulfill({ status: 404, body: '' });
   });
@@ -56,19 +64,37 @@ const KINDS = UI + '/kinds';
     await p.waitForTimeout(700);
     await p.click('#menu-row .mb.add .mb-face');
     await p.waitForTimeout(200);
-    await p.click('#bubble-card .tile:nth-child(3)');
+    await p.getByRole('button', { name: /^To-do list / }).click();
     await p.waitForTimeout(150);
     await p.click('#bubble-card .btn.primary');
     await p.waitForTimeout(200);
     const saved = await p.evaluate(() => window.__calls.filter((c) => c[0] === 'save_settings' && c[1].settings.shortcuts).pop()[1].settings.shortcuts);
     check(`${scheme}: added from the gallery: a bubble of that kind, its file named after it`, JSON.stringify(saved) === JSON.stringify([{ name: 'To-do list', target: 'C:\\Users\\me\\Documents\\Luna\\To-do list.md', kind: 'todo' }]), saved);
+    // Attach a draft file before opening the setup.
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));
+    await p.locator('#input').waitFor({ state: 'visible' });
+    await p.evaluate(() => window.__emit('tauri://drag-drop', { paths: ['D:/Reference.png'] }));
+    await p.locator('#attachments').getByText('Reference.png').waitFor();
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
+    await p.locator('#settings').waitFor({ state: 'visible' });
     // Make your own: the chat, with a start on asking an agent
     await p.click('#menu-row .mb.add .mb-face');
     await p.waitForTimeout(200);
     await p.click('#bubble-card .tile.make');
-    await p.waitForTimeout(500);
+    await p.getByRole('button', { name: 'Back', exact: true }).and(p.locator('#bubble-card button')).click();
+    check(`${scheme}: backing out leaves Settings open`, await p.locator('#settings').isVisible(), '');
+    await p.click('#bubble-card .tile.make');
+    await p.getByRole('button', { name: 'Project', exact: true }).click();
+    await p.getByRole('listbox').getByRole('option', { name: /Widget Project/ }).click();
+    check(`${scheme}: setup has no attachment picker`, await p.locator('#bubble-card input[type=checkbox]').count() === 0, '');
+    await p.getByRole('button', { name: 'Continue in new chat' }).click();
+    await p.waitForFunction(() => document.querySelector('#input').value.includes('Make me a new kind'));
+    const selected = await p.evaluate(() => window.__calls.filter(([c]) => c === 'select').at(-1)?.[1]);
+    check(`${scheme}: chosen folder opens a fresh chat without resume`, selected?.selection?.worktree === 'D:/Widget Project' &&
+      selected.selection.project === 'D:/Widget Project' && selected.selection.conversation === '' && !selected.resume, selected);
     const draft = await p.$eval('#input', (e) => e.value);
-    check(`${scheme}: Make your own starts asking an agent, pointing at the how-to`, draft === 'Read C:\\Users\\me\\AppData\\Roaming\\luna\\kinds\\README.md and follow its rules for agents: work only in one new folder there, and change nothing else. Then make me a new kind of bubble for Luna: ' && (await p.evaluate(() => document.activeElement.id)) === 'input', draft);
+    check(`${scheme}: Make your own starts asking an agent, pointing at the how-to`, draft === 'Read C:\\Users\\me\\AppData\\Roaming\\luna\\kinds\\README.md and follow its rules for agents. Work only in one new folder there, and change nothing else.\nMake me a new kind of bubble for Luna: ' && (await p.evaluate(() => document.activeElement.id)) === 'input', draft);
+    check(`${scheme}: new chat does not copy the previous draft's file`, await p.locator('#attachments .file-chip').count() === 0, await p.locator('#attachments').textContent());
     await p.fill('#input', '');
 
     // ---- the bubble: its page, sealed off, looking like Luna

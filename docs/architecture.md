@@ -3,6 +3,15 @@
 This guide describes the shipped desktop app. See the [README](../README.md) for user
 behavior and the [release guide](releasing.md) for building and packaging it.
 
+![Luna architecture: what's on screen, the Rust host modules, and what lives outside Luna](architecture.svg)
+
+The diagram is drawn by [`tools/architecture-diagram.js`](../tools/architecture-diagram.js).
+Whenever the architecture changes (a module, a boundary, or how parts talk to each
+other), update the description in that script, run `node tools/architecture-diagram.js`,
+and commit the new `architecture.svg` with the change. The browser suite's
+`architecture-diagram.js` check fails while the saved image differs from what the script
+draws.
+
 ## One bubble, several conversations
 
 - The native Win32 cat and its menu live in [`cat_native/`](../src-tauri/src/cat_native).
@@ -15,7 +24,7 @@ behavior and the [release guide](releasing.md) for building and packaging it.
   opened once the page is ready, so no `bubble-show` is lost. If a queued click is still
   waiting after 5 seconds, the hidden window is closed and the panel opens the ordinary
   way, by building the window visibly. Hovering never creates a window.
-- **Tucking away.** Closing a panel (Back, a click elsewhere, Esc, opening Orca) hides the
+- **Tucking away.** Closing a panel (Back, a click elsewhere, or Esc) hides the
   window and keeps it, ready, for as long as Luna runs, so every opening is the same quick
   one and a typed draft survives. It costs one WebView's memory while idle. The window is
   only built again if it was lost (the stuck-start fallback above, or a page that never
@@ -97,7 +106,7 @@ selection. It remains selected whether the bubble is hidden and shown again or L
 is restarted. Removing another entry leaves the selected chat alone. The Tauri command
 `close_chat` performs this operation; **Stop** and **Delete conversation** are separate.
 
-## Projects and Orca
+## Projects and conversations
 
 [`projects.rs`](../src-tauri/src/projects.rs) combines folders explicitly added in Luna
 with local folders it discovers from saved chats. It deduplicates paths and excludes
@@ -106,9 +115,87 @@ list without changing the folder, its history, or any running chat. Adding the f
 back removes the hidden setting. Worktrees come from Git, with a single folder entry
 for non-Git projects.
 
-Luna does not read Orca's project database or synchronize project lists with Orca.
-**Open in Orca** is an explicit handoff, not part of project discovery or chat
-persistence.
+Luna discovers projects and runs configured chat agents independently. It does
+not look for Orca, read its workspaces, or hand chats off to another app.
+
+## Local widgets and desktop shortcut menu
+
+Luna owns the host: the desktop menu, Settings, the sandboxed frame, the kit, theme,
+file bridge and checklist reminders. A widget (a *kind*) owns its page, artwork and
+behavior in its own folder under `%APPDATA%\luna\kinds`. Luna ships no widgets. A
+missing or broken widget affects only its own bubbles.
+
+Chat and Settings are the only built-in menu items and cannot be hidden or removed.
+Old `hiddenBubbles` settings are ignored and not written back. The legacy built-in
+`orca` order key is ignored, not converted; an Orca app the user adds is an ordinary
+App shortcut. Saved shortcut targets are the keys for order and identity.
+
+### Shortcut states
+
+A shortcut is in exactly one list in `config.json`: `shortcuts` (active, at most six)
+or `archivedShortcuts` (removed).
+
+| Action | From → to | Effect |
+|---|---|---|
+| Add | none → active | Only with a free slot. App entries resolve to a local `.exe` or Start menu shortcut first; a duplicate target is refused. |
+| Remove | active → removed | Leaves the desktop menu, prewarming, reminders and the file bridge. An embedded site's window is closed and its cached state dropped. |
+| Restore | removed → active | Only with a free slot. |
+| Delete shortcut | removed → none | After a second confirmation. Forgets the shortcut only: never its app, widget folder or kept file. |
+
+Settings saves on the backend, which rejects more than six active shortcuts instead of
+truncating; loading archives any older overflow. Settings moves the grid at once and
+saves in the background; a failed save moves it back and says why.
+
+### Gallery
+
+**Add a bubble** lists Website, App, every usable local widget, and **Make your own**.
+A widget's action menu offers **Edit widget** and **Delete…**. Confirmed gallery
+deletion adds only the kind ID to `hiddenKinds`: the folder, existing shortcuts and
+kept files are unchanged, and there is no list of deleted entries.
+
+**Make your own**, **Create a custom website bubble…**, **Create a custom app bubble…**
+and **Edit widget** share one setup: choose a project with Luna's project picker, then
+continue in a fresh conversation with an unsent draft. Every draft first points the
+agent at the authoring guide's rules, then states its scope (one new folder, or only the
+named widget's folder) and ends where the user describes what they want. App
+customization validates the app first. Drafts copy no attachments, launch nothing and
+add no shortcut. The chosen project does not change where Luna discovers widgets.
+
+### Widget lifecycle
+
+| State | Transition |
+|---|---|
+| Startup | Prepare the kinds directory and refresh the authoring guide. Do not install widgets, compare manifest versions, or modify kind folders or their kept files. |
+| Discovery | A folder is usable with a valid id, a readable `kind.json` and a `view.html`. The gallery lists usable folders; a shortcut stores the kind ID and its kept file's path, never widget code. |
+| Open | Host the kind in a sandboxed iframe. Native apps launch directly; ordinary websites open in the default browser. Only the exact `music.youtube.com` host uses the embedded media route and prewarming. |
+| Missing | A shortcut whose widget is no longer usable shows an error instead of mounting a frame. Other shortcuts stay available. |
+| Close or switch | Remove the frame and stop checking its file. Ignore replies from superseded panel-open requests. The next bubble opens independently. |
+
+The file bridge (`widget_read`, `widget_write`, `widget_stamp`) addresses a bubble's
+file by its kind ID and kept-file target, not its position in the list. Removing or
+reordering another bubble therefore cannot redirect a file operation, and a removed
+bubble's requests are rejected.
+
+### Settings state
+
+Settings → Bubbles is one grid: Chat, Settings and the active shortcuts in menu order,
+then removed shortcuts in one fixed dim shade, then Add while a slot is free. Only active
+tiles can be dragged. Selecting a tile shows one details card; **×** or selecting it
+again clears the selection without changing either list. Right-click (or Shift+F10)
+opens a tile's actions: an active optional bubble offers **Edit widget**, **Customize
+website…** or **Customize app…** (the shared new-chat setup, whose Back returns to that
+bubble) and **Remove**; a removed one offers **Restore** and **Delete shortcut…**; Chat
+and Settings show their card.
+
+At most one action menu or dropdown is open. Each closes when its anchor scrolls, when
+another opens, on Escape, Tab or an outside press, and when the panel changes. Icon and
+gallery refreshes arrive asynchronously: they redraw only when their data changed, wait
+until an open menu closes, and redraw only the grid, so an open card, form or typed text
+is never rebuilt. Removed tiles use an already-saved site icon; nothing is fetched for
+them. Motion for the card, menus and grid is described in [Motion](motion.md#settings-bubbles).
+
+On the desktop, only drawn geometry contributes to the native layered window and pointer
+handling. See [Motion](motion.md) for reply previews.
 
 ## Verification boundaries
 

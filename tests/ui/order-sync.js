@@ -24,11 +24,11 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
   await p.waitForTimeout(700);
   const row = () => p.$$eval('#menu-row .mb .mb-name', (l) => l.map((e) => e.textContent));
-  check('Settings shows her order', JSON.stringify(await row()) === JSON.stringify(['Chat', 'YouTube Music', 'Orca', 'Settings', 'Add']), await row());
+  check('Settings shows her order', JSON.stringify(await row()) === JSON.stringify(['Chat', 'YouTube Music', 'Settings', 'Add']), await row());
   // dragged around her: Luna saves it and tells the chat
   await p.evaluate(() => window.__emit('settings-changed', { ...window.__st, menuOrder: ['orca', 'chat', 'settings', 'https://music.youtube.com/'], maxShortcuts: 6, customAgents: [], extraProjects: [] }));
   await p.waitForTimeout(200);
-  check('rearranged around her: Settings shows the new order at once', JSON.stringify(await row()) === JSON.stringify(['Orca', 'Chat', 'Settings', 'YouTube Music', 'Add']), await row());
+  check('rearranged around her: Settings shows the new order at once', JSON.stringify(await row()) === JSON.stringify(['Chat', 'Settings', 'YouTube Music', 'Add']), await row());
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');

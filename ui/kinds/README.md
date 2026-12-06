@@ -6,7 +6,6 @@ Add a bubble** the next time you open it.
 
 ```
 kinds/
-  todo/            the to-do list Luna comes with: a good example to start from
   your-kind/
     kind.json      what it's called
     view.html      what it shows in Luna's bubble
@@ -15,21 +14,21 @@ kinds/
 
 The folder's name is the kind's id: lowercase letters, digits and dashes only.
 
-## Rules for agents making a kind
+## Rules for agents making or changing a kind
 
-You are adding one bubble to Luna, not changing Luna. Follow these exactly:
+You are adding or changing one bubble, not changing Luna. Follow these exactly:
 
-1. **One new folder.** Make a new folder here whose name isn't taken yet, and create or
-   change files only inside it: `kind.json`, `view.html`, `icon.png`, and any scripts,
+1. **A new kind: one new folder.** Make a new folder here whose name isn't taken yet, and
+   create files only inside it: `kind.json`, `view.html`, `icon.png`, and any scripts,
    styles or pictures the page needs.
-2. **Touch nothing else.** Don't change, move or delete the other kinds' folders, the
-   to-do list (`todo/`: Luna replaces it with her own copy when she updates), this
-   README, Luna's kit, her settings (`config.json` one folder up), the files bubbles
-   keep in Documents\Luna, or Luna's own program or source code. If the kind seems to need
+2. **Changing a kind: only the folder you were asked to change.** Settings' **Edit
+   widget** names it. Keep its folder name (its id) and `file`, so existing bubbles and
+   their files keep working, and raise its `version`.
+3. **Touch nothing else.** Don't change, move or delete any other kind's folder, this
+   README, Luna's kit, her settings (`config.json` one folder up), the files bubbles keep
+   in Documents\Luna, or Luna's own program or source code. If the kind seems to need
    something from Luna that the kit below doesn't offer, say so instead of changing Luna.
-3. **Changing a kind you made before:** edit only its own folder, and raise its
-   `version`.
-4. **Check it.** The new kind is listed in **Settings, Bubbles, Add a bubble** (Luna reads
+4. **Check it.** The kind is listed in **Settings, Bubbles, Add a bubble** (Luna reads
    this folder each time it opens). Tell the user its folder's name.
 
 ## kind.json
@@ -53,13 +52,14 @@ You are adding one bubble to Luna, not changing Luna. Follow these exactly:
   have a time, written at their end: `(by 2026-12-05 17:00)`, `(by 2026-12-05)` or
   `(by 17:00)` (today). Luna minds those times even while the bubble is closed: she says
   so an hour before; from ten minutes before she leaps at your pointer and swats at it
-  until it's ticked off; and she shows "Due" over her head until it's done. The to-do list's `when.js` understands times
-  as people say them ("by friday 5pm", "every day"); a kind can use it too. A to-do can
-  repeat, written before its time: `(every day)`, `(every weekday)`, `(every week)` or
+  until it's ticked off; and she shows "Due" over her head until it's done. Luna reads
+  only these written forms; a page that accepts times as people say them ("by friday
+  5pm") turns them into these forms itself. A to-do can repeat, written before its time: `(every day)`, `(every weekday)`, `(every week)` or
   `(every month)`. Ticked, Luna notes the day (`(every day, done 2026-12-01)`) and brings
   it back unticked the next time round, with any date it has moved on, open or not. Her
   menu bubble shows how many are left to do.
-- `version`: raise it when you change the kind.
+- `version`: author metadata. Raise it when you change the kind. Luna does not install
+  kinds, compare versions, or replace kind files on app updates.
 
 ## view.html
 
@@ -96,4 +96,4 @@ means something.
 
 About 64 by 64 pixels, on a transparent background. Luna redraws it in her line style: she
 keeps its outline, and anything inside it in a clearly lighter or darker colour. A solid
-shape with light marks in it works well (see the to-do list's).
+shape with light marks in it works well.

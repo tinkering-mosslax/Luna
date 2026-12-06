@@ -42,6 +42,15 @@ configuration, packaging, and releases.
    diff. Distinguish behavior verified in tests or in the app from behavior only
    inspected in source. Never present unshipped work as released.
 
+### Architecture diagram
+
+`docs/architecture.svg` must always show the current architecture. Any change to a
+module, a boundary, or how parts talk to each other updates the description in
+`tools/architecture-diagram.js` in the same update; then run
+`node tools/architecture-diagram.js` and commit the regenerated image. The browser
+suite's `architecture-diagram.js` check fails while the image is out of date, and the
+**Documentation** line must say whether the diagram changed.
+
 ### Completion gate
 
 Every final handoff must include a **Documentation** line with the paths updated

@@ -42,7 +42,7 @@ can turn that off in the tray menu).
 
 | To | Do |
 |---|---|
-| Open her bubbles | Rest the pointer on Luna, or click her: **Chat**, **Orca**, **Settings** and any you added pop out around her |
+| Open her bubbles | Rest the pointer on Luna, or click her: **Chat**, **Settings** and any you added pop out around her |
 | Go straight to the chat | **Ctrl+Alt+L** |
 | Go back | **‹ Back**, or **Esc**: one step at a time, back to Luna |
 | Tuck everything away | Click anywhere else (clicking Luna keeps the chat open), or **Ctrl+Alt+L** |
@@ -115,7 +115,6 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
 - **Questions and approvals.** When an agent asks you something, it's a card in the chat:
   tap a choice or type an answer. Claude Code's approvals are **Allow / Always allow /
   Deny**. **Needs OK** on Luna opens just what's waiting.
-- **Hand over to Orca.** One click opens Orca on the same worktree, with the same agent.
 - **Other agents.** Pi is the default and Claude Code is built in. Add any other in
   Settings → Your agents (Codex, Gemini CLI, OpenCode, Aider…). Agents that speak ACP (the
   Agent Client Protocol) bring their own commands, settings, approvals and conversations;
@@ -131,17 +130,30 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 
 | Bubble | What it does |
 |---|---|
-| **Website** | Runs the site inside Luna, signed in as you. A site that plays media shows as a turntable: play/pause, previous/next, seeking, volume, and a search that asks the site itself. **Open** shows the whole site; music keeps playing when it's tucked away. In **YouTube Music**, Luna's volume slider keeps your chosen level across tracks and restarts. |
-| **App** | Opens a program on your computer. |
-| **To-do list** | A list Luna minds for you (see [To-do lists](#to-do-lists)). |
-| **Make your own** | Describe a new kind of bubble and an agent builds it, in one new folder of its own: the how-to it reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
+| **Website** | Opens in your default browser. **YouTube Music** is the exception: its dedicated bubble keeps the turntable, playback controls, search, and saved volume. |
+| **App** | Click its bubble to launch the program directly. Enter its exact Start menu name or the full path to an existing `.exe` or `.lnk`. Luna won't add an app it can't find. Browser shortcuts Luna recognizes as websites follow the Website rule above. |
+| **Local widget** | A widget you've installed under `%APPDATA%\luna\kinds`, such as the separate [To-do list](#to-do-lists). |
+| **Make your own** | Choose a project and continue in a new chat with an unsent draft request; attach files there if needed. **Create a custom website bubble…** and **Create a custom app bubble…** under Website and App use the same flow instead of adding a shortcut. The widget lives in its own kind folder: the how-to the agent reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
 
 - Bubbles take their app's or site's own icon, redrawn in Luna's white line style. A list's
   bubble shows how many are left on it.
-- Settings → Bubbles shows her menu as it is: drag to reorder, tap one to see it and
-  **Remove** it (Chat and Orca can be added back).
+- Settings → Bubbles shows her menu as one grid: Chat, Settings and your active bubbles
+  (drag to reorder), then removed ones in one dim shade, then **+**. Select a tile to see
+  its card; **×** closes it. Right-click a tile for its actions: **Edit widget** (a
+  widget), **Customize website…** or **Customize app…**, and **Remove**.
+- **Remove** takes an optional bubble off Luna's menu; its tile stays, dimmed. Click or
+  right-click it for **Restore** (when one of the six slots is free) or **Delete
+  shortcut…**, which asks once more and forgets only the shortcut, never its app, widget
+  or files. Chat and Settings are permanent.
+- In **Add a bubble**, right-click a local widget or use its **⋯** for **Edit widget**
+  (a new chat with a draft naming that widget's folder) or **Delete…**, which, once
+  confirmed, takes it out of the gallery. Existing bubbles and files are kept.
+- An older built-in Orca entry is ignored, not converted to a shortcut. To add Orca, use
+  **+ → App**.
 
 ## To-do lists
+
+To-do is a separate widget, not installed by Luna. Place its `todo` folder under `%APPDATA%\luna\kinds`, then add it from **Settings → Bubbles → +**. Existing local copies and lists are kept in place.
 
 A to-do list is a plain Markdown checklist (in `Documents\Luna`), so you, an editor and
 your agents can all change it, and Luna's list follows along.
@@ -204,7 +216,7 @@ your agents can all change it, and Luna's list follows along.
   a higher-priority notice. She checks about a minute after launch, then once a day.
   Nothing is downloaded or installed by itself.
 
-The tray icon (near the clock) has the rest: open the chat, open Orca, roam, start with
+The tray icon (near the clock) has the rest: open the chat, roam, start with
 Windows, and quit.
 
 Luna is monochrome, in light or dark. Red marks delete or remove actions.
@@ -248,7 +260,7 @@ the right directory.
 
 ## For developers
 
-- [Architecture](docs/architecture.md): chat routing and persistence, projects, and window launch.
+- [Architecture](docs/architecture.md): the architecture diagram, chat routing and persistence, projects, widgets, and window launch.
 - [Releasing](docs/releasing.md): versioning, verification, and the update button.
 - [Contributing](AGENTS.md#contributing-changes): pull requests, required checks, and review.
 - [Documentation pass](AGENTS.md#required-documentation-pass-before-closing-an-update):
@@ -278,7 +290,7 @@ src-tauri/src/
   text.rs                her own text drawing (Manrope)
   widgets.rs             what a bubble is (a site, an app, a kind), site icons
   widget_host.rs         bubbles' windows and commands: playing, sign-in, a kind's file
-  kinds.rs               kinds of bubble: installing, listing, serving their sealed pages
+  kinds.rs               kinds of bubble: listing them and serving their sealed pages
   reminders.rs           times and repeats on your lists, and Luna minding them
   agent.rs               per-chat processes, routing, queues and saved Open chats
   agent/acp.rs           agents that speak ACP
@@ -288,10 +300,12 @@ src-tauri/src/
   setup.rs               installing and signing in agents you added
   config.rs              settings, saved chat entries and "start with Windows"
   updates.rs             checks the latest published GitHub Release
-  util.rs                finding programs, Orca, screens, the log
+  util.rs                finding programs, positioning panels, and logging
   tests.rs               tests (some drive the real claude and pi)
 tools/luna_sprite.py     the pixel art: edit the grids, run it to regenerate the frames
+tools/architecture-diagram.js  draws docs/architecture.svg (update it with the architecture)
 docs/motion.md           the rules every animation follows
+docs/architecture.md     how the parts fit together, with its diagram (architecture.svg)
 docs/design-research.md  what other apps do well (notes in docs/research/)
 packaging/               the install and uninstall scripts
 tests/ui/                interface tests (see tests/ui/README.md)
@@ -302,7 +316,7 @@ tests/installer/         the install and uninstall scripts' tests (Windows)
 
 | To add | Where |
 |---|---|
-| A new kind of bubble | No Luna code: a folder with `kind.json` and `view.html` in `%APPDATA%\luna\kinds` (or `ui/kinds/` plus `BUILT_IN` in `kinds.rs` to ship it). See `ui/kinds/README.md`; `ui/kinds/todo/` is a full example. |
+| A new kind of bubble | No Luna code: a folder with `kind.json` and `view.html` in `%APPDATA%\luna\kinds`. See `ui/kinds/README.md`. |
 | A new type of link bubble | `Widget` in `widgets.rs`, `bubble_look` in `widget_host.rs`, `gallery` and `openWidget` in `chat.js` |
 | Something she says | `talk.rs`, `companion.rs` |
 | How she moves or looks | `cat_native/brain.rs`, `cat_native/paint.rs`, `tools/luna_sprite.py` |

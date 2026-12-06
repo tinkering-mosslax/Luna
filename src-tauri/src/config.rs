@@ -38,7 +38,7 @@ pub struct Shortcut {
     pub kind: String,
 }
 
-/// You can add up to this many bubbles of your own (nine in all with Chat, Orca, Settings).
+/// You can add up to this many bubbles of your own (eight in all with Chat and Settings).
 /// The one place this is decided: Luna's menu and Settings both go by it.
 pub const MAX_SHORTCUTS: usize = 6;
 
@@ -89,18 +89,17 @@ pub struct Config {
     /// Optional full paths to the agent programs.
     pub claude_path: String,
     pub pi_path: String,
-    /// Optional full path to Orca.exe (found automatically otherwise).
-    pub orca_path: String,
     /// Agents you've added yourself.
     pub custom_agents: Vec<CustomAgent>,
     /// Your own bubbles in Luna's menu (up to MAX_SHORTCUTS).
     pub shortcuts: Vec<Shortcut>,
+    /// Removed shortcuts, kept for restoration. Never loaded as desktop widgets.
+    pub archived_shortcuts: Vec<Shortcut>,
+    /// Local kinds hidden from the Add gallery; their files and shortcuts stay intact.
+    pub hidden_kinds: Vec<String>,
     /// The order of the bubbles in her menu, left to right, as you arranged them:
-    /// "chat", "orca", "settings", or one of yours by its target.
+    /// "chat", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
-    /// Bubbles removed from her menu: "chat" and/or "orca" (Settings always stays, so you
-    /// can get back to it).
-    pub hidden_bubbles: Vec<String>,
     /// Where each site widget's sign-in goes (its page label -> e.g. "accounts.google.com"),
     /// so signing out can clear that too.
     pub sign_in_hosts: std::collections::BTreeMap<String, String>,
@@ -191,11 +190,11 @@ impl Default for Config {
             open_chats: vec![],
             claude_path: String::new(),
             pi_path: String::new(),
-            orca_path: String::new(),
             custom_agents: vec![],
             shortcuts: vec![],
+            archived_shortcuts: vec![],
+            hidden_kinds: vec![],
             menu_order: vec![],
-            hidden_bubbles: vec![],
             sign_in_hosts: Default::default(),
             last: Selection { agent: "pi".into(), ..Default::default() },
             cat_x: None,
@@ -220,16 +219,16 @@ fn config_path() -> PathBuf {
     config_dir().unwrap_or_default().join("config.json")
 }
 
-/// The menu's order as item numbers (0 Chat, 1 Orca, 2 Settings, 3.. your bubbles).
+/// The menu's order as item numbers (0 Chat, 1 Settings, 2.. your bubbles).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn menu_order_ids(saved: &[String], shortcuts: &[Shortcut]) -> Vec<usize> {
     saved
         .iter()
         .filter_map(|k| match k.as_str() {
             "chat" => Some(0),
-            "orca" => Some(1),
-            "settings" => Some(2),
-            t => shortcuts.iter().position(|s| s.target == t).map(|i| i + 3),
+            "orca" => None, // legacy built-in key
+            "settings" => Some(1),
+            t => shortcuts.iter().position(|s| s.target == t).map(|i| i + 2),
         })
         .collect()
 }
@@ -240,9 +239,8 @@ pub fn menu_order_keys(order: &[usize], shortcuts: &[Shortcut]) -> Vec<String> {
         .iter()
         .filter_map(|&i| match i {
             0 => Some("chat".to_string()),
-            1 => Some("orca".to_string()),
-            2 => Some("settings".to_string()),
-            k => shortcuts.get(k - 3).map(|s| s.target.clone()),
+            1 => Some("settings".to_string()),
+            k => shortcuts.get(k - 2).map(|s| s.target.clone()),
         })
         .collect()
 }
@@ -251,9 +249,15 @@ pub fn load() -> Config {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
     // settings from older versions, brought up to date
     let migrate = |mut c: Config| {
+        let overflow = if c.shortcuts.len() > MAX_SHORTCUTS {
+            c.shortcuts.split_off(MAX_SHORTCUTS)
+        } else {
+            Vec::new()
+        };
+        let mut updated = !overflow.is_empty();
+        c.archived_shortcuts.extend(overflow);
         // The presets once ran one message at a time; now they talk ACP, which brings each
         // tool's own commands, settings and conversations into the chat
-        let mut updated = false;
         for a in c.custom_agents.iter_mut() {
             let acp = match (a.command.trim(), a.args.trim()) {
                 ("codex", args) if args.starts_with("exec") && args.ends_with("{prompt}") => Some(("codex-acp", "")),
@@ -568,6 +572,19 @@ mod menu_order_tests {
     use super::*;
 
     #[test]
+    fn legacy_hidden_bubbles_are_ignored() {
+        let cfg: Config = serde_json::from_str(r#"{"hiddenBubbles":["chat","settings","orca"]}"#).unwrap();
+        assert!(serde_json::to_value(cfg).unwrap().get("hiddenBubbles").is_none());
+    }
+
+    #[test]
+    fn legacy_orca_key_does_not_move_or_remove_other_items() {
+        let list = vec![Shortcut { target: "example.com".into(), ..Default::default() }];
+        let saved = ["orca", "example.com", "chat", "settings"].map(str::to_string);
+        assert_eq!(menu_order_ids(&saved, &list), vec![2, 0, 1]);
+    }
+
+    #[test]
     fn every_agent_has_one_name_everywhere() {
         let mut c = Config::default();
         c.custom_agents.push(CustomAgent { id: "codex".into(), name: "Codex".into(), command: "codex".into(), args: String::new() });
@@ -582,11 +599,11 @@ mod menu_order_tests {
     fn the_menu_order_is_saved_by_name_so_it_survives_changes() {
         let sc = |t: &str| Shortcut { target: t.into(), ..Default::default() };
         let list = vec![sc("music.youtube.com"), sc("C:\\Notes")];
-        let keys = menu_order_keys(&[4, 0, 3, 1, 2], &list);
-        assert_eq!(keys, vec!["C:\\Notes", "chat", "music.youtube.com", "orca", "settings"]);
-        assert_eq!(menu_order_ids(&keys, &list), vec![4, 0, 3, 1, 2]);
+        let keys = menu_order_keys(&[3, 0, 2, 1], &list);
+        assert_eq!(keys, vec!["C:\\Notes", "chat", "music.youtube.com", "settings"]);
+        assert_eq!(menu_order_ids(&keys, &list), vec![3, 0, 2, 1]);
         // the first bubble removed: the rest keep their places
         let fewer = vec![sc("C:\\Notes")];
-        assert_eq!(menu_order_ids(&keys, &fewer), vec![3, 0, 1, 2]);
+        assert_eq!(menu_order_ids(&keys, &fewer), vec![2, 0, 1]);
     }
 }

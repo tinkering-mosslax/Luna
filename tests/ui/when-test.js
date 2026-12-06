@@ -3,8 +3,12 @@ const path = require('path');
 const OUT = path.join(__dirname, 'out'); // (screenshots, for a look)
 require('fs').mkdirSync(OUT, { recursive: true });
 const fs = require('fs');
+const root = process.env.LUNA_TEST_KINDS;
+if (!root || !fs.existsSync(path.join(root, 'todo', 'when.js'))) {
+  throw new Error('Set LUNA_TEST_KINDS to a folder containing todo/when.js');
+}
 global.window = {};
-eval(fs.readFileSync(path.join(__dirname, '..', '..', 'ui', 'kinds', 'todo', 'when.js'), 'utf8'));
+eval(fs.readFileSync(path.join(root, 'todo', 'when.js'), 'utf8'));
 const W = window.When;
 const now = new Date(2026, 11, 1, 14, 30); // Tue 1 Dec 2026, 2:30pm
 const results = [];

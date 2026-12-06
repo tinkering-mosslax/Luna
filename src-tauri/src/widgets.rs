@@ -1,14 +1,15 @@
 //! Every bubble you add is a widget, worked out from what it points at, with nothing
 //! written for any particular app:
 //!
-//! - a website, or a web app installed from a browser (YouTube Music, Spotify, ...): Luna
-//!   runs the site herself, hidden, signed in as you. Her widget shows what it's playing
-//!   from the standard media information every site gives Windows for its media keys, so
-//!   any player works the same way; "Open" shows the whole site inside Luna.
+//! - YouTube Music (music.youtube.com, or its installed web app): Luna runs the site
+//!   herself, hidden, signed in as you. Her widget shows what it's playing from the
+//!   standard media information sites give Windows for its media keys; "Open" shows the
+//!   whole site inside Luna.
+//! - any other website: a link, opened in your browser.
 //! - a program, file or folder: open it.
 //!
 //! A bubble can also be a kind (a to-do list, or one you made): its own page, keeping a
-//! file (see kinds.rs).
+//! file (see kinds.rs). Other sites and apps get custom behaviour only as a kind.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Widget {
+    /// An ordinary website, opened in the user's browser.
+    Link { url: String },
+    /// A website with a dedicated in-Luna experience.
     Web { url: String },
     App { path: String },
     File { path: String },
@@ -79,8 +83,26 @@ pub(crate) fn start_menu_app(name: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Validate an App entry without launching anything. URLs and other file types
+/// belong to other shortcut flows, not the App picker.
+pub(crate) fn find_app(input: &str) -> Option<PathBuf> {
+    let input = input.trim().trim_matches('"');
+    let path = Path::new(input);
+    let app_file = |p: &Path| {
+        p.is_absolute() && p.is_file() && p.extension().is_some_and(|ext|
+            ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk"))
+    };
+    if app_file(path) {
+        return Some(path.to_path_buf());
+    }
+    if input.contains(['/', '\\', ':']) {
+        return None;
+    }
+    start_menu_app(input).filter(|p| app_file(p))
+}
+
 /// What a bubble points at. A name ("YouTube Music") finds the app in the Start menu; an
-/// app installed from a browser is really its website, which Luna runs herself.
+/// app installed from a browser is really its website (see `widget_of` for what opens it).
 pub(crate) fn resolve_shortcut(sc: &crate::config::Shortcut) -> TargetKind {
     let kind = match target_kind(&sc.target) {
         TargetKind::Other => start_menu_app(&sc.target).or_else(|| start_menu_app(&sc.name)).map(TargetKind::Installed).unwrap_or(TargetKind::Other),
@@ -99,10 +121,18 @@ pub(crate) fn widget_of(sc: &crate::config::Shortcut) -> Widget {
         return Widget::Kind { id: sc.kind.clone(), path: t, url: crate::kinds::page_url(&sc.kind) };
     }
     match resolve_shortcut(sc) {
-        TargetKind::Web(url) => Widget::Web { url },
+        TargetKind::Web(url) if is_music_site(&url) => Widget::Web { url },
+        TargetKind::Web(url) => Widget::Link { url },
         TargetKind::App(p) | TargetKind::Installed(p) => Widget::App { path: p.to_string_lossy().into_owned() },
         TargetKind::Other => Widget::File { path: t },
     }
+}
+
+/// Only YouTube Music gets Luna's embedded player; the address must really be its host.
+fn is_music_site(url: &str) -> bool {
+    tauri::Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http") && url.host_str() == Some("music.youtube.com")
+    })
 }
 
 pub(crate) fn target_kind(target: &str) -> TargetKind {
@@ -838,6 +868,17 @@ mod shortcut_tests {
         assert_eq!(target_kind("C:\\Notes\\todo.txt"), TargetKind::Other);
     }
 
+    #[test]
+    fn only_youtube_music_uses_the_embedded_website_widget() {
+        for target in ["news.example.com", "youtube.com", "https://music.youtube.com.example.org",
+                       "https://example.org/?site=music.youtube.com", "https://music.youtube.com@example.org"] {
+            let shortcut = Shortcut { target: target.into(), ..Default::default() };
+            assert!(matches!(widget_of(&shortcut), Widget::Link { .. }), "{target}");
+        }
+        let shortcut = Shortcut { target: "https://music.youtube.com/library".into(), ..Default::default() };
+        assert!(matches!(widget_of(&shortcut), Widget::Web { .. }));
+    }
+
     /// A .lnk holding just these arguments (Unicode), like a browser's web-app shortcut.
     fn web_app_lnk(args: &str) -> Vec<u8> {
         let mut b = vec![0u8; 0x4C];
@@ -878,7 +919,16 @@ mod shortcut_tests {
         let tool = menu.join("Tool.lnk");
         std::fs::write(&tool, web_app_lnk("--safe-mode")).unwrap();
         let t = Shortcut { target: "tool".into(), ..Default::default() };
-        assert_eq!(resolve_shortcut(&t), TargetKind::Installed(tool));
+        assert_eq!(resolve_shortcut(&t), TargetKind::Installed(tool.clone()));
+        assert_eq!(super::find_app("  TOOL  "), Some(tool.clone()));
+        assert_eq!(super::find_app(&format!("\"{}\"", tool.display())), Some(tool));
+        let exe = menu.join("Native App.exe");
+        std::fs::write(&exe, []).unwrap();
+        assert_eq!(super::find_app(&exe.to_string_lossy()), Some(exe));
+        for invalid in ["", "Toool", "a random word", "https://example.com", "missing.exe", "Tool.lnk --arg"] {
+            assert_eq!(super::find_app(invalid), None, "{invalid}");
+        }
+        assert!(super::find_app(&menu.join("Missing.exe").to_string_lossy()).is_none());
         std::env::remove_var("LUNA_START_MENU");
         let _ = std::fs::remove_dir_all(&menu);
     }

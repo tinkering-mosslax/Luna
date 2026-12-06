@@ -42,6 +42,7 @@
     "allow-widget-page",
     "allow-widget-back",
     "allow-widget-launch",
+    "allow-find-app",
     "allow-list-kinds",
     "allow-bubble-looks",
     "allow-widget-read",

@@ -732,7 +732,7 @@ select option { color: #1d1d22; }
 .select-btn span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-btn svg { width: 14px; height: 14px; flex: none; opacity: 0.6; transition: transform 0.16s var(--move); }
 .select-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
-.select-list {
+.select-list, .bubble-action-flyout {
   position: absolute;
   z-index: 50;
   overflow-y: auto;
@@ -744,9 +744,9 @@ select option { color: #1d1d22; }
   transform-origin: 50% 0;
   animation: list-in 0.18s var(--enter) both;
 }
-.select-list.up { transform-origin: 50% 100%; }
+.select-list.up, .bubble-action-flyout.up { transform-origin: 50% 100%; }
 @keyframes list-in { from { opacity: 0; transform: translateY(-4px); } }
-.select-list.up { animation-name: list-in-up; }
+.select-list.up, .bubble-action-flyout.up { animation-name: list-in-up; }
 @keyframes list-in-up { from { opacity: 0; transform: translateY(4px); } }
 .select-list .grp { font-size: var(--fs-label); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 7px 9px 3px; }
 .select-list .opt {
@@ -832,38 +832,61 @@ select option { color: #1d1d22; }
 .btn.tiny { padding: 3px 9px; font-size: var(--fs-small); }
 /* ---------- her bubbles (Settings): her menu as it is, and a card for the one you tapped ---------- */
 .group.bubbles { padding: 12px 8px 10px; }
+/* one grid: active tiles, then removed ones (one fixed dim shade), then Add */
 .menu-row { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 10px 2px; }
 .mb { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; touch-action: none; }
 /* her bubbles' faces: round, her line-style pictures in the text colour */
-.mb-face { width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; color: var(--text); background: var(--well); box-shadow: inset 0 0 0 1px var(--hair); cursor: pointer; transition: box-shadow 0.18s var(--move), transform 0.16s var(--move), opacity 0.2s var(--move); }
+.mb-face { width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; color: var(--text); background: var(--well); box-shadow: inset 0 0 0 1px var(--hair); cursor: pointer; transition: box-shadow 0.18s var(--move), transform 0.16s var(--move); }
 .mb-face svg { width: 19px; height: 19px; }
 .mb-face:hover { box-shadow: inset 0 0 0 1px var(--muted); }
 .mb-face:active { transform: scale(0.92); }
 .mb-face[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--text); }
 .glyph { width: 22px; height: 22px; background: currentColor; -webkit-mask: var(--g) center / contain no-repeat; mask: var(--g) center / contain no-repeat; }
-.mb-name { max-width: 100%; font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mb.out .mb-face { opacity: 0.38; }
+.mb-name { max-width: 100%; font-size: var(--fs-label); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb:not(.add, .removed) .mb-face { background: var(--well-strong); }
+/* removed: one shade, always; hover and focus show on the outline, as on active tiles */
+.mb.removed { opacity: 0.46; touch-action: auto; }
 .mb.add .mb-face { background: none; box-shadow: inset 0 0 0 1px var(--hair); color: var(--muted); border: 1px dashed var(--hair); }
 .mb.add .mb-face:hover { color: var(--text); }
+.mb.add .mb-name { color: var(--muted); }
 /* moving one: it lifts and follows the pointer; the others make room */
 .mb.moving { position: relative; z-index: 2; }
 .mb.moving .mb-face { transform: scale(1.1); box-shadow: inset 0 0 0 1.5px var(--text), var(--shadow); }
 .mb.moving .mb-name { opacity: 0; }
 
-.bubble-card { margin: 12px 2px 0; padding: 10px 10px; border-radius: 12px; background: var(--well); display: flex; flex-direction: column; gap: 9px; }
+/* the card under the grid: one surface whose contents crossfade (see renderCard) */
+.bubble-card { position: relative; margin: 12px 2px 0; border-radius: 12px; background: var(--well); overflow: hidden; }
 .bubble-card.in { animation: card-in 0.22s var(--enter); }
 @keyframes card-in { from { opacity: 0; transform: translateY(-4px); } }
+.card-content { position: relative; padding: 10px; display: flex; flex-direction: column; gap: 9px; }
+.card-outgoing { position: absolute; inset: 0 0 auto; pointer-events: none; }
 .card-head { display: flex; flex-direction: column; gap: 1px; font-weight: 600; }
+.card-content > .card-head { padding-inline-end: 29px; } /* room for the close button */
 .card-head small { font-weight: 500; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-head.row { flex-direction: row; align-items: center; gap: 4px; }
-.card-acts { display: flex; gap: 6px; }
-.card-form { display: flex; gap: 6px; align-items: center; }
-.card-form .field { flex: 1; min-width: 0; background: var(--surface); }
+.card-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+/* small square icon buttons: close the card, a gallery item's actions */
+.card-close, .gallery-more { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.card-close:is(:hover, :focus-visible), .gallery-more:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--well-strong); color: var(--text); }
+.card-close { position: absolute; inset-block-start: 6px; inset-inline-end: 7px; }
+.card-close svg { width: 14px; height: 14px; }
 .back-link { display: grid; place-items: center; width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
 .back-link:hover { color: var(--text); }
 .back-link svg { width: 14px; height: 14px; }
-/* adding one: what a bubble can be, as tiles */
-.tiles { display: grid; grid-template-columns: 1fr; gap: 4px; }
+/* adding one: a name or address, Add, and the custom-bubble link */
+.card-form { display: flex; gap: 6px; align-items: center; }
+.card-form .field { flex: 1; min-width: 0; background: var(--surface); }
+.card-form > .btn { white-space: nowrap; }
+.shortcut-customize { align-self: flex-start; padding: 4px 2px; }
+.keep-line { margin: -3px 2px 0; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair); text-underline-offset: 2px; }
+.link-btn:hover { text-decoration-color: currentColor; }
+/* making, customizing or editing one: a project, then a new chat */
+.kind-setup { display: grid; gap: 8px; }
+.kind-setup > .btn { margin-top: 2px; }
+.kind-project-label { color: var(--muted); font-size: var(--fs-label); }
+/* the gallery: what a bubble can be, as tiles; local widgets have a ⋯ */
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .tile { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px 7px 7px; border: 0; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hair); color: var(--text); text-align: left; cursor: pointer; transition: box-shadow 0.18s var(--move), transform 0.16s var(--move); }
 .tile:hover { box-shadow: inset 0 0 0 1px var(--muted); }
 .tile:active { transform: scale(0.97); }
@@ -875,9 +898,15 @@ select option { color: #1d1d22; }
 .tile-text small { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.make { background: none; box-shadow: inset 0 0 0 1px var(--hair); }
 .tile.make .tile-face { background: none; color: var(--muted); }
-.keep-line { margin: -3px 2px 0; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair); text-underline-offset: 2px; }
-.link-btn:hover { text-decoration-color: currentColor; }
+.kind-gallery-row { position: relative; display: grid; }
+.kind-gallery-row > .tile { padding-inline-end: 42px; }
+.gallery-more { position: absolute; inset-inline-end: 6px; top: 50%; translate: 0 -50%; }
+/* a tile's actions: the dropdowns' surface and rows (see .select-list) */
+.bubble-action-flyout { width: 210px; }
+.bubble-action-flyout button { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 8px; background: none; font-size: var(--fs-ui); color: var(--text); text-align: start; cursor: pointer; }
+.bubble-action-flyout button:is(:hover, :focus-visible):not(:disabled) { background: var(--well-strong); outline: none; }
+.bubble-action-flyout button.danger { color: var(--danger); }
+.bubble-action-flyout button:disabled { opacity: 0.45; cursor: default; }
 .group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */
 
 /* scrollbars: thin, either way, and only there while you point at what scrolls */
