@@ -31,7 +31,7 @@ const boxes = {
   agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals,', 'Open chats (agent/acp.rs)'] },
   host: { col: 'host', row: 2, title: 'widget_host.rs + widgets.rs', lines: ['what a bubble is, and opening it;', 'file bridge by kind + target'] },
   kinds: { col: 'host', row: 3, title: 'kinds.rs', lines: ['serves sealed widget pages;', 'recycles deleted widgets'] },
-  package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'feeds gallery and card updates'] },
+  package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'checks the selected download'] },
   reminders: { col: 'host', row: 5, title: 'reminders.rs', lines: ['times on checklists;', 'Due and the to-do count'] },
 
   config: { col: 'outside', row: 0, title: 'config.json', lines: ['%APPDATA%\\luna: settings, shortcuts,', 'archived shortcuts, seen downloads'] },

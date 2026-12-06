@@ -2329,10 +2329,17 @@
     const waiting = new Set(downloadsHere.map((d) => `${d.id}@${d.version}`));
     saveSettings({ seenDownloads: [...seen.filter((s) => waiting.has(s)), key] });
   }
-  // Install a download: it joins the widgets (back in the gallery if it was deleted from
-  // it), and Luna moves the download to the Recycle Bin, so one copy remains.
+  // Install or update a widget, then refresh the installed metadata and gallery.
   async function installDownload(download) {
-    await invoke("install_download", { file: download.file });
+    try {
+      await invoke("install_download", { file: download.file, fingerprint: download.fingerprint });
+    } catch (e) {
+      if (e !== "download-changed") throw e;
+      await loadDownloads(true);
+      if (showing === `add:kind:${download.id}`) show("add");
+      showNote("The download changed. Choose it again.");
+      return null;
+    }
     downloadsHere = downloadsHere.filter((d) => d.id !== download.id);
     await loadKinds();
     return kindOf(download.id);
@@ -2502,7 +2509,12 @@
         try {
           if (entry?.download) {
             add.disabled = field.disabled = true;
-            k = await installDownload(entry.download);
+            const installed = await installDownload(entry.download);
+            if (installed === null) {
+              add.disabled = field.disabled = false;
+              return;
+            }
+            k = installed;
           }
           addBubble(what, k, value);
         } catch (err) {

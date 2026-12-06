@@ -20,10 +20,16 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     if (c === 'save_settings') { Object.assign(st, a.settings); return null; }
     if (c === 'bubble_looks') return { yours: st.shortcuts.map(() => ({ icon: 'open', glyph: null })), removed: [] };
     if (c === 'list_kinds') return { kinds: st.kinds.map((k) => ({ ...k })), keepIn: 'C:/Users/me/Documents/Luna', folder: 'C:/kinds' };
-    if (c === 'list_downloads') return st.downloads.map((d) => ({ ...d }));
+    const fingerprint = (d) => d.fingerprint || d.id + '@' + d.version;
+    if (c === 'list_downloads') return st.downloads.map((d) => ({ ...d, fingerprint: fingerprint(d) }));
     if (c === 'install_download') {
       const d = st.downloads.find((x) => x.file === a.file);
-      if (!d) throw new Error("That isn't a widget download.");
+      if (d && st.replaceOnInstall === d.id) {
+        st.replaceOnInstall = null;
+        d.fingerprint = fingerprint(d) + ':replaced';
+        d.about = 'Revised download';
+      }
+      if (!d || a.fingerprint !== fingerprint(d)) throw 'download-changed';
       st.kinds = st.kinds.filter((k) => k.id !== d.id).concat({ id: d.id, name: d.name, about: d.about, ext: d.ext, glyph: null, version: d.version });
       st.downloads = st.downloads.filter((x) => x.id !== d.id);
       return d.id;
@@ -112,7 +118,18 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     // Add on a download installs it first, then adds its bubble
     await tile('Notes').click();
     await p.getByRole('textbox', { name: 'Bubble name' }).waitFor();
-    await p.locator('#bubble-card').getByRole('button', { name: 'Add', exact: true }).click();
+    const addSelected = p.locator('#bubble-card').getByRole('button', { name: 'Add', exact: true });
+    await p.evaluate(() => { window.__st.replaceOnInstall = 'notes'; });
+    await addSelected.click();
+    await tile('Notes').getByText('Revised download').waitFor();
+    const changedNotice = p.getByText('The download changed. Choose it again.');
+    await changedNotice.waitFor();
+    const blocked = await saved();
+    check(`${scheme}: a replaced download returns to the refreshed gallery without installing or adding a bubble`,
+      !blocked.kinds.some((k) => k.id === 'notes') && !blocked.shortcuts.some((s) => s.kind === 'notes') &&
+      blocked.downloads.some((d) => d.id === 'notes'), blocked);
+    await tile('Notes').click();
+    await addSelected.click();
     await p.waitForFunction(() => window.__st.shortcuts.some((s) => s.kind === 'notes'));
     const st = await saved();
     check(`${scheme}: Add installs a download, then adds its bubble`,
@@ -130,6 +147,12 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await update.waitFor({ timeout: 5000 });
     check(`${scheme}: update arrives above Remove without opening the gallery or stealing focus`,
       await remove.evaluate((e) => document.activeElement === e && e.previousElementSibling?.textContent === 'Update'), '');
+    await p.evaluate(() => { window.__st.replaceOnInstall = 'notes'; });
+    await update.click();
+    const notice = p.getByText('The download changed. Choose it again.');
+    await notice.waitFor();
+    check(`${scheme}: a replaced update leaves the installed version and Update action intact`,
+      (await saved()).kinds.find((k) => k.id === 'notes').version === 1 && await update.isVisible(), await saved());
     await update.click();
     await update.waitFor({ state: 'detached' });
     const updated = await saved();
