@@ -89,10 +89,25 @@ above. With reduced motion, every change below applies in place.
   width). A tile changing rows slips 14 px out the way it is going while fading, then
   slips in from the other side at its new place, so nothing sweeps diagonally across the
   grid. The grid's height eases too, so nothing below it jumps. Removing is not
-  deleting, so it has no pixel dust. Fresh icons follow once the tiles settle.
+  deleting, so it has no pixel dust. Fresh icons follow once the tiles settle. Adding a
+  bubble glides its new tile in the same way while the card crossfades to it.
+- **The gallery, refreshed.** A download arriving or going, or a widget installed, while
+  **Add a bubble** is open rebuilds the gallery where it stands, never by crossfade: tiles
+  that stay glide to their new place with the grid's glide (`GLIDE` in chat.js: 300 ms,
+  `cubic-bezier(0.4, 0, 0.2, 1)`), a new tile fades and slides down 4 px into place
+  (220 ms, `--enter`), a gone one fades where it was (160 ms, `--exit`), and the card
+  eases to its new height with the same glide. No tile moves more than a few pixels a
+  frame.
+- **Update on a bubble card.** When a newer download arrives, **Update** fades in above
+  **Remove** and the card eases to fit it without rebuilding the other controls.
+- **New and Update marks.** A widget download's mark sits beside its name in Luna's
+  accent. Hovering a **New** tile fades the mark in place (160 ms, `--exit`); nothing
+  moves, and it stays seen. A mark that goes in a refresh (an update installed) fades the
+  same way; one that arrives fades in.
 - **Delete.** Deleting a shortcut or a gallery entry uses Luna's pixel dust, as deleting
-  does everywhere. The item fades where it stands (150 ms, `--exit`), then the others
-  close the gap: tiles glide as above, a gallery row collapses (200 ms, `--move`).
+  does everywhere. A shortcut fades (150 ms, `--exit`) before the grid closes the gap.
+  After a widget is recycled, its gallery row fades out and the remaining rows and
+  bubble tiles glide into place.
 - **One shade.** A removed tile keeps one opacity; hover and focus show on its outline,
   as on active tiles.
 

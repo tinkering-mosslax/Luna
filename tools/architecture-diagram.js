@@ -14,7 +14,7 @@ const OUT = path.join(__dirname, '..', 'docs', 'architecture.svg');
 // module sits level with what it talks to, so most arrows run straight across.
 const COLUMN = { screen: 30, host: 470, outside: 950 };
 const WIDTH = 300;
-const ROW = [110, 222, 334, 446, 558];
+const ROW = [110, 222, 334, 446, 558, 670];
 
 const groups = [
   { col: 'screen', title: 'On screen' },
@@ -30,14 +30,16 @@ const boxes = {
   lib: { col: 'host', row: 0, title: 'lib.rs + config.rs', lines: ['startup, commands, tray;', 'settings and shortcut lists'] },
   agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals,', 'Open chats (agent/acp.rs)'] },
   host: { col: 'host', row: 2, title: 'widget_host.rs + widgets.rs', lines: ['what a bubble is, and opening it;', 'file bridge by kind + target'] },
-  kinds: { col: 'host', row: 3, title: 'kinds.rs', lines: ['finds usable widget folders,', 'serves their sealed pages'] },
-  reminders: { col: 'host', row: 4, title: 'reminders.rs', lines: ['times on checklists;', 'Due and the to-do count'] },
+  kinds: { col: 'host', row: 3, title: 'kinds.rs', lines: ['serves sealed widget pages;', 'recycles deleted widgets'] },
+  package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'feeds gallery and card updates'] },
+  reminders: { col: 'host', row: 5, title: 'reminders.rs', lines: ['times on checklists;', 'Due and the to-do count'] },
 
-  config: { col: 'outside', row: 0, title: 'config.json', lines: ['%APPDATA%\\luna: settings, shortcuts,', 'archived shortcuts, hidden kinds'] },
+  config: { col: 'outside', row: 0, title: 'config.json', lines: ['%APPDATA%\\luna: settings, shortcuts,', 'archived shortcuts, seen downloads'] },
   agents: { col: 'outside', row: 1, title: 'Agent programs', lines: ['Pi, Claude Code, ACP agents', '(stdin/stdout, ACP)'] },
   apps: { col: 'outside', row: 2, title: 'Browser and apps', lines: ['websites open in the browser;', 'apps launch directly'] },
   widgets: { col: 'outside', row: 3, title: '%APPDATA%\\luna\\kinds', lines: ['one folder per widget:', 'kind.json, view.html, icon.png'] },
-  files: { col: 'outside', row: 4, title: 'Documents\\Luna', lines: ['each bubble\'s kept file', '(a checklist, notes, ...)'] },
+  downloads: { col: 'outside', row: 4, title: 'Downloads', lines: ['widget downloads, .lunawidget;', 'moved to the Recycle Bin once added'] },
+  files: { col: 'outside', row: 5, title: 'Documents\\Luna', lines: ['each bubble\'s kept file', '(a checklist, notes, ...)'] },
 };
 
 // Arrows: from box, to box, a few words. Sides default to right -> left; `at` places an
@@ -51,9 +53,11 @@ const arrows = [
   { from: 'agent', to: 'agents', label: 'prompts, replies', both: true },
   { from: 'host', to: 'apps', label: 'open, launch', fromAt: 0.3, toAt: 0.3 },
   { from: 'host', to: 'kinds', label: 'which widget', fromSide: 'bottom', toSide: 'top' },
-  { from: 'kinds', to: 'widgets', label: 'read only', fromAt: 0.3, toAt: 0.3 },
+  { from: 'kinds', to: 'widgets', label: 'read, recycle', fromAt: 0.3, toAt: 0.3 },
+  { from: 'package', to: 'downloads', label: 'read, recycle', fromAt: 0.75, toAt: 0.75 },
+  { from: 'package', to: 'widgets', label: 'install', fromAt: 0.3, toAt: 0.75, via: 880, labelY: 532 },
   { from: 'reminders', to: 'files', label: 'checklists', fromAt: 0.3, toAt: 0.3 },
-  { from: 'host', to: 'files', label: 'kept file', fromAt: 0.75, toAt: 0.75, via: 915, labelY: 532, both: true },
+  { from: 'host', to: 'files', label: 'kept file', fromAt: 0.75, toAt: 0.75, via: 915, labelY: 644, both: true },
 ];
 
 // ---------- drawing ----------
@@ -78,7 +82,7 @@ function side(b, which, at = 0.5) {
 
 function draw() {
   const out = [];
-  const W = COLUMN.outside + WIDTH + 30, H = 680;
+  const W = COLUMN.outside + WIDTH + 30, H = 792;
   const groupTop = 74, groupBottom = ROW.at(-1) + 60 + 36;
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Manrope, 'Segoe UI', sans-serif">`);
   out.push(`<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="${MUTED}"/></marker></defs>`);

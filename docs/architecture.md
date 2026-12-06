@@ -148,10 +148,31 @@ saves in the background; a failed save moves it back and says why.
 
 ### Gallery
 
-**Add a bubble** lists Website, App, every usable local widget, and **Make your own**.
-A widget's action menu offers **Edit widget** and **Delete…**. Confirmed gallery
-deletion adds only the kind ID to `hiddenKinds`: the folder, existing shortcuts and
-kept files are unchanged, and there is no list of deleted entries.
+**Add a bubble** lists Website, App, every usable local widget and every widget download
+waiting in Downloads, by name, then **Make your own**. A widget's action menu offers
+**Edit widget** and **Delete…** (and **Update** when a newer download is waiting).
+Confirmed deletion recycles the installed widget folder on Windows, then removes its
+active and archived shortcuts. It leaves saved files and pending downloads alone. If a
+bubble keeps its file inside the widget folder, Luna refuses to delete the widget until
+the file is moved. A failed recycle leaves the shortcuts in place.
+
+**Downloads.** [`kind_package.rs`](../src-tauri/src/kind_package.rs) reads
+`.lunawidget` files (JSON: `luna` format 1, the widget's `id`, and its files in base64)
+straight in Windows' Downloads folder: once when Settings opens and every two seconds
+while **Add a bubble** or an installed widget's bubble details card is visible in
+Settings. The card offers **Update** above **Remove**, using the same installer as the
+gallery. Nothing runs in the background.
+A file Luna can't read, that is over 4 MB or 64 files, or whose files would leave their
+own folder is ignored; of several copies of one widget, the newest counts. A download
+not installed shows **New** until hovered (`seenDownloads` remembers `id@version`); one
+newer than the installed copy shows **Update**. Showing one only reads it. Installing
+writes the folder beside the others (replacing an older copy only after the new one is
+complete), and recycles downloads for that widget at the installed version or older.
+Saved files outside the widget folder are untouched. Existing saved files inside the
+folder are copied into the replacement at the same relative paths before it goes live.
+If a package conflicts with a saved file, the update stops before replacing the folder
+or recycling the downloads. Only a `.lunawidget` directly in Downloads can be
+installed.
 
 **Make your own**, **Create a custom website bubble…**, **Create a custom app bubble…**
 and **Edit widget** share one setup: choose a project with Luna's project picker, then
@@ -191,7 +212,10 @@ At most one action menu or dropdown is open. Each closes when its anchor scrolls
 another opens, on Escape, Tab or an outside press, and when the panel changes. Icon and
 gallery refreshes arrive asynchronously: they redraw only when their data changed, wait
 until an open menu closes, and redraw only the grid, so an open card, form or typed text
-is never rebuilt. Removed tiles use an already-saved site icon; nothing is fetched for
+is never rebuilt. A redraw of the card's current view updates it in place without
+cancelling a transition: the gallery rebuilds where it stands (tiles glide, new ones
+slide in, gone ones fade), a bubble's card swaps its words. Only a change of view
+crossfades. Removed tiles use an already-saved site icon; nothing is fetched for
 them. Motion for the card, menus and grid is described in [Motion](motion.md#settings-bubbles).
 
 On the desktop, only drawn geometry contributes to the native layered window and pointer

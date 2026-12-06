@@ -22,4 +22,4 @@ mod win;
 pub use brain::*;
 pub use paint::*;
 #[cfg(windows)]
-pub use win::{glyph_of, quiet_mode, start, user_idle_secs, Handlers, Shared, ShortcutBubble};
+pub use win::{glyph_of, glyph_of_png, quiet_mode, start, user_idle_secs, Handlers, Shared, ShortcutBubble};

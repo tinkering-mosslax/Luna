@@ -11,9 +11,9 @@
 //! the internet, your files or the agents. It talks to Luna through `luna` (kit.js), and
 //! may read and write only the one file its bubble keeps. Kit.css gives it Luna's look.
 //!
-//! The kinds Luna comes with live in `ui/kinds/` and are copied into that folder (again
-//! when Luna has a newer one), so they're also the examples to make your own from:
-//! `ui/kinds/README.md` says how, for you and for an agent.
+//! Luna ships no kinds and never changes their folders on her own. You add one by making a
+//! folder here (`ui/kinds/README.md` says how, for you and for an agent), or by adding a
+//! downloaded `.lunawidget` from **Add a bubble** (see kind_package.rs).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -61,8 +61,15 @@ pub fn dir() -> PathBuf {
 }
 
 /// A folder name that can be a kind's id (and nothing that leaves the kinds folder).
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A path inside a kind's folder: `view.html`, `fonts/a.woff2`. No empty, hidden (`.x`)
+/// or parent parts, and no drive or backslash, so it can never leave the folder.
+pub(crate) fn safe_relative(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 200
+        && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']))
 }
 
 /// Prepare local widget storage without installing or changing widgets.
@@ -100,6 +107,34 @@ pub fn list() -> Vec<Kind> {
         .collect();
     kinds.sort_by_key(|k| k.name.to_lowercase());
     kinds
+}
+
+/// Delete kind `id`: its folder goes to the Recycle Bin (recoverable). The files its
+/// bubbles keep live elsewhere (Documents\Luna) and stay.
+pub fn delete<'a>(id: &str, kept: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let root = dir();
+    let folder = root.join(id);
+    let missing = || "That widget isn't installed.".to_string();
+    if !valid_id(id) {
+        return Err(missing());
+    }
+    let meta = std::fs::symlink_metadata(&folder).map_err(|_| missing())?;
+    if !meta.is_dir() || usable(&root, id).is_none() {
+        return Err(missing());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Luna can't delete a linked widget folder.".into());
+        }
+    }
+    let resolved = folder.canonicalize().map_err(|e| e.to_string())?;
+    if kept.filter_map(|p| Path::new(p).canonicalize().ok()).any(|p| p.starts_with(&resolved)) {
+        return Err("Move the bubble's saved file out of the widget folder first.".into());
+    }
+    crate::util::to_recycle_bin(&resolved)
 }
 
 /// One usable kind, by its folder name.
@@ -141,8 +176,7 @@ pub fn serve(path: &str) -> (u16, &'static str, Vec<u8>) {
     }
     let (id, rest) = path.split_once('/').unwrap_or((path, ""));
     let rest = rest.split(['?', '#']).next().unwrap_or("");
-    let inside = rest.is_empty() || rest.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']));
-    if !valid_id(id) || !inside {
+    if !valid_id(id) || !(rest.is_empty() || safe_relative(rest)) {
         return (404, "text/plain", vec![]);
     }
     let base = dir().join(id);
@@ -237,6 +271,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn deleting_a_kind_takes_its_folder_and_leaves_kept_files() {
+        let _env = crate::tests::env_lock();
+        let d = temp("delete");
+        std::env::set_var("LUNA_KINDS", &d);
+        std::fs::create_dir_all(d.join("notes/fonts")).unwrap();
+        std::fs::write(d.join("notes/kind.json"), r#"{"name":"Notes","file":"Notes.md"}"#).unwrap();
+        std::fs::write(d.join("notes/view.html"), "<p>notes</p>").unwrap();
+        std::fs::write(d.join("notes/fonts/a.woff2"), "font").unwrap();
+        let kept = d.join("Notes.md");
+        std::fs::write(&kept, "- [ ] keep me").unwrap();
+        let inside = d.join("notes/Inside.md");
+        std::fs::write(&inside, "keep me too").unwrap();
+        assert!(delete("notes", inside.to_str().into_iter()).is_err());
+        assert!(inside.is_file());
+        std::fs::rename(&inside, d.join("Inside.md")).unwrap();
+        delete("notes", kept.to_str().into_iter()).unwrap();
+        assert!(!d.join("notes").exists() && find("notes").is_none());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "- [ ] keep me");
+        for not_installed in ["notes", "../outside", "Not-An-Id", ""] {
+            assert!(delete(not_installed, std::iter::empty()).is_err(), "{not_installed}");
+        }
+        std::env::remove_var("LUNA_KINDS");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

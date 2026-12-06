@@ -64,6 +64,20 @@ The suite reports a pass only if the script exits successfully and ends with
   part of the app payload. The optional kind suite checks the project picker and that a
   new widget chat does not inherit draft attachments.
 - The core suite runs without a To-do package. Set `LUNA_TEST_KINDS` to the folder containing the standalone `todo/` package to also run `kinds.js`, `due.js`, `tabs.js`, and `when-test.js`. A supplied but incomplete fixture fails rather than silently skipping. Rust reminder tests cover the host's checklist timing regardless of whether To-do is present.
+- Gallery deletion in `bubbles.js` checks confirmation, a failed recycle that leaves
+  the widget and bubbles in place, and successful deletion without removing unrelated
+  shortcuts. The filesystem behavior is covered separately in `kinds.rs`.
+- `downloads.js` checks widget downloads in **Add a bubble**: a download is listed by name
+  from the gallery's first frame, marked **New**; hovering fades the mark in place and it
+  stays seen; one arriving while the gallery is open slides in while a frame recording
+  shows no tile or card height moving more than 12 px a frame; one that goes fades out;
+  a newer copy shows **Update** in the gallery and on an open bubble card without
+  stealing focus. Removing a bubble after reopening Settings moves it to the faded
+  list exactly once, even when the details card survived the reload. **Add** installs a
+  download before adding its bubble, the card crossfading to it.
+- `pack-widget.js` checks `tools/pack-widget.js`: format 1, the folder name as id, every
+  file (subfolders too) in base64 without hidden files, and refusal of folders that aren't
+  widgets. It needs no browser; `kind_package.rs`'s Rust tests check the reading side.
 - `architecture-diagram.js` checks that `docs/architecture.svg` is exactly what
   `tools/architecture-diagram.js` draws, so the diagram is regenerated with every
   architecture change. It needs no browser.

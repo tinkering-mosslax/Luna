@@ -4,6 +4,7 @@ mod companion;
 #[cfg(any(windows, test))]
 mod cat_native;
 mod config;
+mod kind_package;
 mod kinds;
 mod reminders;
 mod projects;
@@ -1013,6 +1014,9 @@ pub fn run() {
             widget_host::widget_launch,
             widget_host::find_app,
             widget_host::list_kinds,
+            widget_host::list_downloads,
+            widget_host::install_download,
+            widget_host::delete_kind,
             widget_host::bubble_looks,
             widget_host::widget_read,
             widget_host::widget_write,

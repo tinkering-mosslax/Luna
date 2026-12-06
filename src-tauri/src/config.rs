@@ -95,8 +95,8 @@ pub struct Config {
     pub shortcuts: Vec<Shortcut>,
     /// Removed shortcuts, kept for restoration. Never loaded as desktop widgets.
     pub archived_shortcuts: Vec<Shortcut>,
-    /// Local kinds hidden from the Add gallery; their files and shortcuts stay intact.
-    pub hidden_kinds: Vec<String>,
+    /// Widget downloads whose **New** mark you've seen (hovered), as "id@version".
+    pub seen_downloads: Vec<String>,
     /// The order of the bubbles in her menu, left to right, as you arranged them:
     /// "chat", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
@@ -193,7 +193,7 @@ impl Default for Config {
             custom_agents: vec![],
             shortcuts: vec![],
             archived_shortcuts: vec![],
-            hidden_kinds: vec![],
+            seen_downloads: vec![],
             menu_order: vec![],
             sign_in_hosts: Default::default(),
             last: Selection { agent: "pi".into(), ..Default::default() },

@@ -864,7 +864,8 @@ select option { color: #1d1d22; }
 .card-content > .card-head { padding-inline-end: 29px; } /* room for the close button */
 .card-head small { font-weight: 500; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-head.row { flex-direction: row; align-items: center; gap: 4px; }
-.card-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.card-acts { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.card-update[aria-disabled="true"] { opacity: .55; cursor: wait; }
 /* small square icon buttons: close the card, a gallery item's actions */
 .card-close, .gallery-more { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 .card-close:is(:hover, :focus-visible), .gallery-more:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--well-strong); color: var(--text); }
@@ -898,6 +899,9 @@ select option { color: #1d1d22; }
 .tile-text small { font-size: var(--fs-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.make { background: none; box-shadow: inset 0 0 0 1px var(--hair); }
 .tile.make .tile-face { background: none; color: var(--muted); }
+/* a widget download's mark: New until hovered (it fades, in place), or Update */
+.tile-badge { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; font-size: var(--fs-label); font-weight: 600; line-height: 1.5; vertical-align: 1px; color: var(--accent-ink); background: var(--accent); transition: opacity 0.16s var(--exit); }
+.tile-badge.gone { opacity: 0; }
 .kind-gallery-row { position: relative; display: grid; }
 .kind-gallery-row > .tile { padding-inline-end: 42px; }
 .gallery-more { position: absolute; inset-inline-end: 6px; top: 50%; translate: 0 -50%; }

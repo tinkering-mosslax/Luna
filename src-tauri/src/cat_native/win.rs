@@ -556,11 +556,16 @@ fn load_fonts() {
 /// A bubble's own icon (its site's, its app's, its kind's), redrawn in her line style:
 /// white marks on clear. The same in her menu and in Settings.
 pub fn glyph_of(b: &ShortcutBubble) -> Option<Image> {
-    let (px, w, h) = match (&b.picture, &b.exe) {
-        (Some(pic), _) => std::fs::read(pic).ok().and_then(|bytes| decode_rgba(&bytes))?,
-        (None, Some(exe)) => app_icon(exe)?,
-        _ => return None,
-    };
+    match (&b.picture, &b.exe) {
+        (Some(pic), _) => glyph_of_png(&std::fs::read(pic).ok()?),
+        (None, Some(exe)) => app_icon(exe).map(|(px, w, h)| (themed_glyph(&px, w, h), w, h)),
+        _ => None,
+    }
+}
+
+/// A picture (PNG bytes) in her line style, as `glyph_of` draws a bubble's.
+pub fn glyph_of_png(bytes: &[u8]) -> Option<Image> {
+    let (px, w, h) = decode_rgba(bytes)?;
     Some((themed_glyph(&px, w, h), w, h))
 }
 

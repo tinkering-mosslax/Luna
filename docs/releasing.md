@@ -28,8 +28,13 @@ an installer. Publishing is separate from merging; keep previous releases availa
    don't replace release-package or Windows desktop verification. On Windows, check
    fresh and upgraded profiles (including previously hidden Chat), removing all
    optional bubbles, missing-kind recovery, native reply hover near a
-   screen edge, and ordinary app shortcut launching. Retest standalone To-do with
-   `LUNA_TEST_KINDS` if releasing it alongside the app. Build the Windows x64 executable using the
+   screen edge, and ordinary app shortcut launching. With a disposable widget, check
+   that a browser download appears in **Add a bubble** (including with Downloads moved),
+   **Add** recycles matching packages, **Update** preserves saved content, and gallery
+   **Delete widget** recycles the installed folder without removing saved files. Verify
+   the separate To-do download is available before publishing a Luna release that no
+   longer bundles it. Retest standalone To-do with `LUNA_TEST_KINDS` if releasing it
+   alongside the app. Build the Windows x64 executable using the
    [README's build instructions](../README.md#building). On a memory-constrained
    machine, `-j 1` runs one build job at a time; keep temporary build output on a
    drive with room. Use separate checkouts for the browser tests and the Windows build:

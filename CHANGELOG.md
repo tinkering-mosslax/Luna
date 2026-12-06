@@ -5,15 +5,21 @@
 - Luna stands on her own. **Chat** and **Settings** are her only built-in bubbles and
   can't be removed; the built-in **Orca** bubble and tray item are gone. To keep Orca
   handy, add it as an ordinary **App** bubble.
-- **To-do is no longer bundled.** Luna installs and updates no widgets. Copies and lists
-  you already have are kept; new installs get To-do as a separate add-on.
+- **To-do is no longer bundled.** Luna installs and updates no widgets on her own. Copies
+  and lists you already have are kept; new installs get To-do as a separate download.
+- **Widget downloads appear by themselves.** Download a `.lunawidget` file and it's in
+  **Settings → Bubbles → +**, marked **New** until you hover it. **Add** installs it and
+  moves the download to the Recycle Bin, so one copy remains. A newer download of a widget
+  you have shows **Update** in the gallery and above **Remove** on its bubble card. Widget authors pack one with `tools/pack-widget.js`.
+- **Delete widget** recycles the installed widget folder and removes its active and
+  removed bubbles. Your saved lists and notes stay.
 - **Settings → Bubbles** is one grid: active bubbles, then removed ones (dimmed), then
   **+**. **Remove** keeps a bubble as a dimmed tile to **Restore** later; **Delete
   shortcut…** forgets it after a second confirmation, never its app, widget or files.
   Six optional bubbles can be active at once.
 - Right-click a bubble for its actions: **Edit widget**, **Customize website…** or
   **Customize app…**, and **Remove**. In **Add a bubble**, a widget's **⋯** offers
-  **Edit widget** and **Delete…** (from the gallery only).
+  **Edit widget** and **Delete…**.
 - Websites open in your browser; **YouTube Music** keeps its player inside Luna. Apps
   launch directly, and Luna won't add an app it can't find.
 - **Make your own**, custom website and app bubbles, and **Edit widget** start a new chat

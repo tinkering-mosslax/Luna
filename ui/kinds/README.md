@@ -2,7 +2,8 @@
 
 Every bubble in Luna's menu is either a link (a website or an app) or one of these
 kinds. Each kind is a folder here. Make a new folder, and the kind is in **Settings, Bubbles,
-Add a bubble** the next time you open it.
+Add a bubble** the next time you open it. Kinds other people share arrive as downloads
+instead (see [Sharing a kind](#sharing-a-kind)).
 
 ```
 kinds/
@@ -58,8 +59,9 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
   `(every month)`. Ticked, Luna notes the day (`(every day, done 2026-12-01)`) and brings
   it back unticked the next time round, with any date it has moved on, open or not. Her
   menu bubble shows how many are left to do.
-- `version`: author metadata. Raise it when you change the kind. Luna does not install
-  kinds, compare versions, or replace kind files on app updates.
+- `version`: a whole number, 1 or more. Raise it whenever you change the kind: a download
+  with a higher version shows **Update** in **Add a bubble**. Luna never changes kinds on her
+  own, and app updates never replace kind files.
 
 ## view.html
 
@@ -97,3 +99,27 @@ means something.
 About 64 by 64 pixels, on a transparent background. Luna redraws it in her line style: she
 keeps its outline, and anything inside it in a clearly lighter or darker colour. A solid
 shape with light marks in it works well.
+
+## Sharing a kind
+
+A kind is shared as one file, `<id>.lunawidget`, packed from its folder by Luna's
+[`tools/pack-widget.js`](../../tools/pack-widget.js):
+
+```
+node tools/pack-widget.js path\to\your-kind [output folder]
+```
+
+The folder's name is the id. Everything in it goes in (subfolders too) except hidden files;
+it needs `kind.json` with a `version` and `view.html`, at most 64 files and 4 MB packed.
+Inside, the file is JSON: `{ "luna": 1, "id": "your-kind", "files": { "kind.json": "<base64>", ... } }`.
+`luna` is the format's version, the key Luna looks for.
+
+Whoever downloads it needs to know nothing about this folder. Their browser saves the file
+in Downloads; while **Settings, Bubbles, Add a bubble** is open, Luna lists it there, by name,
+marked **New** (the mark fades once hovered). **Add** installs it into this folder, adds the
+bubble, and moves the download to the Recycle Bin, so one copy remains. A later download
+with a higher `version` shows **Update** and replaces the kind's folder; the files its
+bubbles keep stay at their existing paths, including files saved inside the widget folder.
+If the package tries to supply a file at a saved file's path, Luna rejects the update.
+A download Luna can't read, or one
+whose files would land outside its own folder, never appears.

@@ -132,7 +132,7 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 |---|---|
 | **Website** | Opens in your default browser. **YouTube Music** is the exception: its dedicated bubble keeps the turntable, playback controls, search, and saved volume. |
 | **App** | Click its bubble to launch the program directly. Enter its exact Start menu name or the full path to an existing `.exe` or `.lnk`. Luna won't add an app it can't find. Browser shortcuts Luna recognizes as websites follow the Website rule above. |
-| **Local widget** | A widget you've installed under `%APPDATA%\luna\kinds`, such as the separate [To-do list](#to-do-lists). |
+| **Widget** | A widget such as the separate [To-do list](#to-do-lists). A downloaded `.lunawidget` file appears here by itself, marked **New** until you hover it; **Add** installs it and moves the download to the Recycle Bin, so one copy remains. A newer download shows **Update** in the gallery and above **Remove** in the widget bubble's Settings card. Updating keeps your saved files in place. |
 | **Make your own** | Choose a project and continue in a new chat with an unsent draft request; attach files there if needed. **Create a custom website bubble…** and **Create a custom app bubble…** under Website and App use the same flow instead of adding a shortcut. The widget lives in its own kind folder: the how-to the agent reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
 
 - Bubbles take their app's or site's own icon, redrawn in Luna's white line style. A list's
@@ -146,14 +146,15 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
   shortcut…**, which asks once more and forgets only the shortcut, never its app, widget
   or files. Chat and Settings are permanent.
 - In **Add a bubble**, right-click a local widget or use its **⋯** for **Edit widget**
-  (a new chat with a draft naming that widget's folder) or **Delete…**, which, once
-  confirmed, takes it out of the gallery. Existing bubbles and files are kept.
+  (a new chat with a draft naming that widget's folder) or **Delete…**. Confirming
+  sends the installed widget folder to the Recycle Bin and removes its active and
+  removed bubbles. It keeps your saved lists and notes.
 - An older built-in Orca entry is ignored, not converted to a shortcut. To add Orca, use
   **+ → App**.
 
 ## To-do lists
 
-To-do is a separate widget, not installed by Luna. Place its `todo` folder under `%APPDATA%\luna\kinds`, then add it from **Settings → Bubbles → +**. Existing local copies and lists are kept in place.
+To-do is a separate widget, not installed by Luna. Download `todo.lunawidget`, then open **Settings → Bubbles → +**: it's listed there, marked **New**, ready to add. Existing local copies and lists are kept in place.
 
 A to-do list is a plain Markdown checklist (in `Documents\Luna`), so you, an editor and
 your agents can all change it, and Luna's list follows along.
@@ -291,6 +292,7 @@ src-tauri/src/
   widgets.rs             what a bubble is (a site, an app, a kind), site icons
   widget_host.rs         bubbles' windows and commands: playing, sign-in, a kind's file
   kinds.rs               kinds of bubble: listing them and serving their sealed pages
+  kind_package.rs        widget downloads (.lunawidget): listing and installing them
   reminders.rs           times and repeats on your lists, and Luna minding them
   agent.rs               per-chat processes, routing, queues and saved Open chats
   agent/acp.rs           agents that speak ACP
@@ -304,6 +306,7 @@ src-tauri/src/
   tests.rs               tests (some drive the real claude and pi)
 tools/luna_sprite.py     the pixel art: edit the grids, run it to regenerate the frames
 tools/architecture-diagram.js  draws docs/architecture.svg (update it with the architecture)
+tools/pack-widget.js     packs a widget folder into a .lunawidget download
 docs/motion.md           the rules every animation follows
 docs/architecture.md     how the parts fit together, with its diagram (architecture.svg)
 docs/design-research.md  what other apps do well (notes in docs/research/)
@@ -316,7 +319,7 @@ tests/installer/         the install and uninstall scripts' tests (Windows)
 
 | To add | Where |
 |---|---|
-| A new kind of bubble | No Luna code: a folder with `kind.json` and `view.html` in `%APPDATA%\luna\kinds`. See `ui/kinds/README.md`. |
+| A new kind of bubble | No Luna code: a folder with `kind.json` and `view.html` in `%APPDATA%\luna\kinds`; share it with `tools/pack-widget.js`. See `ui/kinds/README.md`. |
 | A new type of link bubble | `Widget` in `widgets.rs`, `bubble_look` in `widget_host.rs`, `gallery` and `openWidget` in `chat.js` |
 | Something she says | `talk.rs`, `companion.rs` |
 | How she moves or looks | `cat_native/brain.rs`, `cat_native/paint.rs`, `tools/luna_sprite.py` |
