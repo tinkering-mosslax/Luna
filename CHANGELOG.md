@@ -1,12 +1,12 @@
 # Luna changelog
 
-## Unreleased
+## 0.1.7
 
 - Luna stands on her own. **Chat** and **Settings** are her only built-in bubbles and
   can't be removed; the built-in **Orca** bubble and tray item are gone. To keep Orca
   handy, add it as an ordinary **App** bubble.
 - **To-do is no longer bundled.** Luna installs and updates no widgets on her own. Copies
-  and lists you already have are kept; new installs get To-do as a separate download.
+  and lists you already have are kept; new installs can [download To-do separately](https://github.com/tinkering-mosslax/Luna-widgets/releases/tag/todo-v15).
 - **Widget downloads appear by themselves.** Download a `.lunawidget` file and it's in
   **Settings → Bubbles → +**, marked **New** until you hover it. **Add** installs it and
   moves the download to the Recycle Bin, so one copy remains. A newer download of a widget

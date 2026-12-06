@@ -154,7 +154,7 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 
 ## To-do lists
 
-To-do is a separate widget, not installed by Luna. Download `todo.lunawidget`, then open **Settings → Bubbles → +**: it's listed there, marked **New**, ready to add. Existing local copies and lists are kept in place.
+To-do is a separate widget, not installed by Luna. [Download `todo.lunawidget`](https://github.com/tinkering-mosslax/Luna-widgets/releases/download/todo-v15/todo.lunawidget), then open **Settings → Bubbles → +**: it's listed there, marked **New**, ready to add. Existing local copies and lists are kept in place.
 
 A to-do list is a plain Markdown checklist (in `Documents\Luna`), so you, an editor and
 your agents can all change it, and Luna's list follows along.
