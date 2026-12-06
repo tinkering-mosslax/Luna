@@ -28,6 +28,13 @@ UPDATE
   announcement jumps there; only Get version opens the release page.
   Luna waits for a clear moment before showing the announcement.
 
+OPTIONAL TO-DO WIDGET
+  To-do is no longer bundled. Your existing widget and lists stay.
+  Download todo.lunawidget to Downloads from:
+  https://github.com/tinkering-mosslax/Luna-widgets/releases/tag/todo-v15
+  In Luna, open Settings > Bubbles > Add a bubble, then choose To-do list.
+  Add installs it. A newer download offers Update and keeps your lists.
+
 USE
   - Hover over Luna      -> Chat, Settings, and any bubbles you added pop out.
                             They tuck away when you move off

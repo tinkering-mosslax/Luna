@@ -571,6 +571,53 @@ mod autostart_tests {
 mod menu_order_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn upgrading_legacy_settings_archives_overflow_without_losing_data() {
+        let _env = crate::tests::env_lock();
+        let root = std::env::temp_dir().join(format!("luna-config-upgrade-{}", std::process::id()));
+        let profile = root.join("luna");
+        std::fs::create_dir_all(&profile).unwrap();
+        let saved = root.join("Groceries.md");
+        std::fs::write(&saved, "- [x] Apples\n").unwrap();
+        let mut shortcuts = (0..MAX_SHORTCUTS)
+            .map(|i| serde_json::json!({ "target": format!("https://example.com/{i}") }))
+            .collect::<Vec<_>>();
+        shortcuts.push(serde_json::json!({ "name": "Groceries", "kind": "todo", "target": saved }));
+        let chats = serde_json::json!([{
+            "selection": { "project": "example", "agent": "pi", "conversation": "example.jsonl" },
+            "title": "Keep this chat"
+        }]);
+        let fixture = serde_json::json!({
+            "shortcuts": shortcuts, "theme": "dark", "openChats": chats,
+            "piDefaultApplied": true, "hiddenBubbles": ["chat", "settings", "orca"]
+        });
+        let config = profile.join("config.json");
+        std::fs::write(&config, fixture.to_string()).unwrap();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", &root);
+        let actual_path = config_path();
+        let loaded = (actual_path == config).then(|| (load(), load()));
+        if let Some(value) = previous {
+            std::env::set_var("XDG_CONFIG_HOME", value);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        let (first, reloaded) = loaded.expect("the migration must use the disposable profile");
+        for cfg in [first, reloaded] {
+            assert_eq!(cfg.shortcuts.len(), MAX_SHORTCUTS);
+            assert_eq!(cfg.archived_shortcuts.len(), 1);
+            assert_eq!(cfg.archived_shortcuts[0].target, saved.to_str().unwrap());
+            assert_eq!(cfg.archived_shortcuts[0].kind, "todo");
+            assert_eq!(cfg.theme, "dark");
+            let chat = &serde_json::to_value(cfg).unwrap()["openChats"][0];
+            assert_eq!(chat["title"], "Keep this chat");
+            assert_eq!(chat["selection"]["conversation"], "example.jsonl");
+        }
+        assert_eq!(std::fs::read_to_string(saved).unwrap(), "- [x] Apples\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn legacy_hidden_bubbles_are_ignored() {
         let cfg: Config = serde_json::from_str(r#"{"hiddenBubbles":["chat","settings","orca"]}"#).unwrap();
