@@ -6,7 +6,7 @@
   what remains unverified. Add a regression test for bug fixes where practical.
 - For interaction changes, check affected behavior in the Windows app when browser
   tests cannot prove it. Include a screenshot or short clip when useful.
-- The **Rust tests** and **Browser tests** checks must pass before merging. See the
+- The **Rust tests**, **Windows build** and **Browser tests** checks must pass before merging. See the
   [README](README.md#tests) for local commands and the [release guide](docs/releasing.md)
   for packaging and verification.
 

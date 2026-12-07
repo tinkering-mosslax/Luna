@@ -9,6 +9,11 @@ name = "luna_lib"
 # a desktop app: the library is only linked into Luna.exe (the other kinds are for mobile)
 crate-type = ["rlib"]
 
+[features]
+# A Windows build that breaks Luna's desktop window on purpose, to check it's put back
+# (see docs/architecture.md, "If Luna's window breaks"). Never in a release.
+crash-drill = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -23,6 +23,36 @@ pub fn open_with_windows(target: impl AsRef<std::ffi::OsStr>) -> Result<(), Stri
     Command::new("explorer").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Replace `path` with `bytes` whole or not at all: write a new file beside it, flush it to
+/// disk, then swap it in. A linked file is written where it really is, so the link stays.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        std::fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (tmp, mut file) = loop {
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.{}.{serial}.saving", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let swapped = written.and_then(|_| std::fs::rename(&tmp, &path));
+    if swapped.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    // If another app locks the file against replacement, leave the original intact.
+    swapped
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -394,6 +424,34 @@ pub fn log(msg: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_save_is_whole_or_not_at_all_and_leaves_nothing_behind() {
+    let dir = std::env::temp_dir().join(format!("luna-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("To-do.md");
+    write_atomic(&file, b"- [ ] one\n").unwrap();
+    write_atomic(&file, b"- [ ] one\n- [ ] two\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "- [ ] one\n- [ ] two\n");
+    // a save that can't happen leaves the old file exactly as it was
+    assert!(write_atomic(&dir.join("missing").join("x.md"), b"x").is_err());
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("To-do.md")], "no half-written files left");
+    #[cfg(unix)]
+    {
+        // a linked file is written where it really is; the link stays a link
+        let real = dir.join("real.md");
+        std::fs::write(&real, "old").unwrap();
+        let link = dir.join("link.md");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(test)]

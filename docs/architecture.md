@@ -89,6 +89,8 @@ draws.
 | Live agent, queued messages, pending approvals and questions | In-memory runtime chat | Not restarted or replayed by the Open chats list after Luna quits. |
 | Unsent text and attachments | In-memory composer, keyed by chat ID in `chat.js` | Kept while switching chats in the loaded bubble. Not saved across Luna restarts. |
 | Added and hidden projects | `Config.extra_projects` and `Config.hidden_projects` | Luna settings. Paths are compared using the platform's path conventions. |
+| Settings safety | [`config.rs`](../src-tauri/src/config.rs), [`util::write_atomic`](../src-tauri/src/util.rs) | Every save writes a new file, flushes it to disk and swaps it in, then refreshes `config.backup.json`. If a settings file can't be read, Luna moves it to `config.damaged-<time>.json`, loads the backup (or defaults), and says so once she appears. If the damaged file can't be moved, Luna leaves it alone and skips writes until it is fixed or moved. A missing primary is restored from a readable backup. Fields this version doesn't know (from a newer Luna) are kept as they are and written back; only retired fields (`hiddenBubbles`) are dropped. |
+| A bubble's kept file | [`kinds::keep`](../src-tauri/src/kinds.rs) | Saved the same whole-or-nothing way, so a crash mid-save leaves the previous version. A linked file is written at its real location. If another app holds the file so it can't be swapped, the save fails and Luna leaves the old contents intact. |
 | YouTube Music volume set with Luna's slider | Site bridge in [`widgets.rs`](../src-tauri/src/widgets.rs) | YouTube Music's origin storage in Luna's WebView profile. Once you choose a level, the bridge keeps page volume writes and new playback at that level before they reach the media element, with lifecycle events as a fallback. This applies only to YouTube Music. Clearing the profile's site data also clears the preference. |
 
 A saved conversation opens directly into the bubble and is added to **Open chats**.
@@ -105,6 +107,18 @@ with the same agent, project and worktree, broadcasts the new snapshot, and save
 selection. It remains selected whether the bubble is hidden and shown again or Luna
 is restarted. Removing another entry leaves the selected chat alone. The Tauri command
 `close_chat` performs this operation; **Stop** and **Delete conversation** are separate.
+
+## If Luna's window breaks
+
+The desktop cat runs on its own thread ([`cat_native/win.rs`](../src-tauri/src/cat_native/win.rs)).
+A panic there no longer leaves the app running without her. A panic in a window
+message is caught before it can end the app. Then, as for one in her loop, the thread
+logs it, closes the broken window, and builds a new one where she was, with the same
+shared state (status, replies, shortcuts). She says once that she's back. More than three
+restarts in a minute stop the attempts (logged) so a repeating fault can't loop; Chat and
+the tray keep working. A Windows build with the `crash-drill` Cargo feature (`cargo build --features crash-drill`),
+run with `--crash-drill`, breaks her loop after 5 seconds and a window message after 12, to
+check this on Windows. Release builds don't include the drill.
 
 ## Projects and conversations
 

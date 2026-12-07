@@ -933,6 +933,10 @@ pub fn run() {
                         // Replies left unread before the last quit: her Chat bubble's dot and
                         // "Reply" show from the start, not only after the next chat event.
                         sync_cat_status(&n, &luna_view(&startup_state(&handle)));
+                        // her settings were damaged and put aside at startup: say so once
+                        if let Some(note) = config::RECOVERY.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            n.say(note, Duration::from_secs(9));
+                        }
                         let _ = slot.set(n);
                         sync_shortcuts(&handle, &cfg);
                         // the sites in your bubbles load (hidden) once she's settled in, so
