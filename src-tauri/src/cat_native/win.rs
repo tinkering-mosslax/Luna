@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, IsIconic,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, IsIconic,
     IsWindowVisible, IsZoomed, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetCursor, SetWindowPos, ShowWindow, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, WM_HOTKEY, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND,
     MA_NOACTIVATE, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
@@ -2016,10 +2016,29 @@ fn fire(moments: Vec<Moment>) {
     }
 }
 
+/// A panic must never unwind out of the window procedure (that would end the whole app):
+/// note it, and the loop puts Luna back together (see `start`).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { handle_message(hwnd, msg, wparam, lparam) })) {
+        Ok(r) => r,
+        Err(_) => {
+            BROKEN.with(|b| b.set(true));
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
+thread_local! {
+    /// Something panicked while handling a window message.
+    static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let now = Instant::now();
     match msg {
         WM_APP => {
+            #[cfg(feature = "crash-drill")]
+            drill::in_a_message();
             with_state(|s| s.take_inputs(now));
             0
         }
@@ -2363,138 +2382,48 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
                 ..std::mem::zeroed()
             };
             RegisterClassW(&wc);
-            let title = wide("Luna");
-            let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                class.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP,
-                start_pos.map(|p| p.0).unwrap_or(0),
-                start_pos.map(|p| p.1).unwrap_or(0),
-                76,
-                60,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                hinst,
-                std::ptr::null(),
-            );
-            if hwnd.is_null() {
-                let _ = tx.send(Err("Couldn't create Luna's window".into()));
-                return;
-            }
-            sh.hwnd.store(hwnd as isize, Ordering::SeqCst);
-            // Ctrl+Alt+L toggles the chat bubble (ignored if another app already owns it)
-            RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'L' as u32);
-            // files dropped on her go with your next message
-            windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
-            let now = Instant::now();
-            let frames = Frames::new();
-            let seed = (hwnd as u64) ^ (std::process::id() as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15 ^ (GetTickCount() as u64);
-            let mut state = State {
-                shared: sh.clone(),
-                cb,
-                hwnd,
-                brain: Brain::new((0.0, 0.0), now, seed),
-                inputs,
-                dpi: 1.0,
-                k: 4,
-                area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 },
-                screens: [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS],
-                n_screens: 0,
-                frames,
-                surface: None,
-                bubble: None,
-                glyph_cache: Vec::new(),
-                speech_seq: 0,
-                update_notice: crate::updates::Notice::default(),
-                last_key: None,
-                pressed: None,
-                dragging: false,
-                fg: None,
-                perch_now: None,
-                user_idle: 0.0,
-                last_env: now - Duration::from_secs(1),
-                last_quiet: now - Duration::from_secs(3),
-                hidden: false,
-                window_hidden: false,
-                quiet_since: None,
-                fade_from: (0.0, now),
-                fg_seen: None,
-                cursor: None,
-                drag_trail: vec![],
-                reduced_motion: false,
-                dark: sh.dark(),
-                label: None,
-                epoch: now,
-                menu: None,
-                menu_hits: Vec::new(),
-                status_hit: None,
-                status_target: None,
-                status_visual: None,
-                status_pressed: None,
-                status_press_at: (0, 0),
-                status_hover: None,
-                cat_box: (0, 0, 0, 0),
-                tracking: false,
-                bubble_last: (0, 0, 0),
-                carried_above: None,
-                app_icons: Vec::new(),
-                was_chat_open: false,
-                leaving: None,
-                bed_since: None,
-                status_since: None,
-                hover_line: None,
-                hover_menu_shown: false,
-            };
-            state.refresh_metrics();
-            let (screens, n) = all_screens();
-            state.screens = screens;
-            state.n_screens = n;
-            let on_screen = start_pos
-                .map(|(x, y)| !MonitorFromPoint(POINT { x: x + 20, y: y + 20 }, MONITOR_DEFAULTTONULL).is_null())
-                .unwrap_or(false);
-            let (cw, ch) = state.cat_size();
-            state.brain.pos = match (on_screen, start_pos) {
-                (true, Some((x, y))) => (x as f64, y as f64),
-                _ => {
-                    let a = monitor_area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY));
-                    (a.x + a.w - cw - 40.0 * state.dpi, a.y + a.h - ch)
-                }
-            };
-            state.refresh_metrics();
-            // a saved spot in mid-air (e.g. on a window that's gone): drop down gently
-            state.poll_environment(now, true);
-            let w = state.world();
-            state.brain.drop_at(now, &w);
-            state.draw(now);
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            STATE.with(|s| *s.borrow_mut() = Some(state));
-            let _ = tx.send(Ok(()));
-
-            // The loop: vsync-paced while something moves, fully asleep otherwise.
-            let mut msg: MSG = std::mem::zeroed();
+            let (mut start_pos, mut inputs, mut tx) = (start_pos, inputs, Some(tx));
+            let mut restarts: Vec<Instant> = Vec::new();
             loop {
-                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    if msg.message == WM_QUIT {
-                        STATE.with(|s| *s.borrow_mut() = None);
-                        sh.hwnd.store(0, Ordering::SeqCst);
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    create_window(&sh, &cb, hinst, &class, start_pos, inputs)
+                })).unwrap_or_else(|_| Err("Luna's window didn't start".into()));
+                if let Some(tx) = tx.take() {
+                    let failed = made.is_err();
+                    let _ = tx.send(made);
+                    if failed {
                         return;
                     }
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                } else if let Err(e) = made {
+                    crate::util::log(&format!("Luna's window couldn't be put back: {e}"));
+                    return;
                 }
+                // Ok: she was asked to quit. Otherwise something broke: put her back together.
+                if matches!(std::panic::catch_unwind(|| run_window(&sh)), Ok(true)) {
+                    return;
+                }
+                let hwnd = sh.hwnd.swap(0, Ordering::SeqCst) as HWND;
+                STATE.with(|s| if let Ok(mut g) = s.try_borrow_mut() { *g = None });
+                BROKEN.with(|b| b.set(false));
+                if !hwnd.is_null() {
+                    DestroyWindow(hwnd);
+                }
+                // (destroying her window asks to quit: that request isn't meant)
+                let mut msg: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_QUIT, WM_QUIT, PM_REMOVE) != 0 {}
                 let now = Instant::now();
-                let said = with_state(|s| s.step(now)).unwrap_or_default();
-                fire(said);
-                let (animating, wait) = with_state(|s| (s.animating(now), s.next_wait(now))).unwrap_or((false, Duration::from_millis(500)));
-                if animating {
-                    // Wait for the next screen refresh so motion lines up with vsync.
-                    if DwmFlush() != 0 {
-                        MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 16, QS_ALLINPUT);
-                    }
-                } else {
-                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis().clamp(1, 1000) as u32, QS_ALLINPUT);
+                restarts.retain(|t| now - *t < RESTART_WINDOW);
+                restarts.push(now);
+                if restarts.len() > MAX_RESTARTS {
+                    crate::util::log("Luna's window keeps stopping; she stays away until Luna is restarted");
+                    return;
                 }
+                crate::util::log("Luna's window stopped unexpectedly; putting her back");
+                let r = sh.rect.lock().map(|r| *r).unwrap_or_default();
+                start_pos = (r.w > 0).then_some((r.x, r.y));
+                inputs = sh.inputs.lock().map(|i| *i).unwrap_or(inputs);
+                std::thread::sleep(Duration::from_millis(300));
+                sh.say("Something went wrong for a moment. I'm back.".into(), Duration::from_secs(5));
             }
         })
         .map_err(|e| e.to_string())?;
@@ -2502,5 +2431,191 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         Ok(Ok(())) => Ok(shared),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("Luna's window didn't start in time".into()),
+    }
+}
+
+/// Put back together at most this many times a minute; after that she stays away (logged).
+const MAX_RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// Make her window and everything she knows, on this thread.
+unsafe fn create_window(sh: &Arc<Shared>, cb: &Arc<Handlers>, hinst: windows_sys::Win32::Foundation::HINSTANCE, class: &[u16], start_pos: Option<(i32, i32)>, inputs: Inputs) -> Result<(), String> {
+    let sh = sh.clone();
+    let title = wide("Luna");
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        class.as_ptr(),
+        title.as_ptr(),
+        WS_POPUP,
+        start_pos.map(|p| p.0).unwrap_or(0),
+        start_pos.map(|p| p.1).unwrap_or(0),
+        76,
+        60,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        hinst,
+        std::ptr::null(),
+    );
+    if hwnd.is_null() {
+        return Err("Couldn't create Luna's window".into());
+    }
+    sh.hwnd.store(hwnd as isize, Ordering::SeqCst);
+    // Ctrl+Alt+L toggles the chat bubble (ignored if another app already owns it)
+    RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'L' as u32);
+    // files dropped on her go with your next message
+    windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
+    let now = Instant::now();
+    let frames = Frames::new();
+    let seed = (hwnd as u64) ^ (std::process::id() as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15 ^ (GetTickCount() as u64);
+    let mut state = State {
+        shared: sh.clone(),
+        cb: cb.clone(),
+        hwnd,
+        brain: Brain::new((0.0, 0.0), now, seed),
+        inputs,
+        dpi: 1.0,
+        k: 4,
+        area: Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 },
+        screens: [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS],
+        n_screens: 0,
+        frames,
+        surface: None,
+        bubble: None,
+        glyph_cache: Vec::new(),
+        speech_seq: 0,
+        update_notice: crate::updates::Notice::default(),
+        last_key: None,
+        pressed: None,
+        dragging: false,
+        fg: None,
+        perch_now: None,
+        user_idle: 0.0,
+        last_env: now - Duration::from_secs(1),
+        last_quiet: now - Duration::from_secs(3),
+        hidden: false,
+        window_hidden: false,
+        quiet_since: None,
+        fade_from: (0.0, now),
+        fg_seen: None,
+        cursor: None,
+        drag_trail: vec![],
+        reduced_motion: false,
+        dark: sh.dark(),
+        label: None,
+        epoch: now,
+        menu: None,
+        menu_hits: Vec::new(),
+        status_hit: None,
+        status_target: None,
+        status_visual: None,
+        status_pressed: None,
+        status_press_at: (0, 0),
+        status_hover: None,
+        cat_box: (0, 0, 0, 0),
+        tracking: false,
+        bubble_last: (0, 0, 0),
+        carried_above: None,
+        app_icons: Vec::new(),
+        was_chat_open: false,
+        leaving: None,
+        bed_since: None,
+        status_since: None,
+        hover_line: None,
+        hover_menu_shown: false,
+    };
+    state.refresh_metrics();
+    let (screens, n) = all_screens();
+    state.screens = screens;
+    state.n_screens = n;
+    let on_screen = start_pos
+        .map(|(x, y)| !MonitorFromPoint(POINT { x: x + 20, y: y + 20 }, MONITOR_DEFAULTTONULL).is_null())
+        .unwrap_or(false);
+    let (cw, ch) = state.cat_size();
+    state.brain.pos = match (on_screen, start_pos) {
+        (true, Some((x, y))) => (x as f64, y as f64),
+        _ => {
+            let a = monitor_area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY));
+            (a.x + a.w - cw - 40.0 * state.dpi, a.y + a.h - ch)
+        }
+    };
+    state.refresh_metrics();
+    // a saved spot in mid-air (e.g. on a window that's gone): drop down gently
+    state.poll_environment(now, true);
+    let w = state.world();
+    state.brain.drop_at(now, &w);
+    state.draw(now);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    STATE.with(|s| *s.borrow_mut() = Some(state));
+    Ok(())
+}
+
+/// A drill for the recovery above, only in a build with the `crash-drill` feature and run
+/// with --crash-drill: her loop breaks after 5 s, then a window message after 12 s.
+#[cfg(feature = "crash-drill")]
+mod drill {
+    use super::*;
+
+    thread_local! {
+        static STEP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn in_the_loop(sh: &Arc<Shared>) {
+        if !std::env::args().any(|a| a == "--crash-drill") {
+            return;
+        }
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let age = START.get_or_init(Instant::now).elapsed();
+        match STEP.with(|d| d.get()) {
+            0 if age > Duration::from_secs(5) => {
+                STEP.with(|d| d.set(1));
+                panic!("crash drill: her loop");
+            }
+            1 if age > Duration::from_secs(12) => {
+                STEP.with(|d| d.set(2));
+                unsafe { PostMessageW(sh.hwnd.load(Ordering::SeqCst) as HWND, WM_APP, 0, 0) };
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn in_a_message() {
+        if STEP.with(|d| d.get()) == 2 {
+            STEP.with(|d| d.set(3));
+            panic!("crash drill: a window message");
+        }
+    }
+}
+
+/// Her message loop. True: she was asked to quit; false: handling a message broke.
+unsafe fn run_window(sh: &Arc<Shared>) -> bool {
+    // The loop: vsync-paced while something moves, fully asleep otherwise.
+    let mut msg: MSG = std::mem::zeroed();
+    loop {
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                STATE.with(|s| *s.borrow_mut() = None);
+                sh.hwnd.store(0, Ordering::SeqCst);
+                return true;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if BROKEN.with(|b| b.get()) {
+                return false;
+            }
+        }
+        #[cfg(feature = "crash-drill")]
+        drill::in_the_loop(sh);
+        let now = Instant::now();
+        let said = with_state(|s| s.step(now)).unwrap_or_default();
+        fire(said);
+        let (animating, wait) = with_state(|s| (s.animating(now), s.next_wait(now))).unwrap_or((false, Duration::from_millis(500)));
+        if animating {
+            // Wait for the next screen refresh so motion lines up with vsync.
+            if DwmFlush() != 0 {
+                MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 16, QS_ALLINPUT);
+            }
+        } else {
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis().clamp(1, 1000) as u32, QS_ALLINPUT);
+        }
     }
 }

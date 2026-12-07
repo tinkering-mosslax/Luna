@@ -258,7 +258,8 @@ pub fn keep(path: &Path, text: &str) -> Result<u64, String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    // whole or not at all: a crash mid-save never leaves a cut-off list
+    crate::util::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(stamp(path))
 }
 

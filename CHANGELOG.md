@@ -4,6 +4,12 @@
 
 - **Add** and **Update** no longer install a widget download that changed after it was
   shown in Settings. Luna refreshes the downloads and asks you to choose again.
+- **Settings can't be lost to a bad save.** Luna saves settings and bubbles' lists whole or
+  not at all, keeps the last good settings in `config.backup.json`, and if the settings file
+  is ever damaged, puts it aside as `config.damaged-<time>.json`, restores the last good
+  copy, and says so once. Settings written by a newer Luna are kept by an older one.
+- **Luna comes back if her desktop window breaks.** An error in her window rebuilds it where
+  she was, with nothing lost, and she says she's back (at most three times a minute).
 
 ## 0.1.7
 

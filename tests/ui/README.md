@@ -13,7 +13,8 @@ node open-chats.js   # just the Open chats behavior
 ```
 
 GitHub Actions runs this suite on Windows for pull requests into `main` and pushes to
-`main`, alongside the Rust tests on Linux. The committed lockfile keeps the Playwright
+`main`, alongside the Rust tests on Linux and a Windows build of the app (the
+Windows-only desktop code isn't compiled by the Linux tests). The committed lockfile keeps the Playwright
 version consistent; `npm ci` installs that version.
 
 The suite reports a pass only if the script exits successfully and ends with

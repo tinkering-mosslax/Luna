@@ -1,7 +1,7 @@
 //! User settings, saved as JSON in %APPDATA%\luna\config.json.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -121,6 +121,10 @@ pub struct Config {
     pub talk_wellbeing: bool,
     /// The newest version she has told you about (so she says it once).
     pub update_told: String,
+    /// Settings this version doesn't know (written by a newer Luna): kept as they are, so
+    /// running an older version never throws them away.
+    #[serde(flatten)]
+    pub unknown: Unknown,
     /// Pi became the default agent; switch older settings over once.
     /// (Missing in older settings files → false, so they get switched.)
     #[serde(default)]
@@ -206,6 +210,7 @@ impl Default for Config {
             talk_wellbeing: true,
             pi_default_applied: true,
             update_told: String::new(),
+            unknown: Default::default(),
         }
     }
 }
@@ -243,6 +248,54 @@ pub fn menu_order_keys(order: &[usize], shortcuts: &[Shortcut]) -> Vec<String> {
             k => shortcuts.get(k - 2).map(|s| s.target.clone()),
         })
         .collect()
+}
+
+/// Settings from a newer Luna, kept as they are; retired ones are let go.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Unknown(pub serde_json::Map<String, serde_json::Value>);
+
+/// Settings no version reads any more: dropped rather than carried forward.
+const RETIRED: &[&str] = &["hiddenBubbles"];
+
+impl<'de> Deserialize<'de> for Unknown {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut map = serde_json::Map::deserialize(d)?;
+        map.retain(|k, _| !RETIRED.contains(&k.as_str()));
+        Ok(Unknown(map))
+    }
+}
+
+/// The last settings that were saved whole (restored if `config.json` is ever damaged).
+fn backup_path() -> PathBuf {
+    config_dir().unwrap_or_default().join("config.backup.json")
+}
+
+/// What happened to damaged settings at startup, to tell you once (see `lib.rs`).
+pub static RECOVERY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Settings that can't be read are never silently replaced: put them aside (with the
+/// time in the name), then use the last good copy, or start fresh if there's none.
+fn recover(path: &Path, backup: &Path) -> Option<Config> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() && !metadata.file_type().is_symlink() { return None; }
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+    let aside = (1..).map(|n| path.with_file_name(if n == 1 { format!("config.damaged-{stamp}.json") } else { format!("config.damaged-{stamp}-{n}.json") }))
+        .find(|p| !p.exists())?;
+    let preserved = std::fs::rename(path, &aside).is_ok();
+    let name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let restored = std::fs::read_to_string(backup).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
+    let note = if !preserved {
+        "My settings file could not be read or moved. I left it alone; changes won't be saved until the file is fixed or moved.".into()
+    } else if restored.is_some() {
+        format!("My settings file was damaged, so I'm using the last good copy. The damaged one is saved as {name}.")
+    } else {
+        format!("My settings file was damaged and there was no good copy, so I started fresh. The damaged one is saved as {name}.")
+    };
+    crate::util::log(&note);
+    *RECOVERY.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+    let c = restored.unwrap_or_default();
+    if preserved { save(&c); }
+    Some(c)
 }
 
 pub fn load() -> Config {
@@ -287,6 +340,14 @@ pub fn load() -> Config {
     if let Some(c) = read(config_path()) {
         return migrate(c);
     }
+    if config_path().symlink_metadata().is_ok() {
+        if let Some(c) = recover(&config_path(), &backup_path()) {
+            return migrate(c);
+        }
+    } else if let Some(c) = read(backup_path()) {
+        save(&c);
+        return migrate(c);
+    }
     // Coming from the earlier "Purrca" build: carry the settings over once.
     let old = config_path().parent().and_then(|d| d.parent()).map(|d| d.join("purrca").join("config.json"));
     if let Some(mut c) = old.and_then(read) {
@@ -300,13 +361,22 @@ pub fn load() -> Config {
 
 pub fn save(cfg: &Config) {
     let path = config_path();
+    // Never overwrite settings we could not parse and put aside.
+    if path.symlink_metadata().is_ok() && std::fs::read_to_string(&path).ok()
+        .and_then(|s| serde_json::from_str::<Config>(&s).ok()).is_none() {
+        crate::util::log("Settings not saved: the existing file cannot be read as Luna settings.");
+        return;
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(s) = serde_json::to_string_pretty(cfg) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, s).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        // whole or not at all, then the same as the last good copy
+        match crate::util::write_atomic(&path, s.as_bytes()) {
+            Ok(()) => if let Err(e) = crate::util::write_atomic(&backup_path(), s.as_bytes()) {
+                crate::util::log(&format!("Settings backup not saved: {e}"));
+            },
+            Err(e) => crate::util::log(&format!("Settings not saved: {e}")),
         }
     }
 }
@@ -616,6 +686,65 @@ mod menu_order_tests {
         }
         assert_eq!(std::fs::read_to_string(saved).unwrap(), "- [x] Apples\n");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_from_a_newer_luna_survive_an_older_one() {
+        let cfg: Config = serde_json::from_str(r#"{"theme":"dark","futureThing":{"on":true},"hiddenBubbles":["chat"]}"#).unwrap();
+        let back = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(back["futureThing"], serde_json::json!({ "on": true }));
+        assert_eq!(back["theme"], "dark");
+        assert!(back.get("hiddenBubbles").is_none());
+        // and it reads back the same
+        let again: Config = serde_json::from_value(back).unwrap();
+        assert_eq!(again.unknown, cfg.unknown);
+    }
+
+    // (Linux only: elsewhere the profile can't be pointed at a disposable folder)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn damaged_settings_are_put_aside_and_the_last_good_copy_restored() {
+        let _env = crate::tests::env_lock();
+        let root = std::env::temp_dir().join(format!("luna-config-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = root.join("luna");
+        std::fs::create_dir_all(&profile).unwrap();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", &root);
+        let result = std::panic::catch_unwind(|| {
+            assert_eq!(config_path(), profile.join("config.json"), "a disposable profile");
+            // saving keeps a good copy beside it
+            let good = Config { theme: "dark".into(), ..Default::default() };
+            save(&good);
+            assert!(profile.join("config.backup.json").exists());
+            // the file gets damaged (cut off mid-write by something else, say)
+            std::fs::write(config_path(), "{\"theme\": \"da").unwrap();
+            *RECOVERY.lock().unwrap() = None;
+            let loaded = load();
+            assert_eq!(loaded.theme, "dark", "the last good copy is back");
+            let aside: Vec<_> = std::fs::read_dir(&profile).unwrap().flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("config.damaged-")).collect();
+            assert_eq!(aside.len(), 1, "the damaged file is kept, not overwritten");
+            assert_eq!(std::fs::read_to_string(aside[0].path()).unwrap(), "{\"theme\": \"da");
+            assert!(RECOVERY.lock().unwrap().take().unwrap().contains("using the last good copy"));
+            assert_eq!(load().theme, "dark", "and the restored copy is saved again");
+            std::fs::remove_file(config_path()).unwrap();
+            assert_eq!(load().theme, "dark", "a missing primary is restored from the backup");
+            assert!(config_path().is_file());
+            // no good copy at all: start fresh, still keep the damaged file, still say so
+            std::fs::remove_file(profile.join("config.backup.json")).unwrap();
+            std::fs::write(config_path(), "not json").unwrap();
+            let fresh = load();
+            assert_eq!(fresh.theme, Config::default().theme);
+            assert!(RECOVERY.lock().unwrap().take().unwrap().contains("started fresh"));
+        });
+        if let Some(value) = previous {
+            std::env::set_var("XDG_CONFIG_HOME", value);
+        } else {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
     }
 
     #[test]

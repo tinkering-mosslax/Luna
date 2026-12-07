@@ -249,7 +249,7 @@ Luna is monochrome, in light or dark. Red marks delete or remove actions.
 | Claude Code conversations | `%USERPROFILE%\.claude\projects\<folder>\<session-id>.jsonl` |
 | Pi conversations | `%USERPROFILE%\.pi\agent\sessions\--<folder>--\*.jsonl` |
 | `claude` / `pi` | PATH, the usual install folders, or a path you set in Settings |
-| Luna's settings and Open chats list | `%APPDATA%\luna\config.json` (the list stores references, not transcripts) |
+| Luna's settings and Open chats list | `%APPDATA%\luna\config.json` (the list stores references, not transcripts), with the last good copy in `config.backup.json`. If the settings file is damaged, Luna puts it aside as `config.damaged-<time>.json`, restores the last good copy (or starts fresh if there is none), and says so once. |
 | Kinds of bubble | `%APPDATA%\luna\kinds\` |
 
 ### Talking to the agents
