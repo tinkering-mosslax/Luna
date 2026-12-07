@@ -71,10 +71,15 @@ pub struct CatRect {
     pub scale: f64,
 }
 
+/// The bubble (its kind and target) a widget notice came from.
+pub type WidgetSource = (String, String);
+
 struct Speech {
-    seq: u64,
     text: String,
     dur: Duration,
+    /// Set for a widget's notice: it can be cut short when that bubble goes.
+    source: Option<WidgetSource>,
+    clip: Option<crate::kind_animation::Clip>,
 }
 
 fn reply_teaser(agent: &str, preview: Option<&str>) -> String {
@@ -89,7 +94,7 @@ pub struct Shared {
     hwnd: AtomicIsize,
     rect: Mutex<CatRect>,
     home: Mutex<bool>,
-    speech: Mutex<Speech>,
+    speech: Mutex<Option<Speech>>,
     update_request: Mutex<Option<String>>,
     /// The selected agent's name, a fallback for status words.
     agent: Mutex<String>,
@@ -123,6 +128,8 @@ pub struct Shared {
     theme: AtomicU8,
     /// Where her menu's bubbles are while it's out (centre and radius, screen px).
     menu_spots: Mutex<Vec<(f64, f64, f64)>>,
+    /// The widget bubbles that still exist: notices from any other stop at once.
+    widget_sources: Mutex<Option<Vec<WidgetSource>>>,
 }
 
 impl Shared {
@@ -140,10 +147,35 @@ impl Shared {
     }
     /// Show a speech bubble for a while.
     pub fn say(&self, text: String, dur: Duration) {
-        if let Ok(mut s) = self.speech.lock() {
-            s.seq += 1;
-            s.text = text;
-            s.dur = dur;
+        self.queue_speech(text, dur, None, None);
+    }
+
+    /// A widget's notice: its optional animation plays on Luna herself, then its words
+    /// (if any) appear. Unlike ordinary speech, it can appear beside an open panel.
+    pub fn say_widget_notice(&self, text: String, dur: Duration, clip: Option<crate::kind_animation::Clip>, source: WidgetSource) {
+        self.queue_speech(text, dur, Some(source), clip);
+    }
+
+    /// Only these widget bubbles remain: drop and stop notices from any other.
+    pub fn keep_widget_sources(&self, active: Vec<WidgetSource>) {
+        if let Ok(mut pending) = self.speech.lock() {
+            if pending.as_ref().and_then(|s| s.source.as_ref()).is_some_and(|s| !active.contains(s)) {
+                *pending = None;
+            }
+        }
+        if let Ok(mut keep) = self.widget_sources.lock() {
+            *keep = Some(active);
+        }
+        self.wake();
+    }
+
+    fn queue_speech(&self, text: String, dur: Duration, source: Option<WidgetSource>, clip: Option<crate::kind_animation::Clip>) {
+        if let Ok(mut pending) = self.speech.lock() {
+            // Don't lose a widget's notice and its clip to ordinary speech before the UI reads them.
+            if source.is_none() && pending.as_ref().is_some_and(|s| s.source.is_some()) {
+                return;
+            }
+            *pending = Some(Speech { text, dur, source, clip });
         }
         self.wake();
     }
@@ -385,6 +417,19 @@ struct Bubble {
     text: String,
     since: Instant,
     until: Instant,
+    source: Option<WidgetSource>,
+    clip: Option<crate::kind_animation::Clip>,
+}
+
+impl Bubble {
+    fn widget_notice(&self) -> bool {
+        self.source.is_some()
+    }
+
+    fn speech_at(&self, reduced_motion: bool) -> Instant {
+        self.since + self.clip.as_ref().filter(|_| !reduced_motion)
+            .map_or(Duration::ZERO, |clip| clip.duration())
+    }
 }
 
 const STATUS_MORPH_TIME: f64 = 0.22;
@@ -468,7 +513,6 @@ struct State {
     bubble: Option<Bubble>,
     /// Rendered text (coverage mask) cache: (text, dpi) → (mask, w, h)
     glyph_cache: Vec<CachedGlyphs>,
-    speech_seq: u64,
     update_notice: crate::updates::Notice,
     last_key: Option<(View, String, i32, i32)>,
     pressed: Option<(POINT, (f64, f64))>,
@@ -868,7 +912,7 @@ impl State {
 
     /// Carry the window she's carrying (her chat, a site's page) on her: every frame, not
     /// only when she's redrawn (its page may change side or size while she sits still).
-    fn carry(&mut self, base_x: i32, base_y: i32, cw: i32, ch: i32) {
+    fn carry(&mut self, base_x: i32, base_y: i32, cw: i32, ch: i32) -> Option<(f64, f64, f64, f64)> {
         let bh = self.shared.bubble_hwnd.load(Ordering::SeqCst);
         if bh == 0 {
             self.carried_above = None;
@@ -894,8 +938,10 @@ impl State {
                         SetWindowPos(bh as HWND, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
                     }
                 }
+                return Some((x as f64, y as f64, bw_ as f64, bh_ as f64));
             }
         }
+        None
     }
 
     fn fading(&self, now: Instant) -> bool {
@@ -1044,7 +1090,7 @@ impl State {
                 replies.clear_timed();
             }
             self.brain.begin_farewell(now, !self.reduced_motion);
-            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600) });
+            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600), source: None, clip: None });
             self.last_key = None;
             return;
         }
@@ -1073,8 +1119,8 @@ impl State {
         }
         if self.inputs.chat_open && !self.was_chat_open {
             self.close_menu(now); // the chat just opened: the menu has done its job
-            // and the chat says it all now: whatever she was saying fades away
-            if let Some(b) = self.bubble.as_mut() {
+            // Conversation fades away when Chat opens; a widget's notice is separate.
+            if let Some(b) = self.bubble.as_mut().filter(|b| !b.widget_notice()) {
                 b.until = b.until.min(now);
             }
         }
@@ -1082,13 +1128,21 @@ impl State {
         if let Some(version) = self.shared.update_request.lock().ok().and_then(|mut request| request.take()) {
             self.update_notice.queue(version);
         }
-        if let Ok(sp) = self.shared.speech.lock() {
-            if sp.seq != self.speech_seq {
-                self.speech_seq = sp.seq;
-                // Never over her open chat. The farewell owns its own line.
-                if !self.hidden && !self.inputs.chat_open {
-                    self.bubble = Some(Bubble { text: sp.text.clone(), since: now, until: now + sp.dur });
-                }
+        if let Some(sp) = self.shared.speech.lock().ok().and_then(|mut pending| pending.take()) {
+            // Ordinary speech stays out of Chat and does not cut a widget's notice short.
+            let widget_notice_showing = self.bubble.as_ref().is_some_and(|b| b.widget_notice() && now < b.until);
+            if !self.hidden && (sp.source.is_some() || (!self.inputs.chat_open && !widget_notice_showing)) {
+                let mut b = Bubble { text: sp.text, since: now, until: now, source: sp.source, clip: sp.clip };
+                // An animation alone ends with its last frame; words stay for their time.
+                b.until = b.speech_at(self.reduced_motion) + if b.text.is_empty() { Duration::ZERO } else { sp.dur };
+                self.bubble = Some(b);
+            }
+        }
+        // A widget bubble was removed or its widget deleted: its notice stops now.
+        if let Some(active) = self.shared.widget_sources.lock().ok().and_then(|mut keep| keep.take()) {
+            if self.bubble.as_ref().is_some_and(|b| b.source.as_ref().is_some_and(|s| !active.contains(s))) {
+                self.bubble = None;
+                self.last_key = None;
             }
         }
     }
@@ -1217,7 +1271,9 @@ impl State {
                 || self.brain.animating(now)
                 || self.status_visual.as_ref().is_some_and(|v| v.morph.is_some())
                 || self.update_notice.animating(now)
-                || self.bubble.as_ref().map(|b| now - b.since < Duration::from_millis(700) || now > b.until).unwrap_or(false)
+                || self.bubble.as_ref().is_some_and(|b| {
+                    now < b.speech_at(self.reduced_motion) + Duration::from_millis(700) || now > b.until
+                })
                 || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
                 || self.status_since.map(|(_, t)| now - t < Duration::from_millis(350)).unwrap_or(false)
                 || self.menu.as_ref().map(|m| now - m.since < Duration::from_millis(700) || m.closing.is_some() || !m.settled || self.pointer_near_menu()).unwrap_or(false))
@@ -1426,7 +1482,16 @@ impl State {
         let cx = base_x + view.dx;
         let base_y = self.brain.pos.1.round() as i32;
         let cy = base_y + view.dy;
-        self.carry(base_x, base_y, cw, ch);
+        let panel = self.carry(base_x, base_y, cw, ch);
+        // The widget's strip takes the place of this very sprite, not a second Luna.
+        let clip_frame = if self.reduced_motion || self.leaving.is_some() { None } else {
+            self.bubble.as_ref().and_then(|b| {
+                let clip = b.clip.as_ref()?;
+                let frame = clip.frame(now.saturating_duration_since(b.since))?;
+                let spot = clip.place((base_x, base_y), k, view.left, self.area, panel);
+                Some((frame, spot, clip.width, clip.height, clip.body(spot)))
+            })
+        };
 
         // What appears above her head: something she says, a hover hint, or her status.
         let dpi = self.ui();
@@ -1445,8 +1510,11 @@ impl State {
                 .or_else(|| (grouped && show_status).then_some(Status::Alert))
                 .or_else(|| view.status.map(|(st, _)| st))
         };
-        let working_dots = status == Some(Status::Dots);
+        // Use the same visible status for every painting branch, including the
+        // animation before the score appears. Agent work itself is untouched.
+        let (status, widget_notice_active) = status_during_widget_notice(status, self.bubble.as_ref().is_some_and(Bubble::widget_notice));
         let notification = matches!(status, Some(Status::Ask | Status::Finished(_) | Status::Alert));
+        let working_dots = status == Some(Status::Dots);
         // Anchor to her resting position, not the animated head.
         let head_x = (base_x + cw / 2) as f64;
         let dots_shape = working_dots.then(|| working_dots_shape(
@@ -1455,13 +1523,14 @@ impl State {
         let reply_label = if unread > 1 { format!("{unread} replies") } else { "Reply".into() };
         let update_age = self.update_notice.advance(now, show_status && !self.hidden
             && !self.inputs.chat_open && !Brain::working(&self.inputs)
-            && status.is_none() && self.menu.is_none() && !self.dragging);
-        let spoken = self.bubble.as_ref().filter(|_| !working_dots && !notification);
+            && status.is_none() && !widget_notice_active && self.menu.is_none() && !self.dragging);
+        let spoken = self.bubble.as_ref().filter(|b| !b.text.is_empty() && !working_dots && !notification && now >= b.speech_at(self.reduced_motion));
         let is_spoken = update_age.is_some() || spoken.is_some();
+        let widget_notice_spoken = spoken.is_some_and(Bubble::widget_notice);
         let target = if update_age.is_some() { Some(Status::Update) } else { status };
         let on_status = self.status_hover.is_some() && target.is_some();
         // (never over her open chat)
-        let hover_ok = self.leaving.is_none() && self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
+        let hover_ok = !widget_notice_active && self.leaving.is_none() && self.brain.hovering && !self.dragging && self.menu.is_none() && !self.inputs.chat_open && self.brain.hover_since.map(|t| now - t > Duration::from_millis(350)).unwrap_or(false);
         let agent = self.shared.agent.lock().map(|a| a.clone()).unwrap_or_default();
         let agent = if agent.is_empty() { "your agent".to_string() } else { agent };
         enum Over {
@@ -1485,7 +1554,7 @@ impl State {
             self.hover_line = None;
             Some(Over::Dots)
         } else if let Some(b) = spoken {
-            let t = (now - b.since).as_secs_f64();
+            let t = now.saturating_duration_since(b.speech_at(self.reduced_motion)).as_secs_f64();
             let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
             let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
             Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
@@ -1576,7 +1645,7 @@ impl State {
         });
         // a status pill fading in changes every frame for a moment
         let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
-        let key = (view.clone(), format!("{sig}|{target:?}|{status_fade}|{}|{:?}|{menu_sig:?}", self.dark, self.status_pressed), cx, cy);
+        let key = (view.clone(), format!("{sig}|{target:?}|{status_fade}|{}|{:?}|{menu_sig:?}|{clip_frame:?}|{panel:?}", self.dark, self.status_pressed), cx, cy);
         let moving_status = self.status_visual.as_ref().is_some_and(|v| v.morph.is_some());
         if !moving_status && self.last_key.as_ref() == Some(&key) {
             return;
@@ -1628,9 +1697,12 @@ impl State {
                 let (width, pad) = if matches!(o, Over::Pill { .. }) { (tw + 12.0 * dpi, 11.0) } else { (tw, 12.0) };
                 speech_bubble((width, th), ((pad * dpi).round(), (7.0 * dpi).round()), head_x, base_y as f64, ch as f64, self.area, dpi, 1.0, opacity)
             };
-            // When chat is above Luna, use the space below her for notifications
-            // if it fits. This keeps them out of the way of the chat text.
-            if notification && self.carried_above == Some(true) {
+            // Find the free side of any carried panel, not just Chat.
+            if widget_notice_spoken {
+                if let (Some(panel), Some(above)) = (panel, self.carried_above) {
+                    sh = widget_notice_spot(sh, (base_x as f64, base_y as f64, cw as f64, ch as f64), self.area, panel, above);
+                }
+            } else if notification && self.carried_above == Some(true) {
                 let tip = (base_y as f64 + ch as f64 + 2.0 * dpi).round();
                 let below = tip + (6.0 * dpi).round();
                 if below + sh.h <= self.area.y + self.area.h {
@@ -1806,7 +1878,7 @@ impl State {
         let mut right = cx + cw + 6 * u;
         let mut bottom = cy + ch + 2 * u;
         // her laptop lifts toward her chest as she takes it out or tucks it away
-        let laptop = view.laptop.and_then(|n| {
+        let laptop = view.laptop.filter(|_| clip_frame.is_none()).and_then(|n| {
             let at = laptop_origin(n);
             self.frame(AnimId::Laptop, n).cloned().map(|(lp, lw, lh)| {
                 let col = if view.left { SPRITE_W as i32 - at.0 - lw as i32 } else { at.0 };
@@ -1816,6 +1888,12 @@ impl State {
         if let Some((_, lw, _, lx, _)) = &laptop {
             left = left.min(*lx - u);
             right = right.max(*lx + *lw as i32 * k + u);
+        }
+        if let Some((_, spot, w, h, _)) = clip_frame {
+            left = left.min(spot.x);
+            top = top.min(spot.y);
+            right = right.max(spot.x + w as i32 * spot.scale);
+            bottom = bottom.max(spot.y + h as i32 * spot.scale);
         }
         if let Some(b) = self.brain.bed {
             left = left.min(b.0.round() as i32 - 3 * k);
@@ -1875,7 +1953,9 @@ impl State {
         if let Some((lp, lw, lh, lx, ly)) = &laptop {
             cv.sprite(lp, *lw, *lh, lx - left, ly - top, k, view.left, 255);
         }
-        if let Some((sp, sw, sh)) = self.frame(view.anim, view.index) {
+        if let (Some((frame, spot, w, h, _)), Some(clip)) = (clip_frame, self.bubble.as_ref().and_then(|b| b.clip.as_ref())) {
+            cv.sprite(clip.pixels_of(frame), w, h, spot.x - left, spot.y - top, spot.scale, spot.mirrored, 255);
+        } else if let Some((sp, sw, sh)) = self.frame(view.anim, view.index) {
             cv.sprite(sp, *sw, *sh, ox, oy, k, view.left, 255);
         }
         if let Some((bx, by, a)) = bed {
@@ -1978,7 +2058,7 @@ impl State {
                 }
             }
         }
-        self.cat_box = (cx, cy, cw, ch);
+        self.cat_box = clip_frame.map_or((cx, cy, cw, ch), |(_, _, _, _, body)| body);
 
         let fade_value = self.fade_value(now);
         let painted = unsafe {
@@ -2342,7 +2422,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         hwnd: AtomicIsize::new(0),
         rect: Mutex::new(CatRect::default()),
         home: Mutex::new(false),
-        speech: Mutex::new(Speech { seq: 0, text: String::new(), dur: Duration::ZERO }),
+        speech: Mutex::new(None),
         update_request: Mutex::new(None),
         agent: Mutex::new(String::new()),
         hover_lines: Mutex::new(Vec::new()),
@@ -2362,6 +2442,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         chat_attached: std::sync::atomic::AtomicBool::new(false),
         theme: AtomicU8::new(0),
         menu_spots: Mutex::new(vec![]),
+        widget_sources: Mutex::new(None),
     });
     let cb = Arc::new(handlers);
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
@@ -2482,7 +2563,6 @@ unsafe fn create_window(sh: &Arc<Shared>, cb: &Arc<Handlers>, hinst: windows_sys
         surface: None,
         bubble: None,
         glyph_cache: Vec::new(),
-        speech_seq: 0,
         update_notice: crate::updates::Notice::default(),
         last_key: None,
         pressed: None,

@@ -135,9 +135,10 @@ not look for Orca, read its workspaces, or hand chats off to another app.
 ## Local widgets and desktop shortcut menu
 
 Luna owns the host: the desktop menu, Settings, the sandboxed frame, the kit, theme,
-file bridge and checklist reminders. A widget (a *kind*) owns its page, artwork and
-behavior in its own folder under `%APPDATA%\luna\kinds`. Luna ships no widgets. A
-missing or broken widget affects only its own bubbles.
+file bridge, checklist reminders and the player for widget animations and notices. A
+widget (a *kind*) owns its page, artwork, animations and behavior in its own folder under
+`%APPDATA%\luna\kinds`. Luna ships no widgets. A missing or broken widget affects only
+its own bubbles.
 
 Chat and Settings are the only built-in menu items and cannot be hidden or removed.
 Old `hiddenBubbles` settings are ignored and not written back. The legacy built-in
@@ -151,8 +152,8 @@ or `archivedShortcuts` (removed).
 
 | Action | From → to | Effect |
 |---|---|---|
-| Add | none → active | Only with a free slot. App entries resolve to a local `.exe` or Start menu shortcut first; a duplicate target is refused. |
-| Remove | active → removed | Leaves the desktop menu, prewarming, reminders and the file bridge. An embedded site's window is closed and its cached state dropped. |
+| Add | none → active | Only with a free slot. App entries resolve to a local `.exe` or Start menu shortcut first; a duplicate target is refused. Each widget has one bubble, active or removed: its gallery tile is dimmed (`aria-disabled`, its ⋯ still works) and `save_settings` refuses a second (`config::second_widget_bubble`); older settings holding two keep them but gain no more. Websites, apps and Make your own are unaffected. |
+| Remove | active → removed | Leaves the desktop menu, prewarming, reminders, notices and the file bridge; a notice or animation of its own that is playing stops. An embedded site's window is closed and its cached state dropped. |
 | Restore | removed → active | Only with a free slot. |
 | Delete shortcut | removed → none | After a second confirmation. Forgets the shortcut only: never its app, widget folder or kept file. |
 
@@ -182,7 +183,9 @@ recycled; Settings refreshes the available downloads and waits for another choic
 A file Luna can't read, that is over 4 MB or 64 files, or whose files would leave their
 own folder is ignored; of several copies of one widget, the newest counts. A download
 not installed shows **New** until hovered (`seenDownloads` remembers `id@version`); one
-newer than the installed copy shows **Update**. Showing one only reads it. Installing
+newer than the installed copy shows **Update**. The Add card lists capabilities before
+installation. `needsLuna` compares three numeric version components; the backend refuses
+incompatible downloads and won't mount incompatible folders. Showing one only reads it. Installing
 writes the folder beside the others (replacing an older copy only after the new one is
 complete), and recycles downloads for that widget at the installed version or older.
 Saved files outside the widget folder are untouched. Existing saved files inside the
@@ -207,12 +210,78 @@ add no shortcut. The chosen project does not change where Luna discovers widgets
 | Discovery | A folder is usable with a valid id, a readable `kind.json` and a `view.html`. The gallery lists usable folders; a shortcut stores the kind ID and its kept file's path, never widget code. |
 | Open | Host the kind in a sandboxed iframe. Native apps launch directly; ordinary websites open in the default browser. Only the exact `music.youtube.com` host uses the embedded media route and prewarming. |
 | Missing | A shortcut whose widget is no longer usable shows an error instead of mounting a frame. Other shortcuts stay available. |
-| Close or switch | Remove the frame and stop checking its file. Ignore replies from superseded panel-open requests. The next bubble opens independently. |
+| Preloaded | Only for `preload: true` (versioned kind). When the chat panel is first warmed or the menu opens, the panel loads the first such bubble's page out of sight. Its file read starts before the frame mounts. After `luna.ready()` it is paused. A different panel opening drops it; it never delays an open. |
+| Kept warm | Only after the page calls `luna.keepWarm`. On close or switch, the frame is paused and parked (one at most) instead of removed: no file polling, saves, speech, hops or animations. Reopening the same bubble at the same kind version resumes that frame; another widget, a new version, or removing the bubble drops it. |
+| Close or switch | Otherwise remove the frame and stop checking its file. Ignore replies from superseded panel-open requests. The next bubble opens independently. |
 
 The file bridge (`widget_read`, `widget_write`, `widget_stamp`) addresses a bubble's
 file by its kind ID and kept-file target, not its position in the list. Removing or
 reordering another bubble therefore cannot redirect a file operation, and a removed
 bubble's requests are rejected.
+
+### Widget features
+
+Every widget feature is opt-in and independent. Each has its own storage and state.
+None of them reads or changes another's, and a widget that doesn't use a feature costs
+nothing. Luna knows no widget by name. All addressing is by the bubble's kind ID and
+target, so another bubble's position or removal can't redirect anything.
+
+| Feature | Opt-in | State and storage | When the bubble is removed | When the widget is deleted |
+|---|---|---|---|---|
+| Kept file | `file` | The bubble's own file (Documents\Luna by default) | Kept; requests rejected | Kept |
+| Preferences | `luna.preferences()` | `%APPDATA%\luna\widget-preferences\<key>.txt`, ≤ 32 KiB, written atomically | Kept, so Restore brings them back; deleted when the shortcut is deleted for good | Deleted |
+| Preload and keep warm | `preload`, `luna.keepWarm`, `luna.ready()` | One paused frame in the panel, never polled | Dropped | Dropped |
+| Animations | `animations/` | Read from the kind's folder when played; nothing cached | Playing one stops | Gone with the folder |
+| Notices | `desktopNotices` + a program of its own | Read from `%APPDATA%\luna\widget-notices\<key>.json`; per-bubble queue in memory | Pending one dropped; playing one stops | No longer read |
+
+`<key>` is the lowercase hex SHA-256 of the compact JSON `[kind, target]` (see
+`kinds::identity_key`).
+
+### Widget permissions, links and diagnostics
+
+The iframe keeps its restrictive CSP, including `connect-src 'none'`. `luna.fetch` is a
+host-mediated GET, available only to the frame on screen (not a preloaded or parked one). The host intersects the current
+manifest's exact domains with that kind's grants in `config.json`. Approval sends the
+sites shown in Settings and fails if the manifest changed. Updates don't grant new sites;
+they drop grants no longer requested. Removing a bubble doesn't affect another bubble's
+grants; deleting the kind does. Revocation prevents new requests, not replies already in flight.
+
+[`widget_net.rs`](../src-tauri/src/widget_net.rs) accepts public HTTPS domains on the
+default port, checks the DNS results used to connect, disallows proxies and redirects,
+and bounds reply size (4 MiB), time (15 s) and frequency (60 a minute per widget). It sends no browser
+cookies or credentials. `luna.openLink` uses the existing HTTP(S) browser opener, from
+the current frame and only with recent user input. It doesn't grant network access.
+
+The host keeps one recent error per kind and file target, bounded to 64 entries for the
+session (also written to Luna's log, once per distinct message). Deleting the bubble for
+good, or its widget, forgets it. Settings shows it with Clear. Script errors and rejected promises are reported
+by the kit; Chromium may redact details from a sandboxed frame. Widget authors can report
+a short message explicitly. Don't include private data in diagnostics.
+
+### Widget animations and notices
+
+A kind may include `animations/<name>.png` (frames stacked vertically) and
+`<name>.json` (frame size, Luna's anchor in the frame, frame time); see
+[the authoring guide](../ui/kinds/README.md#animations).
+[`kind_animation.rs`](../src-tauri/src/kind_animation.rs) reads them from that kind's
+folder only when asked, checks every limit (size, frames, 2.4 s, a static PNG), and
+rejects names or paths that leave the folder. Nothing is cached or copied into Luna, so
+deleting or updating the widget removes its animations. The native renderer draws the
+frames in place of Luna's sprite, mirrored or nudged to stay on screen and clear of a
+carried panel, then shows the optional words. With reduced motion it shows only the words.
+
+There are two triggers. `luna.animate(name, text)` from an open page calls
+`widget_animate`, which accepts only the active bubble's kind and target. While the page
+is closed, [`widget_notices.rs`](../src-tauri/src/widget_notices.rs) polls
+`%APPDATA%\luna\widget-notices\<key>.json` for active bubbles of kinds with
+`desktopNotices: true`. These files are written by a separate program of the widget's
+own; Luna never starts or installs it. The key is the SHA-256 of `[kind, target]`.
+Notices are bounded text with an optional animation name. Each is shown once and only
+when fresh. Notices from before startup, from the future, more than 30 seconds old, or for
+removed bubbles are ignored. A widget notice can appear beside an open panel without
+taking focus. For its duration it takes the place of the working dots without touching
+agent state; replies and approval requests keep priority. Removing a bubble or deleting
+its widget clears a pending notice and stops one that is playing.
 
 ### Settings state
 

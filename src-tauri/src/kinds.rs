@@ -34,6 +34,102 @@ pub struct Kind {
     /// What Luna minds in its file for you: "checklist", a Markdown checklist whose to-dos
     /// may have a time (see reminders.rs). Empty: nothing.
     pub reminders: String,
+    /// Its own version (see kind.json): a newer one reloads a page Luna kept warm.
+    pub version: u32,
+    /// Loaded out of sight when her menu comes out, so its bubble opens ready.
+    pub preload: bool,
+    /// Windows: show notices that a separate local program leaves for this kind's bubbles
+    /// (see widget_notices.rs). Luna never starts that program.
+    pub desktop_notices: bool,
+    /// The oldest Luna it works with ("0.1.8"); an older Luna says so instead of adding it.
+    pub needs_luna: String,
+    /// The sites its page may contact (exact host names, https only), once you allow them.
+    pub network: Vec<String>,
+}
+
+/// This Luna's version, for a kind's `needsLuna`.
+pub const LUNA_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Stable Luna releases are compared as three numeric components.
+fn version_parts(v: &str) -> Option<[u64; 3]> {
+    let mut parts = [0; 3];
+    let mut components = v.split('.');
+    for part in &mut parts {
+        let s = components.next()?;
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *part = s.parse().ok()?;
+    }
+    components.next().is_none().then_some(parts)
+}
+
+/// The Luna version a kind needs, if that's newer than this one (or isn't a version at all).
+pub fn needs_newer(kind: &Kind) -> Option<String> {
+    let wanted = kind.needs_luna.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    match (version_parts(wanted), version_parts(LUNA_VERSION)) {
+        (Some(w), Some(have)) if w <= have => None,
+        _ => Some(wanted.to_string()),
+    }
+}
+
+/// Why a kind can't be used by this Luna, in words for the gallery and its bubble.
+pub fn needs_newer_message(kind: &Kind) -> Option<String> {
+    needs_newer(kind).map(|v| format!("{} needs Luna {v} or newer.", kind.name))
+}
+
+/// A host a kind may name in `network`: a plain domain name, nothing else.
+pub fn valid_host(h: &str) -> bool {
+    h.len() <= 253 && h.contains('.') && !h.starts_with('.') && !h.ends_with('.')
+        && h.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+}
+
+/// The sites a kind asks for (at most eight, valid names only, each once).
+pub fn network_hosts(kind: &Kind) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for h in &kind.network {
+        let h = h.trim().to_ascii_lowercase();
+        if valid_host(&h) && !hosts.contains(&h) && hosts.len() < 8 {
+            hosts.push(h);
+        }
+    }
+    hosts
+}
+
+/// What a kind can do, for you to see before adding it (Settings shows it in words).
+pub fn capabilities(kind: &Kind, has_animations: bool) -> serde_json::Value {
+    serde_json::json!({
+        "network": network_hosts(kind),
+        "notices": kind.desktop_notices,
+        "preload": kind.preload,
+        "reminders": kind.reminders == "checklist",
+        "animations": has_animations,
+        "needsNewer": needs_newer(kind),
+    })
+}
+
+/// Whether an installed kind has any animations of its own.
+pub fn has_animations(id: &str) -> bool {
+    valid_id(id) && std::fs::read_dir(dir().join(id).join("animations")).is_ok_and(|mut d| {
+        d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "png")))
+    })
+}
+
+/// One bubble's private name (lowercase hex SHA-256 of `[kind, target]` as compact JSON),
+/// so files about it never depend on where its kept file lives.
+pub fn identity_key(kind: &str, target: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(serde_json::to_vec(&(kind, target)).map_err(|e| e.to_string())?);
+    let mut key = String::with_capacity(64);
+    for byte in digest {
+        write!(&mut key, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    Ok(key)
 }
 
 /// How kinds are made (written beside them, for you and for an agent asked to make one).
@@ -236,6 +332,66 @@ pub fn stamp(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// A bubble's private preferences: not widget assets or its kept file. Keyed by both fixed
+/// parts of the bubble's identity (see `identity_key`), so an update, a move in the menu or a
+/// restart doesn't reset them and another bubble can't reach them.
+pub fn preferences(root: &Path, kind: &str, target: &str, text: Option<&str>) -> Result<String, String> {
+    use std::io::{Read, Write};
+    const LIMIT: u64 = 32 * 1024;
+    let key = identity_key(kind, target)?;
+    let dir = root.join("widget-preferences");
+    if text.is_some() {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    } else if !dir.exists() {
+        return Ok(String::new());
+    }
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    if dir != root.join("widget-preferences") {
+        return Err("Invalid widget preferences directory.".into());
+    }
+    let file = dir.join(format!("{key}.txt"));
+    match std::fs::symlink_metadata(&file) {
+        Ok(m) if !m.is_file() || m.len() > LIMIT || file.canonicalize().ok().as_ref() != Some(&file) =>
+            return Err("Invalid widget preferences file.".into()),
+        Ok(_) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && text.is_none() => return Ok(String::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
+    }
+    if let Some(text) = text {
+        if text.len() as u64 > LIMIT {
+            return Err("Widget preferences are too big.".into());
+        }
+        // Write a new file first, so a failed write never leaves a partial save.
+        let tmp = dir.join(format!("{key}.{}.new", std::process::id()));
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string())?;
+        let written = f.write_all(text.as_bytes()).and_then(|_| f.sync_all());
+        drop(f);
+        if let Err(e) = written.and_then(|_| std::fs::rename(&tmp, &file)) {
+            let _ = std::fs::remove_file(tmp);
+            return Err(e.to_string());
+        }
+        return Ok(String::new());
+    }
+    let mut saved = String::new();
+    std::fs::File::open(file).and_then(|f| f.take(LIMIT + 1).read_to_string(&mut saved)).map_err(|e| e.to_string())?;
+    if saved.len() as u64 > LIMIT {
+        return Err("Widget preferences are too big.".into());
+    }
+    Ok(saved)
+}
+
+/// A widget bubble is gone for good (its shortcut deleted, or its widget): its private
+/// preferences go too, so a later bubble with the same file never inherits them.
+pub fn forget_preferences(root: &Path, kind: &str, target: &str) {
+    let Ok(key) = identity_key(kind, target) else { return };
+    let file = root.join("widget-preferences").join(format!("{key}.txt"));
+    if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 /// The largest file a bubble keeps (it's for lists and notes, not documents).
 const MAX_KEPT: u64 = 1 << 20;
 
@@ -354,6 +510,62 @@ mod tests {
             assert_eq!(serve(bad).0, 404, "{bad}");
         }
         std::env::remove_var("LUNA_KINDS");
+    }
+
+    #[test]
+    fn a_kind_says_which_luna_it_needs_and_which_sites_it_wants() {
+        let k = |needs: &str| Kind { name: "W".into(), needs_luna: needs.into(), ..Default::default() };
+        assert_eq!(needs_newer(&k("")), None);
+        assert_eq!(needs_newer(&k(LUNA_VERSION)), None);
+        assert_eq!(needs_newer(&k("0.0.1")), None);
+        assert_eq!(needs_newer(&k("99.0.0")), Some("99.0.0".into()));
+        assert_eq!(needs_newer(&k("0.0.1.bad")), Some("0.0.1.bad".into()));
+        assert_eq!(needs_newer(&k("not a version")), Some("not a version".into()));
+        assert_eq!(needs_newer_message(&k("99.1.0")).unwrap(), "W needs Luna 99.1.0 or newer.");
+        let sites = Kind { network: ["API.weather.com", "https://x.com", "*.bad.com", "localhost", "site.espn.com", "api.weather.com", "-a.com"].map(String::from).to_vec(), ..Default::default() };
+        assert_eq!(network_hosts(&sites), vec!["api.weather.com", "site.espn.com"]);
+        let caps = capabilities(&sites, true);
+        assert_eq!(caps["network"], serde_json::json!(["api.weather.com", "site.espn.com"]));
+        assert_eq!(caps["animations"], true);
+    }
+
+    #[test]
+    fn manifest_reads_version_and_preload_and_defaults_them() {
+        let root = temp("manifest");
+        for (id, manifest) in [("fast", r#"{"name":"Fast","version":25,"preload":true}"#), ("plain", r#"{"name":"Plain"}"#)] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("kind.json"), manifest).unwrap();
+            std::fs::write(root.join(id).join("view.html"), "<p>hi</p>").unwrap();
+        }
+        let fast = usable(&root, "fast").unwrap();
+        assert_eq!((fast.version, fast.preload), (25, true));
+        let plain = usable(&root, "plain").unwrap();
+        assert_eq!((plain.version, plain.preload), (0, false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preferences_survive_reopen_without_touching_the_kept_file() {
+        let root = temp("preferences");
+        std::fs::create_dir_all(&root).unwrap();
+        let feed = root.join("kept.json");
+        std::fs::write(&feed, "fixture data").unwrap();
+        let target = feed.to_str().unwrap();
+        assert_eq!(preferences(&root, "example", target, None).unwrap(), "");
+        preferences(&root, "example", target, Some("first setting")).unwrap();
+        assert_eq!(preferences(&root, "example", target, None).unwrap(), "first setting");
+        preferences(&root, "example", target, Some("second setting")).unwrap();
+        assert!(preferences(&root, "example", target, Some(&"x".repeat(32 * 1024 + 1))).is_err());
+        assert_eq!(preferences(&root, "example", target, None).unwrap(), "second setting");
+        assert_eq!(preferences(&root, "other-kind", target, None).unwrap(), "");
+        assert_eq!(preferences(&root, "example", "other-target", None).unwrap(), "");
+        // gone for good: forgotten, and only that bubble's
+        preferences(&root, "other-kind", target, Some("kept")).unwrap();
+        forget_preferences(&root, "example", target);
+        assert_eq!(preferences(&root, "example", target, None).unwrap(), "");
+        assert_eq!(preferences(&root, "other-kind", target, None).unwrap(), "kept");
+        assert_eq!(std::fs::read_to_string(&feed).unwrap(), "fixture data");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

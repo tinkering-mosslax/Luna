@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **See what a widget can do before adding it.** The gallery lists its abilities, and one
+  that contacts websites is added with **Allow and add**. Its Settings card can **Allow**
+  new sites or **Revoke internet access**.
+- **Widgets can use the internet safely** (`network` in `kind.json`, `luna.fetch`): only
+  HTTPS sites they name and you allow, only while open, with no cookies or sign-ins.
+- **Widgets can open article links** in your browser (`luna.openLink`).
+- **A widget made for a newer Luna** says so in the gallery (`needsLuna`) and can't be added.
+- **A widget's last error** shows on its Settings card, with **Clear**.
+- **Each widget has one bubble.** Once it has one, its gallery tile is dimmed.
+- **Delete** in a download's ⋯ menu removes a widget download you don't want.
+- **For widget authors:** private preferences (`luna.preferences`), opening ahead and
+  staying ready (`preload`, `luna.keepWarm`, `luna.ready`), animations Luna plays on the
+  desktop (`animations/`, `luna.animate`), and notices while closed (`desktopNotices`).
+  See the [widget guide](ui/kinds/README.md).
 - **Add** and **Update** no longer install a widget download that changed after it was
   shown in Settings. Luna refreshes the downloads and asks you to choose again.
 - **Settings can't be lost to a bad save.** Luna saves settings and bubbles' lists whole or

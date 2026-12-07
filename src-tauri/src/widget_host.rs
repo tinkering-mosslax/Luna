@@ -37,6 +37,9 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut, fetch: bool) -> cat_native
 #[allow(unused_variables)]
 pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     let list = &cfg.shortcuts;
+    // the widget bubbles that still exist: a page kept warm for any other is dropped
+    let kinds = list.iter().filter(|s| !s.kind.is_empty()).map(|s| json!({ "kind": s.kind, "target": s.target })).collect::<Vec<_>>();
+    let _ = app.emit_to("chat", "widget-bubbles", kinds);
     let active_sites = list.iter().filter_map(|sc| match widget_of(sc) {
         widgets::Widget::Web { url } => Some(widgets::web_label(&url)),
         _ => None,
@@ -51,6 +54,8 @@ pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     }
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
+        // a removed bubble's (or deleted widget's) animation and words stop at once
+        n.keep_widget_sources(list.iter().filter(|s| !s.kind.is_empty()).map(|s| (s.kind.clone(), s.target.clone())).collect());
         n.set_shortcuts(list.iter().map(|s| bubble_look(app, s, true)).collect());
         n.set_menu_order(config::menu_order_ids(&cfg.menu_order, list));
         // (what's left on each list, for her menu bubbles: counted afresh for the new set)
@@ -305,10 +310,18 @@ fn bring_page_home(app: &AppHandle, url: &str) {
 pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
     let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
     let widget = widget_of(&sc);
-    if let widgets::Widget::Kind { id, .. } = &widget {
-        kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
-    }
     let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget });
+    if let widgets::Widget::Kind { id, .. } = &widget {
+        let kind = kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
+        if let Some(why) = kinds::needs_newer_message(&kind) {
+            return Err(why);
+        }
+        v["kindVersion"] = json!(kind.version);
+        v["lunaVersion"] = json!(kinds::LUNA_VERSION);
+        v["preload"] = json!(kind.preload);
+        // (whether Luna shows notices left for it while it's closed: Windows only)
+        v["desktopNotices"] = json!(cfg!(windows) && kind.desktop_notices);
+    }
     if let widgets::Widget::Web { url } = &widget {
         let label = widgets::web_label(url);
         // its page isn't on show: make sure it's on its own site
@@ -573,7 +586,8 @@ pub(crate) fn list_kinds() -> serde_json::Value {
         .into_iter()
         .map(|k| {
             let version = kind_package::installed_version(&k.id).unwrap_or(0);
-            json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id), "version": version })
+            let caps = kinds::capabilities(&k, kinds::has_animations(&k.id));
+            json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id), "version": version, "caps": caps })
         })
         .collect();
     json!({ "kinds": kinds, "keepIn": kinds::keep_dir(), "folder": kinds::dir() })
@@ -608,8 +622,18 @@ pub(crate) async fn delete_kind(app: AppHandle, id: String) -> R<Value> {
             kinds::delete(&id, all().filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str()))?;
             let targets: std::collections::HashSet<_> = all()
                 .filter(|s| s.kind == id).map(|s| s.target.clone()).collect();
+            // its bubbles are gone for good: so are their preferences
+            if let Some(root) = config::config_dir() {
+                for target in &targets {
+                    kinds::forget_preferences(&root, &id, target);
+                }
+            }
+            for target in &targets {
+                forget_error(&id, target);
+            }
             g.cfg.shortcuts.retain(|s| s.kind != id);
             g.cfg.archived_shortcuts.retain(|s| s.kind != id);
+            g.cfg.widget_grants.remove(&id);
             g.cfg.menu_order.retain(|key| !targets.contains(key));
             let prefix = format!("{id}@");
             g.cfg.seen_downloads.retain(|key| !key.starts_with(&prefix));
@@ -631,7 +655,8 @@ pub(crate) async fn list_downloads() -> serde_json::Value {
             .map(|d| {
                 let glyph = d.icon.as_deref().and_then(png_glyph);
                 json!({ "file": d.path, "id": d.kind.id, "name": d.kind.name, "about": d.kind.about,
-                        "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph, "fingerprint": d.fingerprint })
+                        "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph, "fingerprint": d.fingerprint,
+                        "caps": kinds::capabilities(&d.kind, d.animations) })
             })
             .collect::<Vec<_>>()
     })
@@ -650,10 +675,34 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
             return Err("That isn't a widget download.".to_string());
         }
         let agent = app.state::<SharedAgent>();
-        let g = lock(&agent.inner);
+        let mut g = lock(&agent.inner);
         let kept = g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts)
             .filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str());
-        kind_package::install(&path, &fingerprint, kept).map(|k| k.id)
+        let k = kind_package::install(&path, &fingerprint, kept)?;
+        let hosts = kinds::network_hosts(&k);
+        // an update never adds sites; ones it no longer asks for are let go
+        if let Some(granted) = g.cfg.widget_grants.get_mut(&k.id) {
+            granted.retain(|h| hosts.contains(h));
+            if granted.is_empty() {
+                g.cfg.widget_grants.remove(&k.id);
+            }
+            config::save(&g.cfg);
+        }
+        Ok(k.id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Move a widget download you don't want to the Recycle Bin (Settings: the gallery's ⋯).
+#[tauri::command]
+pub(crate) async fn discard_download(file: String, fingerprint: String) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(file);
+        if !kind_package::is_download(&path) {
+            return Err("That isn't a widget download.".to_string());
+        }
+        kind_package::discard(&path, &fingerprint)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -668,6 +717,9 @@ fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf
     }
     drop(g);
     let manifest = kinds::find(kind).ok_or("That kind of bubble isn't there any more.")?;
+    if let Some(why) = kinds::needs_newer_message(&manifest) {
+        return Err(why);
+    }
     Ok((target.into(), manifest.reminders == "checklist"))
 }
 
@@ -692,6 +744,14 @@ pub(crate) fn widget_write(app: AppHandle, kind: String, target: String, text: S
     Ok(stamp)
 }
 
+/// An open kind's small, private preferences, independent of its kept file.
+#[tauri::command]
+pub(crate) fn widget_preferences(app: AppHandle, kind: String, target: String, text: Option<String>) -> R<String> {
+    kept_file(&app, &kind, &target)?;
+    let root = crate::config::config_dir().ok_or("Luna's profile is unavailable.")?;
+    kinds::preferences(&root, &kind, &target, text.as_deref())
+}
+
 /// ...and whether it has changed elsewhere since (its stamp now).
 #[tauri::command]
 pub(crate) fn widget_stamp(app: AppHandle, kind: String, target: String) -> R<u64> {
@@ -708,6 +768,120 @@ pub(crate) fn widget_hop(app: AppHandle) {
     }
     #[cfg(not(windows))]
     let _ = app;
+}
+
+/// Allow the exact sites shown in an Add or widget card, or revoke them with an empty list.
+#[tauri::command]
+pub(crate) fn grant_widget(app: AppHandle, id: String, sites: Vec<String>) -> R<Value> {
+    let kind = kinds::find(&id).ok_or("That widget isn't installed.")?;
+    if !sites.is_empty() && (sites != kinds::network_hosts(&kind) || kinds::needs_newer(&kind).is_some()) {
+        return Err("The widget's permissions changed. Review them again.".into());
+    }
+    let agent = app.state::<SharedAgent>();
+    {
+        let mut g = lock(&agent.inner);
+        if sites.is_empty() {
+            g.cfg.widget_grants.remove(&id);
+        } else {
+            g.cfg.widget_grants.insert(id, sites);
+        }
+        config::save(&g.cfg);
+    }
+    Ok(get_settings(agent))
+}
+
+/// A widget's page asking for something from one of its allowed sites (see widget_net.rs).
+#[tauri::command]
+pub(crate) async fn widget_fetch(app: AppHandle, kind: String, target: String, url: String) -> R<Value> {
+    kept_file(&app, &kind, &target)?;
+    let manifest = kinds::find(&kind).ok_or("That kind of bubble isn't there any more.")?;
+    let granted = app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.widget_grants.get(&kind).cloned()).unwrap_or_default();
+    // only what it asks for now and you allowed
+    let allowed: Vec<String> = kinds::network_hosts(&manifest).into_iter().filter(|h| granted.contains(h)).collect();
+    let k = kind.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || crate::widget_net::fetch(&k, &url, &allowed))
+        .await.map_err(|e| e.to_string())?;
+    if let Err(e) = &result {
+        note_error(&app, &kind, &target, e);
+    }
+    result
+}
+
+/// The last thing that went wrong in each widget bubble (its page, or Luna on its behalf),
+/// by kind and target, for its card in Settings. Kept while Luna runs, and in her log.
+static WIDGET_ERRORS: std::sync::Mutex<Vec<(String, String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn note_error(app: &AppHandle, kind: &str, target: &str, message: &str) {
+    let message: String = message.chars().filter(|c| !c.is_control() || *c == ' ').take(300).collect();
+    let at = chrono::Local::now().format("%H:%M").to_string();
+    let mut errors = WIDGET_ERRORS.lock().unwrap_or_else(|e| e.into_inner());
+    let same = errors.iter().any(|(k, t, m, _)| k == kind && t == target && *m == message);
+    errors.retain(|(k, t, ..)| !(k == kind && t == target));
+    errors.push((kind.into(), target.into(), message.clone(), at));
+    if errors.len() > 64 {
+        errors.remove(0);
+    }
+    drop(errors);
+    // (the same error again and again is logged once)
+    if !same {
+        util::log(&format!("widget {kind}: {message}"));
+    }
+    // a card on show in Settings updates at once
+    let _ = app.emit_to("chat", "widget-errors-changed", ());
+}
+
+/// A widget's page reporting an error (an uncaught exception, a failed request it chose to report).
+#[tauri::command]
+pub(crate) fn widget_error(app: AppHandle, kind: String, target: String, message: String) -> R<()> {
+    kept_file(&app, &kind, &target)?;
+    note_error(&app, &kind, &target, &message);
+    Ok(())
+}
+
+/// Each bubble's last error, for Settings: [{ kind, target, message, at }].
+#[tauri::command]
+pub(crate) fn widget_errors() -> Value {
+    let errors = WIDGET_ERRORS.lock().unwrap_or_else(|e| e.into_inner());
+    json!(errors.iter().map(|(k, t, m, a)| json!({ "kind": k, "target": t, "message": m, "at": a })).collect::<Vec<_>>())
+}
+
+/// Clear a bubble's last error (Settings: Clear).
+#[tauri::command]
+pub(crate) fn clear_widget_error(kind: String, target: String) {
+    forget_error(&kind, &target);
+}
+
+/// A bubble deleted for good: its last error goes too.
+pub(crate) fn forget_error(kind: &str, target: &str) {
+    WIDGET_ERRORS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, t, ..)| !(k == kind && t == target));
+}
+
+/// A kind's page asking Luna to play one of its own animations (`animations/<name>.png`
+/// and `.json` in its folder), then say `text` if it gives any. Only for a bubble that
+/// still exists; nothing from the page runs, and a missing or invalid strip is skipped.
+#[tauri::command]
+pub(crate) fn widget_animate(app: AppHandle, kind: String, target: String, name: String, text: String) -> R<bool> {
+    kept_file(&app, &kind, &target)?;
+    let text: String = text.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
+    #[cfg(windows)]
+    {
+        let clip = crate::kind_animation::load(&kinds::dir(), &kind, &name);
+        let played = clip.is_some();
+        if !played && !name.is_empty() {
+            note_error(&app, &kind, &target, &format!("The animation \"{name}\" is missing or doesn't follow the rules in the kinds guide."));
+        }
+        if played || !text.is_empty() {
+            if let Some(n) = native_cat(&app) {
+                n.say_widget_notice(text, std::time::Duration::from_millis(3500), clip, (kind, target));
+            }
+        }
+        Ok(played)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (name, text);
+        Ok(false)
+    }
 }
 
 /// Open what a widget points at the usual way (a program, a file, the folder itself).

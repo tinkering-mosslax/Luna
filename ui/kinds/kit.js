@@ -1,12 +1,23 @@
 // Luna's kit, put into every kind's page before its own scripts: `luna`, the one way the
 // page talks to her. It runs sealed off; Luna answers from the chat's page (see `kindBridge`
-// in chat.js) and keeps it to the file its bubble keeps.
+// in chat.js) and keeps it to its bubble's file and private preferences.
 //
 //   await luna.read()          its file's text ("" when there isn't one yet)
 //   await luna.write(text)     save it
+//   await luna.preferences()   read private preferences; pass text to save them separately
 //   luna.changed(fn)           fn(text) when the file changes elsewhere (an agent, an editor)
+//   luna.keepWarm(fn)          keep this page out of sight between openings: fn(false/true)
+//   luna.ready()               the first view is drawn (a `preload` page then pauses)
 //   luna.say(text)             a few words from Luna, under the page
 //   luna.hop()                 Luna hops (something worth a little celebration)
+//   await luna.animate(name, text)  Luna plays this widget's animations/<name> on her desktop
+//                              self, then says text (optional); true if the animation was found
+//   luna.desktopNotices        Luna shows notices left for this bubble while it's closed
+//   await luna.fetch(url)      GET from an https site kind.json names (`network`) and you
+//                              allowed: { status, ok, contentType, url, text, json() }
+//   luna.openLink(url)         open an http(s) page in your browser, from a click
+//   luna.reportError(message)  note something that went wrong (Settings shows the last one)
+//   luna.version               the Luna this page runs in ("0.1.8")
 //   luna.menu(at, items)       a small menu (right-click, a "⋯" button): see `menu` below
 //   await luna.poof(el)        deleting: el goes up in a puff of her dust (see `poof`)
 (() => {
@@ -14,6 +25,7 @@
   let asked = 0;
   const waiting = new Map();
   const onChange = [];
+  let warmVisibility, desktopNotices = false, version = "";
   const ask = (op, data) =>
     new Promise((resolve, reject) => {
       const id = ++asked;
@@ -34,6 +46,10 @@
       for (const [k, v] of Object.entries(m.vars || {})) root.style.setProperty(k, v);
       root.style.colorScheme = m.dark ? "dark" : "light";
       root.dataset.luna = m.dark ? "dark" : "light";
+      if (typeof m.desktopNotices === "boolean") desktopNotices = m.desktopNotices;
+      if (typeof m.version === "string") version = m.version;
+    } else if (m.op === "kind-visible") {
+      warmVisibility?.(m.visible === true);
     } else if (m.op === "changed") {
       for (const fn of onChange) fn(m.text);
     }
@@ -146,12 +162,40 @@
     );
   }
 
+  // What goes wrong in the page reaches Settings (its card shows the last one), a few a minute.
+  let reported = 0, reportedAt = 0;
+  function reportError(message) {
+    const now = Date.now();
+    if (now - reportedAt > 60000) { reported = 0; reportedAt = now; }
+    if (++reported > 5) return;
+    post({ op: "error", data: message.slice(0, 300) });
+  }
+  addEventListener("error", (e) => reportError(`${e.message || "Error"}${e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : ""}`));
+  addEventListener("unhandledrejection", (e) => reportError(String(e.reason?.message || e.reason || "A promise failed")));
+
   window.luna = Object.freeze({
     read: () => ask("read"),
+    ready: () => post({ op: "ready" }),
     write: (text) => ask("write", String(text)),
+    preferences: (text) => ask("preferences", text === undefined ? undefined : String(text)),
     changed: (fn) => void onChange.push(fn),
+    keepWarm(fn) {
+      if (typeof fn !== "function") return;
+      warmVisibility = fn;
+      post({ op: "keep-warm" });
+    },
     say: (text) => post({ op: "say", data: String(text) }),
     hop: () => post({ op: "hop" }),
+    animate: (name, text = "") => ask("animate", { name: String(name), text: String(text) }),
+    async fetch(url) {
+      const r = await ask("fetch", String(url));
+      return Object.freeze({ status: r.status, ok: r.status >= 200 && r.status < 300, contentType: r.contentType,
+        url: r.url, text: r.body, json: () => JSON.parse(r.body) });
+    },
+    openLink: (url) => post({ op: "open-link", data: String(url) }),
+    reportError: (message) => reportError(String(message)),
+    get version() { return version; },
+    get desktopNotices() { return desktopNotices; },
     menu,
     poof,
   });

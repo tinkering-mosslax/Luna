@@ -52,6 +52,8 @@ pub struct Download {
     pub version: u32,
     /// Its `icon.png`, for the gallery.
     pub icon: Option<Vec<u8>>,
+    /// It brings animations of its own (`animations/*.png`).
+    pub animations: bool,
 }
 
 /// Where downloads land: Windows' Downloads folder, wherever you've moved it.
@@ -134,7 +136,8 @@ pub fn downloads() -> Vec<Download> {
         let later = newest.get(&widget.kind.id).is_none_or(|(v, t, _)| (widget.version, when) > (*v, *t));
         if later {
             let icon = widget.files.iter().find(|(n, _)| n == "icon.png").map(|(_, b)| b.clone());
-            let download = Download { path, fingerprint: widget.fingerprint, kind: widget.kind, version: widget.version, icon };
+            let animations = widget.files.iter().any(|(n, _)| n.starts_with("animations/") && n.ends_with(".png"));
+            let download = Download { path, fingerprint: widget.fingerprint, kind: widget.kind, version: widget.version, icon, animations };
             newest.insert(download.kind.id.clone(), (download.version, when, download));
         }
     }
@@ -147,6 +150,10 @@ pub fn downloads() -> Vec<Download> {
 pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a str>) -> Result<Kind, String> {
     let widget = unpack(path).filter(|w| w.fingerprint == expected).ok_or(DOWNLOAD_CHANGED)?;
     let id = widget.kind.id.clone();
+    // a widget made for a newer Luna isn't installed: it says so in the gallery instead
+    if let Some(why) = kinds::needs_newer_message(&widget.kind) {
+        return Err(why);
+    }
     if installed_version(&id).is_some_and(|v| v > widget.version) {
         return Err("A newer copy of this widget is already installed.".into());
     }
@@ -213,6 +220,12 @@ pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a s
     kinds::find(&id).ok_or_else(|| "It was installed but can't be opened.".into())
 }
 
+/// Move a download you chose not to add to the Recycle Bin (only the exact one listed).
+pub fn discard(path: &Path, expected: &str) -> Result<(), String> {
+    unpack(path).filter(|w| w.fingerprint == expected).ok_or(DOWNLOAD_CHANGED)?;
+    crate::util::to_recycle_bin(path).map_err(|e| format!("Couldn't move it to the Recycle Bin: {e}"))
+}
+
 /// Only existing bubble files inside this widget need to be carried into staging.
 fn saved_files<'a>(target: &Path, kept: impl Iterator<Item = &'a str>) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
     let mut saved = BTreeMap::new();
@@ -266,6 +279,23 @@ mod tests {
         all.entry("kind.json".into()).or_insert_with(|| b64(&manifest));
         all.entry("view.html".into()).or_insert_with(|| b64("<p>widget</p>"));
         serde_json::json!({ "luna": 1, "id": id, "files": all }).to_string()
+    }
+
+    #[test]
+    fn a_download_you_dont_want_goes_only_if_it_is_the_one_listed() {
+        let _env = crate::tests::env_lock();
+        let downloads = temp("discard");
+        std::env::set_var("LUNA_DOWNLOADS", &downloads);
+        let file = downloads.join("unwanted.lunawidget");
+        std::fs::write(&file, package("unwanted", 1, &[])).unwrap();
+        let listed = super::downloads().remove(0);
+        // changed since it was listed: kept, and Settings is told to list again
+        assert_eq!(discard(&file, "someone-else"), Err(DOWNLOAD_CHANGED.to_string()));
+        assert!(file.exists());
+        discard(&file, &listed.fingerprint).unwrap();
+        assert!(!file.exists());
+        std::env::remove_var("LUNA_DOWNLOADS");
+        let _ = std::fs::remove_dir_all(downloads);
     }
 
     #[test]

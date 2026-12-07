@@ -132,7 +132,7 @@ Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks j
 |---|---|
 | **Website** | Opens in your default browser. **YouTube Music** is the exception: its dedicated bubble keeps the turntable, playback controls, search, and saved volume. |
 | **App** | Click its bubble to launch the program directly. Enter its exact Start menu name or the full path to an existing `.exe` or `.lnk`. Luna won't add an app it can't find. Browser shortcuts Luna recognizes as websites follow the Website rule above. |
-| **Widget** | A widget such as the separate [To-do list](#to-do-lists). A downloaded `.lunawidget` file appears here by itself, marked **New** until you hover it; **Add** installs it and moves the download to the Recycle Bin, so one copy remains. A newer download shows **Update** in the gallery and above **Remove** in the widget bubble's Settings card. Updating keeps your saved files in place. |
+| **Widget** | A widget such as the separate [To-do list](#to-do-lists). Each widget has one bubble: once it has one (on Luna or taken off her), its tile is dimmed. A downloaded `.lunawidget` file appears here by itself, marked **New** until you hover it; **Add** installs it and moves the download to the Recycle Bin, so one copy remains. A newer download shows **Update** in the gallery and above **Remove** in the widget bubble's Settings card. Updating keeps your saved files in place. Before you add a widget, Settings lists what it can do; one that contacts websites is added with **Allow and add**, and its card can **Revoke internet access**. A download's ⋯ → **Delete** moves it to the Recycle Bin. **Delete widget** says first that the widget's saved settings go with it; your saved lists and notes stay. |
 | **Make your own** | Choose a project and continue in a new chat with an unsent draft request; attach files there if needed. **Create a custom website bubble…** and **Create a custom app bubble…** under Website and App use the same flow instead of adding a shortcut. The widget lives in its own kind folder: the how-to the agent reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
 
 - **YouTube Music:** Choose **Website** and enter `https://music.youtube.com/` to use
@@ -301,6 +301,8 @@ src-tauri/src/
   kinds.rs               kinds of bubble: listing them and serving their sealed pages
   kind_package.rs        widget downloads (.lunawidget): listing and installing them
   reminders.rs           times and repeats on your lists, and Luna minding them
+  kind_animation.rs      a widget's own animations: reading, checking and placing them
+  widget_notices.rs      notices a widget's own program leaves for its bubbles (opt-in)
   agent.rs               per-chat processes, routing, queues and saved Open chats
   agent/acp.rs           agents that speak ACP
   agent/questions.rs     an agent's questions, the same for every agent
@@ -364,7 +366,7 @@ cargo test -- --ignored --list              # list opt-in tests and preview help
 ```
 
 The ignored tests include real-agent runs that need installed and signed-in agents,
-preview generators that need `LUNA_PREVIEW_DIR`, and a live website icon check.
+preview generators that need `LUNA_PREVIEW_DIR`, a live website icon check, and a live HTTPS check of widget requests (`widget_net::tests::live_https`).
 On Unix, the fast suite uses executable stand-ins for agents. Write those fixtures
 with `write_executable_fixture` in `src-tauri/src/tests.rs`: the helper closes the
 writable file in a separate process before the test launches it, so concurrent

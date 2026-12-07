@@ -11,6 +11,7 @@ kinds/
     kind.json      what it's called
     view.html      what it shows in Luna's bubble
     icon.png       its picture in her menu (optional)
+    animations/    things Luna herself can act out for it (optional: see Animations)
 ```
 
 The folder's name is the kind's id: lowercase letters, digits and dashes only.
@@ -20,8 +21,8 @@ The folder's name is the kind's id: lowercase letters, digits and dashes only.
 You are adding or changing one bubble, not changing Luna. Follow these exactly:
 
 1. **A new kind: one new folder.** Make a new folder here whose name isn't taken yet, and
-   create files only inside it: `kind.json`, `view.html`, `icon.png`, and any scripts,
-   styles or pictures the page needs.
+   create files only inside it: `kind.json`, `view.html`, `icon.png`, any
+   `animations/`, and any scripts, styles or pictures the page needs.
 2. **Changing a kind: only the folder you were asked to change.** Settings' **Edit
    widget** names it. Keep its folder name (its id) and `file`, so existing bubbles and
    their files keep working, and raise its `version`.
@@ -40,6 +41,7 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
   "about": "Days in a row, one tap a day",
   "file": "Habits.md",
   "reminders": "checklist",
+  "desktopNotices": false,
   "version": 1
 }
 ```
@@ -48,7 +50,8 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
 - `about`: one short line for the gallery.
 - `file`: the file a bubble of this kind keeps. A new bubble's file goes in Documents\Luna
   under this name, unless you choose another place. Plain text (Markdown, a list, JSON) is
-  best: you, an editor and the agents can all read and change it.
+  best: you, an editor and the agents can all read and change it. Each widget has one
+  bubble, so one file: keep several lists or pages inside it (tabs, say), not in several bubbles.
 - `reminders` (optional): `"checklist"` if its file is a Markdown checklist whose to-dos may
   have a time, written at their end: `(by 2026-12-05 17:00)`, `(by 2026-12-05)` or
   `(by 17:00)` (today). Luna minds those times even while the bubble is closed: she says
@@ -59,6 +62,20 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
   `(every month)`. Ticked, Luna notes the day (`(every day, done 2026-12-01)`) and brings
   it back unticked the next time round, with any date it has moved on, open or not. Her
   menu bubble shows how many are left to do.
+- `desktopNotices` (optional, Windows): `true` lets a separate program of yours tell Luna
+  something for this kind's bubbles while they're closed (see [Notices while it's
+  closed](#notices-while-its-closed)).
+- `preload` (optional): `true` to let Luna load the page out of sight before its bubble
+  is chosen (when her bubble is first prepared and each time her menu comes out), so it
+  opens with its content drawn. Its file is read while the page loads. The page must call
+  `luna.keepWarm` and `luna.ready()`. Opening is never delayed: an open before the page
+  is ready shows it as it is. Leave it off unless the page is slow to fill.
+- `needsLuna` (optional): oldest stable Luna release you support, in `major.minor.patch` form.
+  A Luna that understands this field refuses to install or open an incompatible widget.
+  Builds predating this field cannot enforce it; feature-detect bridge methods when supporting them.
+- `network` (optional): up to eight exact HTTPS domain names, for example
+  `["api.example.com"]`. Settings shows these before **Allow and add**. People can
+  review or revoke access on the widget's card. Subdomains need separate entries.
 - `version`: a whole number, 1 or more. Raise it whenever you change the kind: a download
   with a higher version shows **Update** in **Add a bubble**. Luna never changes kinds on her
   own, and app updates never replace kind files.
@@ -79,20 +96,82 @@ her kit:
 
 | | |
 | --- | --- |
+| `luna.ready()` | say your first view is drawn (including empty or error states); a `preload` page is paused out of sight after this |
 | `await luna.read()` | the file's text ("" if there isn't one yet) |
 | `await luna.write(text)` | save the file |
+| `await luna.preferences()` / `await luna.preferences(text)` | read or save a separate, private string (32 KiB max; empty until saved). Use it when another program owns the bubble's file. Wait for the save to finish before showing it as saved. |
 | `luna.changed(fn)` | `fn(text)` when the file changes elsewhere (an agent, an editor) |
+| `luna.keepWarm(fn)` | opt in to keeping this page, paused out of sight, while the bubble is closed or another panel is shown (requires a versioned kind). `fn(false)` when it's put away; `fn(true)` when it's shown again. While put away, stop timers, polling and alerts; you may still finish loading and drawing, but saves, `say` and `hop` are ignored. Opening another widget, or a new version, still recreates it. |
 | `luna.say(text)` | a few words from Luna, under the page |
 | `luna.hop()` | Luna hops, for something worth a little celebration |
+| `await luna.animate(name, text)` | Luna herself plays this kind's `animations/<name>` once, then says `text` (optional) beside her. `true` if the animation was found. See [Animations](#animations). |
+| `luna.desktopNotices` | `true` if Luna shows notices left for this bubble while it's closed (see [Notices while it's closed](#notices-while-its-closed)) |
+| `await luna.fetch(url)` | GET a text reply from an approved public HTTPS site while open. Returns `{ status, ok, contentType, url, text, json() }`. No credentials, custom ports, redirects, cookies, custom headers or request bodies. Max 4 MiB and 60 requests a minute per widget. Only while the bubble is open on screen. |
+| `luna.openLink(url)` | Open an HTTP(S) article in the default browser directly from a click. |
+| `luna.reportError(message)` | Show a short diagnostic on this bubble's Settings card. Don't include secrets or full URLs. |
+| `luna.version` | Luna's host version, available after the initial host handshake. |
 | `await luna.poof(el)` | deleting: `el` goes up in a puff of her pixel dust and its space closes up (then take it out) |
 | `luna.menu(at, items)` | a small menu at the pointer (`at`: a right-click's event) or under a button (`at`: the element); items `{ label, act, danger }`, a danger one (deleting) in red. Arrow keys move through actions; Esc closes the menu and returns focus to its opener. |
 
-Your page is sealed off. It can't reach the internet, other files or the agents, and it can
-only read and write its own bubble's file. Put everything it needs (scripts, styles,
+Your page is sealed off. It can't use the network directly or reach other files or agents, and it can
+only read and write its own bubble's file and private preferences. Preferences stay with
+its kind ID and file target when you close the bubble or update the kind. Put everything it needs (scripts, styles,
 pictures) in the page or in its folder; refer to files beside it by name (`pic.png`).
 
 Keep it like the rest of Luna: few words, no emojis, her colours only, and calm motion that
 means something.
+
+## Animations
+
+A kind can give Luna short pixel animations to act out on the desktop: she plays one in
+place of her own picture, then goes back to what she was doing. Each is two files in the
+kind's `animations/` folder, named alike:
+
+```
+animations/
+  cheer.png    the frames, stacked top to bottom, each `width` by `height` pixels
+  cheer.json   {"width": 40, "height": 24, "anchor": [10, 6], "frame_ms": 80}
+```
+
+- Draw at Luna's own pixel size: her sprite is 19 by 15 pixels; Luna scales the frames up
+  exactly as she scales herself. `anchor` is where her own top-left corner is in a frame,
+  facing right (Luna mirrors it when she faces left or near a screen edge).
+- A frame is 19 to 96 pixels wide and 15 to 48 high, with room for Luna at the anchor.
+  At most 48 frames, 32 to 250 ms each, 2.4 seconds in all; the PNG at most 512 KB, not
+  animated (APNG). The name is lowercase letters, digits and dashes.
+- It's pictures and timing only: nothing in it runs. A file that breaks a rule is skipped
+  (her words still appear). With **reduce motion** on in Windows, she shows only the words.
+
+The page plays one with `luna.animate("cheer", "Done!")` while it's open. While it's
+closed, a program can ask for one in a notice (below). The files stay in the kind's
+folder, never in Luna: removing the bubble stops any it's playing, and deleting or
+updating the kind takes its animations with it.
+
+## Notices while it's closed
+
+The page runs only while its bubble is open. For news while it's closed (a parcel
+arrived, a build finished), a separate program of yours can leave Luna a note; she never
+starts, installs or updates it. Set `"desktopNotices": true` in `kind.json`, then have the
+program write the bubble's notices, replacing the file in one step (write a new file, then
+rename it over the old):
+
+```
+%APPDATA%\luna\widget-notices\<key>.json
+{"version": 1, "notices": [{"id": "arrived", "issuedAt": 1780000000000, "text": "Your parcel is here", "animation": "cheer"}]}
+```
+
+- `<key>` is the lowercase hex SHA-256 of the compact JSON array `["<kind id>", "<bubble's
+  target>"]` (the target as saved in Luna's `config.json`), so each bubble has its own file.
+- `id`: lowercase letters, digits and dashes, at most 40. `issuedAt`: when, in Unix
+  milliseconds. `text`: at most 120 characters. `animation` (optional): a name from the
+  kind's `animations/`.
+- Luna checks every few seconds and shows each notice once (by `id` and `issuedAt`), one at
+  a time. She ignores notices from before she started, older than 30 seconds or from the
+  future, and any for a bubble that was removed or a kind without `desktopNotices`. The
+  file is at most 16 KB and 24 notices.
+- She shows them beside an open chat or panel without taking the focus, and for a moment in
+  place of her working dots; the agent's work carries on. Replies and requests for your OK
+  come first. Windows only.
 
 ## icon.png
 

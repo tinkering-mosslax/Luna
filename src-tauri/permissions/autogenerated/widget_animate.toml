@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-animate"
+description = "Enables the widget_animate command without any pre-configured scope."
+commands.allow = ["widget_animate"]
+
+[[permission]]
+identifier = "deny-widget-animate"
+description = "Denies the widget_animate command without any pre-configured scope."
+commands.deny = ["widget_animate"]
