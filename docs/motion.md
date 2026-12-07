@@ -63,6 +63,10 @@ the pointer, and sideways only if the pointer is beyond its side. The carried ch
 likewise kept to an even width centred on her. Windows' reduced-motion setting skips
 the changeover.
 
+When a panel reopens, it lays out on Luna's current side before it appears, even if
+an earlier close or side-crossing was still in progress. A panel that is already
+visible still fades across when Luna carries it to the other side.
+
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically
 and the other rows glide around an outlined landing slot. Dropping or canceling settles

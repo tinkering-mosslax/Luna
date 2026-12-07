@@ -17,6 +17,7 @@
     "allow-back-to-menu",
     "allow-show-luna-menu",
     "allow-tuck-away",
+    "allow-note-slow-open",
     "allow-get-projects",
     "allow-get-worktrees",
     "allow-get-agents",

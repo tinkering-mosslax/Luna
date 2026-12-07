@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Bubbles open in the right place.** They no longer pop out on Luna's old side, open
+  twice on a double click, or disappear because an earlier close arrived late. Settings
+  and widgets receive their initial information with the opening when it's ready.
 - **Luna's speech bubble stays centred.** Status changes and Chat resizing no longer
   nudge the bubble sideways. Hovering a reply preview still makes room for the pointer.
 - **See what a widget can do before adding it.** The gallery lists its abilities, and one

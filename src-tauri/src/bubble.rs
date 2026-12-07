@@ -82,6 +82,19 @@ pub(crate) fn fit_bubble_scale(w: &WebviewWindow) {
 /// The bubble's own rectangle inside its window (logical pixels), reported by the page.
 pub(crate) static BUBBLE_HIT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 
+/// The scaling the bubble was last fitted to (see `fit_bubble_scale`), in thousandths.
+static FITTED_SCALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Fit the bubble again if the screen it's on now has other scaling. True if it did.
+fn fit_if_rescaled(w: &WebviewWindow) -> bool {
+    let s = (w.scale_factor().unwrap_or(1.0) * 1000.0).round() as u64;
+    if FITTED_SCALE.swap(s, std::sync::atomic::Ordering::SeqCst) == s {
+        return false;
+    }
+    fit_bubble_scale(w);
+    true
+}
+
 /// Keep the bubble with Luna when she moves (carried, flicked, or riding a window).
 pub(crate) fn follow_cat(app: &AppHandle) {
     let (Some(w), Some((x, y, _))) = (app.get_webview_window("chat"), bubble_placement(app)) else { return };
@@ -119,7 +132,7 @@ pub(crate) fn start_follower(app: &AppHandle) {
             let sc = w.scale_factor().unwrap_or(1.0);
             if (sc - last_scale).abs() > 0.001 {
                 last_scale = sc;
-                fit_bubble_scale(&w);
+                fit_if_rescaled(&w);
                 placed = None;
             }
             let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
@@ -220,6 +233,78 @@ pub(crate) fn open_chat_window(app: &AppHandle) -> Result<(), String> {
 /// A previously shown bubble can be tucked away and reused when Luna's menu is used again.
 pub(crate) static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Which showing of the bubble is the latest, and what was last asked for (and when). Every
+/// showing gets the next number, and the page closes under the number it was shown with: a
+/// close that was already on its way when a newer showing began is let go, so it can never
+/// hide the bubble you just opened. Held only while deciding (never across a window call:
+/// `tuck_away` runs on the main thread, which a window call from here waits on).
+struct Panel {
+    showing: u64,
+    last_open: Option<(String, std::time::Instant)>,
+}
+static PANEL: Mutex<Panel> = Mutex::new(Panel { showing: 0, last_open: None });
+
+fn panel() -> std::sync::MutexGuard<'static, Panel> {
+    PANEL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Two requests for the same thing this close together are one click (a double click, a
+/// status bubble and her menu at once): the second would only make it pop twice.
+const SAME_CLICK: Duration = Duration::from_millis(400);
+
+/// What `open_bubble` decided, under the lock: whether to show it at all, this showing's
+/// number, and whether it was tucked away (so it's put on Luna afresh).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Opening {
+    Repeat,
+    Show { showing: u64, was_tucked: bool },
+}
+
+fn begin_opening(mode: &str, now: std::time::Instant) -> Opening {
+    let mut p = panel();
+    let tucked = PREWARMED.load(std::sync::atomic::Ordering::SeqCst);
+    if !tucked && p.last_open.as_ref().is_some_and(|(m, at)| m == mode && now.duration_since(*at) < SAME_CLICK) {
+        return Opening::Repeat;
+    }
+    p.last_open = Some((mode.to_owned(), now));
+    p.showing += 1;
+    PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+    Opening::Show { showing: p.showing, was_tucked: tucked }
+}
+
+/// The page finished closing the showing numbered `showing` (None: from Luna herself, always
+/// current). None if a newer showing has begun meanwhile (then nothing changes); otherwise
+/// it's tucked away now, and Some(true) if it was out until now.
+pub(crate) fn end_showing(showing: Option<u64>) -> Option<bool> {
+    let p = panel();
+    if showing.is_some_and(|n| n != p.showing) {
+        return None;
+    }
+    Some(!PREWARMED.swap(true, std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The latest showing's number (for a close that waits to see if it still applies).
+pub(crate) fn current_showing() -> u64 {
+    panel().showing
+}
+
+/// What the page needs to show `mode` at once, gathered here rather than asked for after it
+/// arrives, so every panel opens the same quick way: a widget's details, or the settings.
+fn prepared(app: &AppHandle, mode: &str) -> serde_json::Value {
+    if let Some(index) = mode.strip_prefix("widget:").and_then(|r| r.split(':').next()).and_then(|n| n.parse::<usize>().ok()) {
+        return match widget_host::widget_info(app.clone(), index) {
+            Ok(info) => json!({ "widget": info }),
+            Err(e) => json!({ "widgetError": e }),
+        };
+    }
+    if mode.starts_with("settings") {
+        if let Some(agent) = app.try_state::<SharedAgent>() {
+            return json!({ "settings": get_settings(agent) });
+        }
+    }
+    serde_json::Value::Null
+}
+
 // Only the first hidden load needs a handshake. Tucked-away views are already listening.
 #[derive(Default)]
 #[cfg_attr(not(windows), allow(dead_code))] // warmed only by the Windows startup path
@@ -274,17 +359,30 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         }
         return Ok(());
     }
+    let asked = std::time::Instant::now();
     if let Some(w) = app.get_webview_window("chat") {
-        if PREWARMED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            // the warmed-up bubble: put it on Luna, then let the page pop it in
+        let (showing, was_tucked) = match begin_opening(mode, asked) {
+            Opening::Repeat => return Ok(()),
+            Opening::Show { showing, was_tucked } => (showing, was_tucked),
+        };
+        let at = util::now_ms();
+        let ready = prepared(app, mode);
+        if was_tucked {
+            // the warmed-up bubble: put it on Luna (at this screen's scaling, before it shows,
+            // so it never appears at the wrong size), then let the page pop it in
             place_chat_afresh();
-            if let Some((x, y, a)) = bubble_placement(app) {
+            let place = bubble_placement(app);
+            if let Some((x, y, _)) = place {
                 let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
-                let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": a, "mode": mode }));
-            } else {
-                let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
+                if fit_if_rescaled(&w) {
+                    let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+                }
             }
+            let anchor = place.map(|(.., a)| {
+                *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
+                a
+            });
+            let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": anchor, "mode": mode, "showing": showing, "at": at, "ready": ready }));
             let _ = w.show();
             let _ = w.set_focus();
             bubble_shown(app, &w);
@@ -293,9 +391,9 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         // already out: it changes to what was asked for from her menu (the chat, Settings, a
         // widget; what it shows already stays as it is)
         follow_cat(app);
+        let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode, "showing": showing, "at": at, "ready": ready }));
         let _ = w.show();
         let _ = w.set_focus();
-        let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode }));
         return Ok(());
     }
     // Cold fallback (for example, after the idle view has been freed).
@@ -328,11 +426,21 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| p.2.key());
     let anchor = place.map(|p| p.2).unwrap_or(Anchor { side: "above", tail: CHAT_W / 2.0, room: CHAT_H });
+    // a bubble built on screen is a showing of its own (a warmed-up one is shown later)
+    let showing = if visible {
+        let mut p = panel();
+        p.showing += 1;
+        p.last_open = Some((mode.to_owned(), std::time::Instant::now()));
+        p.showing
+    } else {
+        current_showing()
+    };
     let init = format!(
-        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_PREWARM = {};",
+        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_PREWARM = {}; window.__LUNA_SHOWING = {};",
         serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
         serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into()),
-        !visible
+        !visible,
+        showing
     );
     // The chat is Luna's speech bubble: a transparent stage with the bubble drawn in it,
     // no frame, no title bar, no taskbar button.
@@ -355,7 +463,8 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
         b = b.position(x as f64 / sc, y as f64 / sc);
     }
     let win = b.build().map_err(|e| e.to_string())?;
-    fit_bubble_scale(&win);
+    FITTED_SCALE.store(0, std::sync::atomic::Ordering::SeqCst);
+    fit_if_rescaled(&win);
     if let Some((x, y, _)) = place {
         let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
     }
@@ -413,11 +522,15 @@ pub(crate) fn close_chat_window(app: &AppHandle) {
         if PREWARMED.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        let showing = current_showing();
         let _ = app.emit_to("chat", "bubble-close", ());
-        // the page tucks itself away; if it doesn't answer (stuck), close it
+        // the page tucks itself away; if it doesn't answer (stuck), close it. Not if it was
+        // opened again meanwhile: that newer showing is yours.
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(900));
-            if w.is_visible().unwrap_or(false) {
+            let still = current_showing() == showing && !PREWARMED.load(std::sync::atomic::Ordering::SeqCst);
+            if still && w.is_visible().unwrap_or(false) {
+                util::log("Luna's bubble didn't tuck itself away; closing it");
                 let _ = w.close();
             }
         });
@@ -443,5 +556,43 @@ pub(crate) fn toggle_chat_window(app: &AppHandle) {
         close_chat_window(app);
     } else {
         let _ = open_chat_window(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_close_from_before_a_newer_showing_never_hides_it() {
+        let _env = crate::tests::env_lock();
+        PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let t = std::time::Instant::now();
+        let Opening::Show { showing: first, was_tucked: true } = begin_opening("settings", t) else { panic!("first opening") };
+        // closing it, while the next click opens it again: that close is let go
+        let Opening::Show { showing: second, was_tucked: false } = begin_opening("chat", t) else { panic!("second opening") };
+        assert!(second > first);
+        assert_eq!(end_showing(Some(first)), None, "a stale close is ignored");
+        assert!(!PREWARMED.load(std::sync::atomic::Ordering::SeqCst), "the newer showing stays out");
+        // the latest one's own close tucks it away
+        assert_eq!(end_showing(Some(second)), Some(true));
+        assert!(PREWARMED.load(std::sync::atomic::Ordering::SeqCst));
+        // and a close Luna asks for herself always counts (once)
+        assert_eq!(end_showing(None), Some(false));
+    }
+
+    #[test]
+    fn the_same_request_twice_at_once_is_one_opening() {
+        let _env = crate::tests::env_lock();
+        PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let t = std::time::Instant::now();
+        assert!(matches!(begin_opening("widget:0", t), Opening::Show { was_tucked: true, .. }));
+        assert_eq!(begin_opening("widget:0", t + Duration::from_millis(120)), Opening::Repeat);
+        // another panel, or the same one a moment later, is a real opening
+        assert!(matches!(begin_opening("settings", t + Duration::from_millis(150)), Opening::Show { .. }));
+        assert!(matches!(begin_opening("settings", t + Duration::from_millis(700)), Opening::Show { .. }));
+        // tucked away again: opening it is never mistaken for a repeat
+        PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(begin_opening("settings", t + Duration::from_millis(710)), Opening::Show { was_tucked: true, .. }));
     }
 }
