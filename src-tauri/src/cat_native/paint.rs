@@ -208,21 +208,26 @@ impl BubbleShape {
     }
 
     /// Keep a changing hover preview under the pointer, without moving it when the
-    /// natural layout already covers the pointer. Use whole pixels for crisp text.
+    /// natural layout already covers the pointer. It stays centred on Luna: it moves
+    /// up or down to take the pointer (a rounded end is full height at its middle) and
+    /// sideways only if the pointer is past its side. Whole pixels, for crisp text.
     #[cfg(any(test, windows))]
     pub fn keep_pointer_inside(&mut self, pointer: (f64, f64), area: Area) {
         let (px, py) = pointer;
         let margin = (2.0 * self.dpi).ceil();
         let (hw, hh) = (self.w / 2.0, self.h / 2.0);
-        if sd_round_rect(px, py, self.x + hw, self.y + hh, hw, hh, self.r) <= -margin {
+        let inside = |x: f64, y: f64| sd_round_rect(px, py, x + hw, y + hh, hw, hh, self.r) <= -margin;
+        if inside(self.x, self.y) {
             return;
         }
-        let inset_x = (self.r + margin).min(hw);
-        let inset_y = margin.min(hh);
-        let x = self.x.clamp(px - self.w + inset_x, px - inset_x)
-            .clamp(area.x, (area.x + area.w - self.w).max(area.x)).round();
-        let y = self.y.clamp(py - self.h + inset_y, py - inset_y)
-            .clamp(area.y, (area.y + area.h - self.h).max(area.y)).round();
+        let inset = margin.min(hw);
+        let x = if px >= self.x + inset && px <= self.x + self.w - inset { self.x } else {
+            self.x.clamp(px - self.w + inset, px - inset)
+                .clamp(area.x, (area.x + area.w - self.w).max(area.x)).round()
+        };
+        let on_screen = |y: f64| y.clamp(area.y, (area.y + area.h - self.h).max(area.y)).round();
+        let near = on_screen(self.y.clamp(py - self.h + margin.min(hh), py - margin.min(hh)));
+        let y = if inside(x, near) { near } else { on_screen(py - hh) };
         self.tip = (self.tip.0 + x - self.x, self.tip.1 + y - self.y);
         self.x = x;
         self.y = y;
@@ -240,10 +245,11 @@ impl BubbleShape {
         let glide = |a, b| mix_at(a, b, travel);
         let size = |a: f64, b: f64| {
             let wide = a.max(b);
-            (mix_at(a, wide, grow) + (b - wide) * shrink).round()
+            mix_at(a, wide, grow) + (b - wide) * shrink
         };
-        let w = size(self.w, to.w);
-        let h = size(self.h, to.h);
+        // an even width keeps it on the same centre in every frame (no 1 px wobble)
+        let w = (size(self.w, to.w) / 2.0).round() * 2.0;
+        let h = size(self.h, to.h).round();
         let x = (glide(self.x + self.w / 2.0, to.x + to.w / 2.0) - w / 2.0).round();
         let tail_offset = |s: Self| {
             if s.tail_w <= 0.0 { 0.0 }
@@ -342,7 +348,9 @@ impl BubbleShape {
 pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: f64, cat_h: f64, a: Area, dpi: f64, scale: f64, opacity: f64) -> BubbleShape {
     let (bw, bh) = (content.0 + 2.0 * pad.0, content.1 + 2.0 * pad.1);
     let tail_h = 6.0 * dpi;
-    let (bw, bh) = (bw.round(), bh.round());
+    // An even width centres it on her head exactly, so the dots, a pill and its preview all
+    // share one centre: none of them steps a pixel sideways when another replaces it.
+    let (bw, bh) = ((bw / 2.0).round() * 2.0, bh.round());
     let bx = (head_x - bw / 2.0).clamp(a.x + 4.0 * dpi, (a.x + a.w - bw - 4.0 * dpi).max(a.x)).round();
     let above_tip = (base_y - 2.0 * dpi).round();
     let fits_above = above_tip - tail_h - bh >= a.y + 2.0 * dpi;
@@ -500,6 +508,46 @@ fn hover_preview_reflow_keeps_the_pointer_inside_the_glass() {
     let settled = (shorter.x, shorter.y, shorter.tip);
     shorter.keep_pointer_inside(pointer, a);
     assert_eq!((shorter.x, shorter.y, shorter.tip), settled);
+}
+
+#[test]
+fn the_bubble_over_her_head_never_steps_sideways() {
+    let a = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+    for dpi in [1.0_f64, 1.25, 1.5, 1.75, 2.0] {
+        let pad = ((11.0 * dpi).round(), (7.0 * dpi).round());
+        for head in [600.0, 601.0, 777.0] {
+            let cat = (head - 32.0, 500.0, 64.0, 51.0);
+            // the working dots, then pills and previews of every width parity
+            let mut shapes = vec![working_dots_shape(cat, head, a, dpi, None).0];
+            for content in [37.0, 38.0, 51.5, 120.0, 121.0, 229.0] {
+                shapes.push(speech_bubble((content * dpi, 14.0 * dpi), pad, head, cat.1, cat.3, a, dpi, 1.0, 1.0));
+            }
+            for s in &shapes {
+                assert_eq!(s.x + s.w / 2.0, head, "@{dpi} {s:?}");
+                assert_eq!(s.x, s.x.round());
+            }
+            // and while one turns into another, frame by frame
+            for from in &shapes {
+                for to in &shapes {
+                    for i in 0..=60 {
+                        let (s, _) = from.status_morph(*to, i as f64 / 60.0, a);
+                        assert_eq!(s.x + s.w / 2.0, head, "@{dpi} frame {i}: {s:?}");
+                    }
+                }
+            }
+            // hovering a pill anywhere on it (its rounded ends too) never pushes the
+            // wider preview sideways; it may only move toward the pointer, up or down
+            let pill = shapes[1];
+            let preview = speech_bubble((180.0 * dpi, 40.0 * dpi), (12.0 * dpi, 7.0 * dpi), head, cat.1, cat.3, a, dpi, 1.0, 1.0);
+            let m = 3.0 * dpi;
+            for (px, py) in [(pill.x - m, pill.y - m), (pill.x + pill.w + m, pill.y + pill.h + m), (head, pill.y + pill.h / 2.0), (pill.x + 1.0, pill.y + 1.0)] {
+                let mut held = preview;
+                held.keep_pointer_inside((px, py), a);
+                assert_eq!(held.x, preview.x, "@{dpi} pointer {px},{py}");
+                assert!(held.sd(px, py) <= -(2.0 * dpi).ceil(), "@{dpi} pointer {px},{py} is on the glass");
+            }
+        }
+    }
 }
 
 #[test]
@@ -821,7 +869,8 @@ mod speech_render_tests {
         let (pad_x, pad_y) = ((12.0 * ui).round(), (7.0 * ui).round());
         let area = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
         let sh = speech_bubble((m.w as f64, m.h as f64), (pad_x, pad_y), 600.0, 500.0, 60.0, area, ui, 1.0, 1.0);
-        let (tx, ty) = (sh.x + pad_x, sh.y + pad_y);
+        // where the app puts the words: centred in the glass, on whole pixels (BubbleInk::paint)
+        let (tx, ty) = ((sh.x + (sh.w - m.w as f64) / 2.0).round(), (sh.y + (sh.h - m.h as f64) / 2.0).round());
         let ink: Vec<(i32, i32)> = (0..m.h).flat_map(|y| (0..m.w).map(move |x| (x, y))).filter(|&(x, y)| m.cov[(y * m.w + x) as usize] > 60).collect();
         let (x0, x1) = (ink.iter().map(|p| p.0).min().unwrap() as f64, ink.iter().map(|p| p.0).max().unwrap() as f64 + 1.0);
         let (y0, y1) = (ink.iter().map(|p| p.1).min().unwrap() as f64, ink.iter().map(|p| p.1).max().unwrap() as f64 + 1.0);

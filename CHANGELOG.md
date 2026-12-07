@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Luna's speech bubble stays centred.** Status changes and Chat resizing no longer
+  nudge the bubble sideways. Hovering a reply preview still makes room for the pointer.
 - **See what a widget can do before adding it.** The gallery lists its abilities, and one
   that contacts websites is added with **Allow and add**. Its Settings card can **Allow**
   new sites or **Revoke internet access**.
