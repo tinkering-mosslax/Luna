@@ -28,7 +28,7 @@ const boxes = {
   page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
 
   lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + config.rs', lines: ['startup, settings and shortcuts;', 'warms the panel; numbers showings'] },
-  agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals,', 'Open chats (agent/acp.rs)'] },
+  agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals, Open chats;', 'checks showing on panel chat switch'] },
   host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and errors by bubble;', 'granted HTTPS and browser links'] },
   kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages; reads', 'their animations; recycles deleted'] },
   package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'checks the selected download'] },

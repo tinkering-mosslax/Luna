@@ -70,7 +70,8 @@ draws.
   generation ID so late output from a stopped run cannot be routed to a new run.
   Switching conversations does not stop the chat you left. Agent picker switches
   prefer the latest visited open chat for that agent and worktree; explicitly choosing
-  **New Conversation** bypasses that lookup. Saved entries retain visit order so
+  **New Conversation** bypasses that lookup. The project picker discards worktree
+  results superseded by a newer lookup. Saved entries retain visit order so
   resumable chats keep that preference across restarts. There is no fixed Luna limit
   on open chats; normal system and provider limits still apply.
 - The native status uses aggregate agent state. `anyWorking` (any chat busy and not
@@ -94,8 +95,12 @@ draws.
   timed replies behind **Needs OK**. Reading or removing a chat also removes its
   queued notice. After the last request is handled, multiple remaining replies can be
   shown together instead of replaying the backlog. A timed click carries an exact ID
-  through the open request and `show_chat`. The lingering pill opens one unread chat
-  directly or opens an unread-only picker for multiple chats. A stale click on a
+  through the open request and `show_chat`. Reply, working-dots and approval panel
+  navigation carry the native showing number. The agent checks that the showing is
+  still live after taking its chat lock, before changing the selected conversation.
+  The renderer ignores older showing numbers and coalesces duplicate openings only
+  for the same mode and showing. The lingering pill opens one unread chat directly
+  or opens an unread-only picker for multiple chats. A stale click on a
   missing or unlisted chat shows a message instead of switching to another transcript.
   While the pointer is on a native status pill, the glass and its hit area stay
   under the pointer as the preview reflows. Only the content crossfades.
