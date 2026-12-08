@@ -108,6 +108,10 @@ draws.
 
 ## What survives a restart
 
+Interactive Settings edits commit the primary file before publishing the updated state
+or clearing preferences for permanently removed shortcuts. If the primary save fails,
+the edit is rejected. A backup failure after the primary commits is logged separately.
+
 | State | Owner | Persistence |
 | --- | --- | --- |
 | Selected conversation and **Open chats** entries | [`config.rs`](../src-tauri/src/config.rs), `Config.last` and `Config.open_chats` | `%APPDATA%\luna\config.json`. An entry stores its selection (including agent, worktree and provider conversation ID), display title, and whether it has an unread reply. At startup that unread state goes to the cat too, so the dot on her **Chat** bubble returns without waiting for a chat event. |
