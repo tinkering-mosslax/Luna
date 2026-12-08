@@ -700,7 +700,7 @@ impl Agent {
         self.emit_reset(g);
     }
 
-    /// The most recently visited open conversation that's still working outside the focused transcript.
+    /// The most recently visited open conversation working outside the displayed transcript.
     #[cfg(any(windows, test))]
     pub fn working_chat(&self) -> Option<u64> {
         lock(&self.inner).working_target()
@@ -709,11 +709,17 @@ impl Agent {
     /// Show an open chat by its id. Restored entries open only when selected.
     #[cfg(test)]
     pub fn show_chat(self: &Arc<Self>, chat: u64) -> Result<Snapshot, String> {
-        self.show_chat_for(chat, false)
+        self.show_chat_for(chat, false, || true)
     }
 
-    pub fn show_chat_for(self: &Arc<Self>, chat: u64, notice: bool) -> Result<Snapshot, String> {
+    pub fn show_chat_for(self: &Arc<Self>, chat: u64, notice: bool, still_current: impl FnOnce() -> bool) -> Result<Snapshot, String> {
         let mut g = lock(&self.inner);
+        // Check after acquiring the chat lock so time spent waiting for it cannot
+        // turn a superseded notice into a persisted selection. Don't hold the
+        // panel lock across selection, storage, or event delivery.
+        if !still_current() {
+            return Err("That panel is no longer open.".into());
+        }
         if !g.chats.get(&chat).is_some_and(|entry| !notice || entry.listed) {
             return Err(CLOSED.into());
         }
@@ -2253,9 +2259,21 @@ mod outbox_tests {
             other
         };
         let shown = a.snapshot().chat;
-        assert!(a.show_chat_for(other, true).is_err());
-        assert!(a.show_chat_for(other + 1, true).is_err());
+        assert!(a.show_chat_for(other, true, || true).is_err());
+        assert!(a.show_chat_for(other + 1, true, || true).is_err());
         assert_eq!(a.snapshot().chat, shown);
+    }
+
+    #[test]
+    fn a_superseded_showing_does_not_select_a_valid_chat() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let sel = Selection { agent: "pi".into(), worktree: "w".into(), ..Default::default() };
+        let target = a.select(Selection { conversation: "first".into(), ..sel.clone() });
+        let current = a.select(Selection { conversation: "second".into(), ..sel });
+        assert!(a.show_chat_for(target.chat, true, || false).is_err());
+        assert_eq!(a.snapshot().chat, current.chat);
+        assert_eq!(a.show_chat_for(target.chat, true, || true).unwrap().chat, target.chat);
     }
 
     #[test]

@@ -30,6 +30,11 @@ const UI = path.join(__dirname, '..', '..', 'ui');
           { path: here.project, name: 'Mosslax' },
           { path: 'F:/Code/Notes', name: 'Notes' },
         ].filter((p) => !hidden.includes(p.path)) };
+        if (cmd === 'get_worktrees' && window.__delayWorktrees) {
+          return new Promise(resolve => {
+            window.__worktreeReplies[args.path] = () => resolve([{ path: args.path, name: args.path }]);
+          });
+        }
         if (cmd === 'select') {
           const { selection } = args;
           if (args.resume && selection.agent === 'pi') {
@@ -192,6 +197,25 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.locator('.select-list .opt').filter({ hasText: 'New Conversation' }).click();
   await closed();
   check('choosing New Conversation does not request resume', !(await calls('select')).at(-1)?.resume && !(await texts()).length, await texts());
+
+  await p.reload();
+  await p.locator('#bubble.live').waitFor();
+  await p.evaluate(() => {
+    window.__delayWorktrees = true;
+    window.__worktreeReplies = {};
+    const project = document.getElementById('sel-project');
+    for (const path of ['F:/Code/Notes', 'F:/Tinkering/Mosslax']) {
+      project.value = path;
+      project.dispatchEvent(new Event('change'));
+    }
+    window.__worktreeReplies['F:/Tinkering/Mosslax']();
+  });
+  await p.waitForFunction(() => window.__calls.some(([cmd]) => cmd === 'select'));
+  await p.evaluate(() => window.__worktreeReplies['F:/Code/Notes']());
+  await p.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  const selections = await calls('select');
+  check('a late project lookup cannot select an old worktree', selections.length === 1 &&
+    selections[0].selection.worktree === here.worktree, selections);
 
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));

@@ -26,6 +26,10 @@ const setup = `
     if (cmd === 'get_snapshot') return snapshot(1);
     if (cmd === 'show_chat') {
       if (args.notice && args.chat === 99) throw new Error('Chat unavailable');
+      if (flags.has('replace') && args.notice) {
+        if (args.showing === 10) return new Promise((_, reject) => { window.__rejectFirst = reject; });
+        return snapshot(args.chat);
+      }
       return snapshot(args.chat);
     }
     if (cmd === 'mark_read' && args.chat != null) chats[args.chat - 1].unread = false;
@@ -48,7 +52,7 @@ const setup = `
         <script src="chat.js"></script>`) });
     });
     const transcript = id => p.locator('#bubble.live #messages').getByText('Transcript ' + id, { exact: true }).waitFor();
-    const emit = mode => p.evaluate(m => window.__emit('bubble-show', { mode: m }), mode);
+    const emit = (mode, showing) => p.evaluate(payload => window.__emit('bubble-show', payload), { mode, showing });
     const calls = cmd => p.evaluate(c => window.__calls.filter(([name]) => name === c).map(([, args]) => args), cmd);
     const targets = async cmd => (await calls(cmd)).map(args => args.chat);
     const input = p.locator('#input');
@@ -90,6 +94,21 @@ const setup = `
     assert.deepEqual(await targets('show_chat'), [2]);
     assert.deepEqual([...new Set(await targets('mark_read'))], [2]);
     console.log('PASS prewarmed Reply opens a restored unread chat and marks only it read');
+
+    await p.goto('https://luna.test/chat.html?warm&replace');
+    await p.waitForFunction(() => window.__ready);
+    await emit('reply:2', 10);
+    await p.waitForFunction(() => typeof window.__rejectFirst === 'function');
+    await emit('reply:2', 10); // Same showing: don't issue a second command.
+    await emit('reply:2', 11); // New showing: do not wait for the old command.
+    await p.waitForFunction(() => window.__calls.some(([name, args]) => name === 'show_chat' && args.showing === 11), null, { timeout: 3000 });
+    await transcript(2);
+    await p.evaluate(() => window.__rejectFirst(new Error('That panel is no longer open.')));
+    await emit('reply:3', 10); // A late event must not replace showing 11 either.
+    assert.deepEqual((await calls('show_chat')).map(({ chat, showing }) => [chat, showing]), [[2, 10], [2, 11]]);
+    assert.deepEqual([...new Set(await targets('mark_read'))], [2]);
+    assert.equal(await p.getByText('That chat is no longer available.').count(), 0);
+    console.log('PASS a newer showing of the same Reply replaces a delayed request');
 
     await p.goto('https://luna.test/chat.html?mode=reply:3');
     await transcript(3);

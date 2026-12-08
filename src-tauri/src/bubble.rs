@@ -288,6 +288,12 @@ pub(crate) fn current_showing() -> u64 {
     panel().showing
 }
 
+/// A notice may select a chat only for the live native showing that requested it.
+pub(crate) fn is_live_showing(showing: u64) -> bool {
+    let p = panel();
+    p.showing == showing && !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// What the page needs to show `mode` at once, gathered here rather than asked for after it
 /// arrives, so every panel opens the same quick way: a widget's details, or the settings.
 fn prepared(app: &AppHandle, mode: &str) -> serde_json::Value {
@@ -579,10 +585,13 @@ mod tests {
         // closing it, while the next click opens it again: that close is let go
         let Opening::Show { showing: second, was_tucked: false } = begin_opening("chat", t) else { panic!("second opening") };
         assert!(second > first);
+        assert!(!is_live_showing(first));
+        assert!(is_live_showing(second));
         assert_eq!(end_showing(Some(first)), None, "a stale close is ignored");
         assert!(!PREWARMED.load(std::sync::atomic::Ordering::SeqCst), "the newer showing stays out");
         // the latest one's own close tucks it away
         assert_eq!(end_showing(Some(second)), Some(true));
+        assert!(!is_live_showing(second));
         assert!(PREWARMED.load(std::sync::atomic::Ordering::SeqCst));
         // and a close Luna asks for herself always counts (once)
         assert_eq!(end_showing(None), Some(false));

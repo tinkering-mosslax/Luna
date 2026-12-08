@@ -597,8 +597,8 @@ fn select(agent: State<SharedAgent>, selection: Selection, resume: Option<bool>)
 
 /// Show one of the open chats (the one you leave carries on).
 #[tauri::command]
-fn show_chat(agent: State<SharedAgent>, chat: u64, notice: Option<bool>) -> R<Snapshot> {
-    agent.show_chat_for(chat, notice.unwrap_or(false))
+fn show_chat(agent: State<SharedAgent>, chat: u64, notice: Option<bool>, showing: Option<u64>) -> R<Snapshot> {
+    agent.show_chat_for(chat, notice.unwrap_or(false), || showing.is_none_or(bubble::is_live_showing))
 }
 
 /// Remove a picker entry and replace it with a blank chat if it was selected.

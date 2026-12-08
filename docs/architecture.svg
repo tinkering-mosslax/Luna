@@ -67,8 +67,8 @@
 <text x="484" y="161" font-size="12" fill="#626269">warms the panel; numbers showings</text>
 <rect x="470" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs</text>
-<text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals,</text>
-<text x="484" y="273" font-size="12" fill="#626269">Open chats (agent/acp.rs)</text>
+<text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals, Open chats;</text>
+<text x="484" y="273" font-size="12" fill="#626269">checks showing on panel chat switch</text>
 <rect x="470" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="355" font-size="14" font-weight="700" fill="#1c1c21">widget_host.rs + widget_net.rs</text>
 <text x="484" y="370" font-size="12" fill="#626269">file, preferences and errors by bubble;</text>

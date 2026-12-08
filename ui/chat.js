@@ -781,7 +781,7 @@
   }
   async function switchChat(id, notice = false, request = panelRequest) {
     try {
-      const snap = await invoke("show_chat", notice ? { chat: id, notice } : { chat: id });
+      const snap = await invoke("show_chat", notice ? { chat: id, notice, showing: showingNow } : { chat: id });
       if (request !== panelRequest) return false;
       if (snap.chat !== chatId) await useSnapshot(snap);
       if (request !== panelRequest) return false;
@@ -826,7 +826,7 @@
   // the pickers show the project, worktree, agent and conversation of the chat on screen
   async function showWhere() {
     renderProjects();
-    await loadWorktrees();
+    if (!(await loadWorktrees())) return;
     if (sel.worktree && !worktrees.some((w) => w.path === sel.worktree)) {
       worktrees.push({ path: sel.worktree, name: lastPart(sel.worktree) });
       renderWorktrees();
@@ -878,9 +878,15 @@
     renderProjects();
   }
 
+  let worktreeRequest = 0;
   async function loadWorktrees() {
-    worktrees = sel.project ? await invoke("get_worktrees", { path: sel.project }) : [];
+    const request = ++worktreeRequest;
+    const project = sel.project;
+    const next = project ? await invoke("get_worktrees", { path: project }) : [];
+    if (request !== worktreeRequest || sel.project !== project) return false;
+    worktrees = next;
     renderWorktrees();
+    return true;
   }
 
   async function loadConversations() {
@@ -904,12 +910,15 @@
 
   els.project.addEventListener("change", async () => {
     sel.project = els.project.value;
-    await loadWorktrees();
+    const request = worktreeRequest + 1;
+    if (!(await loadWorktrees())) return;
     sel.worktree = worktrees[0] ? worktrees[0].path : "";
     renderWorktrees();
     sel.conversation = "";
+    const selection = { ...sel };
     await loadConversations();
-    await applySelection();
+    if (request !== worktreeRequest || sel.project !== selection.project || sel.worktree !== selection.worktree || sel.agent !== selection.agent || sel.conversation !== selection.conversation) return;
+    await applySelection(selection);
   });
   els.worktree.addEventListener("change", async () => {
     sel.worktree = els.worktree.value;
@@ -4358,7 +4367,7 @@
     const asking = mode === "approve" && !pendingAsks().length && openChats.find((c) => c.waitingForYou && c.id !== chatId);
     if (asking) {
       try {
-        const snap = await invoke("show_chat", { chat: asking.id });
+        const snap = await invoke("show_chat", { chat: asking.id, showing: showingNow });
         if (request !== panelRequest) return;
         if (snap.chat !== chatId) await useSnapshot(snap);
       } catch (_) {}
@@ -4422,19 +4431,21 @@
   let opening = null;
   const SLOW_MS = 120;
   async function showBubble(p) {
-    if (p.showing != null) showingNow = p.showing;
-    if (opening && opening === (p.mode || "chat") && !closing) return;
-    const request = ++panelRequest;
+    if (p.showing != null && showingNow != null && p.showing < showingNow) return;
+    const showing = p.showing ?? showingNow;
     const mode = p.mode || "chat";
+    if (!closing && opening?.mode === mode && opening.showing === showing) return;
+    showingNow = showing;
+    const request = ++panelRequest;
     const began = performance.now(), sent = p.at;
-    opening = mode;
-    const done = () => { if (request === panelRequest) opening = null; };
+    const attempt = { mode, showing };
+    opening = attempt;
     try {
       // Chat, replies and approvals need the restored session. Settings and widgets don't.
       if (chatStartup && !/^(?:settings(?::update)?|widget:\d+(?::signed-in)?)$/.test(mode)) await chatStartup;
       if (request === panelRequest) await showMode(p, request, mode, began, sent);
     } finally {
-      done();
+      if (opening === attempt) opening = null;
     }
   }
   async function showMode(p, request, mode, began, sent) {
@@ -4495,7 +4506,7 @@
   const showListener = listen("bubble-show", (e) => {
     const request = e.payload || {};
     if (readyToShow) return showBubble(request);
-    earlyShow = request;
+    if (request.showing == null || (earlyShow?.showing ?? -1) <= request.showing) earlyShow = request;
   });
   $("btn-back").addEventListener("click", goBackToLuna);
 
