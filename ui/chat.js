@@ -1766,7 +1766,14 @@
   // a click on the clear space around the bubble (it can land there before the window
   // starts letting clicks through) is a click outside it too
   document.addEventListener("pointerdown", (e) => {
-    if (!bubbleEl.contains(e.target) && !(openList && openList.list.contains(e.target))) closeBubble();
+    if (bubbleEl.contains(e.target) || (openList && openList.list.contains(e.target))) return;
+    // The opening clip can route a click on the panel's final footprint to
+    // the host instead of its control. That's not an outside click.
+    if (bubbleEl.classList.contains("pop")) {
+      const { left, right, top, bottom } = glassEl.getBoundingClientRect();
+      if (e.clientX >= left && e.clientX < right && e.clientY >= top && e.clientY < bottom) return;
+    }
+    closeBubble();
   });
 
   $("btn-new").addEventListener("click", async () => {
