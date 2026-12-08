@@ -43,6 +43,11 @@ The suite reports a pass only if the script exits successfully and ends with
   a site's volume write is blocked immediately, before an event can repair it, and
   checks new playback and media replacement. It also checks reload and restart using
   a persistent Chromium profile, not live YouTube Music or WebView2.
+- `music-timing.js` tests the real injected bridge against simulated media events, and the
+  bubble clock with a controlled Chromium clock. It checks buffering, playback rate, small
+  position corrections, stale reports, and paused seeks. It also simulates both orders
+  of a track change: the new title before timing and the new timing before the title.
+  It does not contact YouTube or verify that the live player exposes the same interface.
 - `search.js` checks the solid search surface and that choosing a result closes the
   picker and shows the destination.
 - `theme.js` checks the contrast of secondary labels and destructive actions over

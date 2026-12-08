@@ -56,7 +56,7 @@
 <rect x="30" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="243" font-size="14" font-weight="700" fill="#1c1c21">Chat and Settings</text>
 <text x="44" y="258" font-size="12" fill="#626269">ui/chat.js, chat.html, chat.css</text>
-<text x="44" y="273" font-size="12" fill="#626269">one WebView panel beside her</text>
+<text x="44" y="273" font-size="12" fill="#626269">one WebView; sampled media clock</text>
 <rect x="30" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="355" font-size="14" font-weight="700" fill="#1c1c21">Widget page</text>
 <text x="44" y="370" font-size="12" fill="#626269">a kind's view.html in a sealed</text>

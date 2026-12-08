@@ -536,11 +536,53 @@ pub const BRIDGE: &str = r#"
     const best = links.sort((a, b) => parseInt((b.sizes && b.sizes.value) || 0) - parseInt((a.sizes && a.sizes.value) || 0))[0];
     return best ? best.href : location.origin + "/favicon.ico";
   };
+  let lastTrackClock = null;
+  function musicTrack(md) {
+    if (!keepVolume) return null;
+    const player = [document.getElementById("movie_player"), document.querySelector("ytmusic-player-bar")?.playerApi_]
+      .find((p) => typeof p?.getVideoData === "function" && typeof p.getPlayerResponse === "function");
+    if (!player) return null;
+    // Media Session metadata, the player response, and playback can switch at different
+    // times. Use the site's video ID to match the response before showing its length.
+    try {
+      const id = player.getVideoData()?.video_id;
+      const details = player.getPlayerResponse()?.videoDetails;
+      const measured = Number(player.getDuration?.());
+      const position = Number(player.getCurrentTime?.());
+      const playback = player.getPlayerState?.();
+      const playing = playback === 1 || playback === 3;
+      if (!id || details?.videoId !== id) return { timingPending: true, advancing: false, t: 0, dur: 0 };
+      const length = Number(details.lengthSeconds);
+      const live = details.isLive === true;
+      // A different video with the same length can still be on the previous clock.
+      const old = lastTrackClock;
+      const oldClock = old && old.id !== id && Math.abs(old.dur - measured) < 0.1 && position > 2 && position >= old.t - 0.5;
+      const knownLength = Number.isFinite(length) && length > 0;
+      const matched = Number.isFinite(position) && position >= 0 && !oldClock &&
+        (live || (knownLength && Math.abs(measured - length) <= 2 && position <= measured + 0.1));
+      if (matched) lastTrackClock = { id, t: position, dur: measured };
+      const sameTitle = !!md && md.title === details.title;
+      return {
+        title: details.title || md?.title || "",
+        artist: (sameTitle && md.artist) || details.author || "",
+        album: sameTitle ? md.album : "",
+        art: (sameTitle && biggest(md.artwork)?.src) || details.thumbnail?.thumbnails?.at(-1)?.url || "",
+        playing,
+        timingPending: !matched,
+        advancing: matched && playback === 1,
+        t: matched ? position : 0,
+        dur: live ? 0 : matched ? measured : knownLength ? length : 0,
+      };
+    } catch (_) {
+      return { timingPending: true, advancing: false, t: 0, dur: 0 };
+    }
+  }
   function state() {
     const m = media();
     const md = navigator.mediaSession && navigator.mediaSession.metadata;
-    const playing = m ? !m.paused : navigator.mediaSession && navigator.mediaSession.playbackState === "playing";
-    const has = !!(md && md.title) || !!m;
+    const playing = m ? !m.paused && !m.ended : navigator.mediaSession && navigator.mediaSession.playbackState === "playing";
+    const track = musicTrack(md);
+    const has = !!(md && md.title) || !!m || !!track?.title;
     return {
       title: document.title,
       site: location.hostname,
@@ -555,11 +597,15 @@ pub const BRIDGE: &str = r#"
         album: (md && md.album) || "",
         art: md && biggest(md.artwork) ? biggest(md.artwork).src : "",
         playing: !!playing,
+        // Play/Pause reflects playback intent. The clock only runs when the media can advance.
+        advancing: !!(playing && m && !m.seeking && m.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA),
+        rate: m ? m.playbackRate : 1,
         t: m ? m.currentTime : 0,
         dur: m && isFinite(m.duration) ? m.duration : 0,
         volume: preferredVolume ?? (m ? (m.muted ? 0 : m.volume) : 1),
         canPrev: !!handlers.previoustrack,
         canNext: !!handlers.nexttrack,
+        ...track,
       } : null,
     };
   }
@@ -570,7 +616,8 @@ pub const BRIDGE: &str = r#"
     const key = JSON.stringify(s);
     if (!force && key === last) return;
     last = key;
-    invoke("widget_state", { label: ID, state: s });
+    // Stamp after deduplicating: the timestamp alone should not make an event a new state.
+    invoke("widget_state", { label: ID, state: { ...s, sampledAt: Date.now() } });
   }
   function act(action, value) {
     const m = media();
@@ -728,7 +775,7 @@ pub const BRIDGE: &str = r#"
       }, true);
     }
   }
-  for (const ev of ["play", "pause", "ended", "loadedmetadata", "volumechange", "seeked"]) {
+  for (const ev of ["play", "playing", "waiting", "pause", "ended", "emptied", "loadedmetadata", "durationchange", "volumechange", "seeking", "seeked", "ratechange"]) {
     document.addEventListener(ev, () => report(), true);
   }
   addEventListener("load", () => { report(true); setTimeout(sendIcon, 1500); });

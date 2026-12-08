@@ -24,7 +24,7 @@ const groups = [
 
 const boxes = {
   luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget animations; Win32'] },
-  panel: { col: 'screen', row: 1, title: 'Chat and Settings', lines: ['ui/chat.js, chat.html, chat.css', 'one WebView panel beside her'] },
+  panel: { col: 'screen', row: 1, title: 'Chat and Settings', lines: ['ui/chat.js, chat.html, chat.css', 'one WebView; sampled media clock'] },
   page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
 
   lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + config.rs', lines: ['startup, settings and shortcuts;', 'numbered panel openings and closes'] },
