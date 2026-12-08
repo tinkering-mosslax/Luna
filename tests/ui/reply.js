@@ -136,6 +136,16 @@ const setup = `
     await transcript(2);
     assert.deepEqual(await targets('mark_read'), [1, null, 2]);
     console.log('PASS Settings and Needs OK do not count as reading the selected chat');
+    await p.evaluate(() => {
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event('focus'));
+    });
+    const view = await p.evaluate(() => window.__calls.filter(([cmd]) => cmd === 'mark_read').at(-1)[1]);
+    assert.deepEqual(view, { chat: null, transcript: 2 });
+    await emit('settings');
+    await p.locator('#settings').waitFor();
+    assert.deepEqual(await p.evaluate(() => window.__calls.filter(([cmd]) => cmd === 'mark_read').at(-1)[1]), { chat: null, transcript: null });
+    console.log('PASS displayed transcript survives focus loss but not Settings');
     console.log('ALL PASS');
   } finally {
     await b.close();

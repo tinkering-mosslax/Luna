@@ -250,6 +250,8 @@ pub struct Inner {
     pub chat_open: bool,
     /// The transcript the focused bubble is actually showing, not its selected chat behind a panel.
     pub visible_chat: Option<u64>,
+    /// The transcript on screen, regardless of keyboard focus (for the working shortcut).
+    pub transcript_chat: Option<u64>,
     /// When Luna's own agent last wrote to each conversation (ms), so a change she made
     /// herself is never mistaken for Orca's.
     own_writes: HashMap<String, u64>,
@@ -332,6 +334,7 @@ impl Inner {
         self.next_visit += 1;
         self.chats.get_mut(&id).unwrap().last_shown = self.next_visit;
         self.visible_chat = self.visible_chat.filter(|chat| *chat == id);
+        self.transcript_chat = self.transcript_chat.filter(|chat| *chat == id);
         self.shown = id;
         self.cur = id;
     }
@@ -350,7 +353,7 @@ impl Inner {
 
     fn working_target(&self) -> Option<u64> {
         self.chats.iter()
-            .filter(|&(&id, chat)| Some(id) != self.visible_chat && chat.listed && chat.busy && !chat.waiting_for_you())
+            .filter(|&(&id, chat)| Some(id) != self.transcript_chat && chat.listed && chat.busy && !chat.waiting_for_you())
             .max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
     }
 
@@ -439,6 +442,7 @@ impl Agent {
                 next_id: 1,
                 chat_open: false,
                 visible_chat: None,
+                transcript_chat: None,
                 own_writes: HashMap::new(),
                 chats,
                 next_chat,
@@ -825,11 +829,16 @@ impl Agent {
         snapshot(&lock(&self.inner))
     }
 
-    /// The focused transcript has been shown, or lost visibility (`None`).
-    pub fn mark_read(&self, chat: Option<u64>) {
+    /// Losing native focus must not change which transcript is showing.
+    pub fn clear_read_focus(&self) {
+        lock(&self.inner).visible_chat = None;
+    }
+
+    pub fn mark_read(&self, chat: Option<u64>, transcript: Option<u64>) {
         let mut g = lock(&self.inner);
         let had_dots = g.working_elsewhere();
-        g.visible_chat = chat.filter(|id| *id == g.shown);
+        g.transcript_chat = transcript.filter(|id| *id == g.shown);
+        g.visible_chat = chat.filter(|id| Some(*id) == g.transcript_chat);
         g.leave();
         let read = g.seen() && g.unread;
         if read {
@@ -2144,14 +2153,14 @@ mod outbox_tests {
         assert!(g.chat_list().iter().all(|c| c.unread), "both restored as unread");
         // closed bubble: marking read does nothing
         drop(g);
-        a.mark_read(None);
+        a.mark_read(None, None);
         g = lock(&a.inner);
         assert!(g.chats[&g.shown].unread);
         // chat on screen: the shown one clears, the other stays unread and is saved so
         g.chat_open = true;
         let shown = g.shown;
         drop(g);
-        a.mark_read(Some(shown));
+        a.mark_read(Some(shown), Some(shown));
         let g = lock(&a.inner);
         let saved = g.saved_open_chats();
         assert!(!saved.iter().find(|c| c.selection.conversation == "c1").unwrap().unread);
@@ -2202,17 +2211,22 @@ mod outbox_tests {
         }
         assert_eq!(a.snapshot().chat, idle.chat);
         assert_eq!(a.working_chat(), Some(first.chat), "prefer last visit, not last created or last open");
-        a.mark_read(Some(idle.chat));
+        a.mark_read(Some(idle.chat), Some(idle.chat));
         assert!(a.snapshot().working_elsewhere, "work is available beside an idle chat");
         a.show_chat(first.chat).unwrap();
-        a.mark_read(Some(first.chat));
+        a.mark_read(Some(first.chat), Some(first.chat));
         assert!(a.snapshot().working_elsewhere, "keep the shortcut when both the focused chat and another chat are working");
         assert_eq!(a.working_chat(), Some(second.chat), "skip the focused transcript at click time too");
         lock(&a.inner).chats.get_mut(&second.chat).unwrap().busy = false;
         assert!(!a.snapshot().working_elsewhere, "hide the shortcut when only the focused chat is working");
         assert_eq!(a.working_chat(), None);
-        a.mark_read(None);
-        assert!(a.snapshot().working_elsewhere, "the shortcut returns when the transcript is no longer focused");
+        a.clear_read_focus();
+        assert_eq!(a.working_chat(), None, "native focus loss doesn't hide the transcript");
+        a.mark_read(None, Some(first.chat));
+        assert!(!a.snapshot().working_elsewhere, "no second set of dots under the visible chat");
+        assert_eq!(a.working_chat(), None);
+        a.mark_read(None, None);
+        assert!(a.snapshot().working_elsewhere, "the shortcut returns when the transcript is tucked away or covered");
         assert_eq!(a.working_chat(), Some(first.chat));
         lock(&a.inner).chats.get_mut(&second.chat).unwrap().busy = true;
         // A blank chat isn't listed once you leave it; open a fresh idle chat.

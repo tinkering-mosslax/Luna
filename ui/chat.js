@@ -1359,15 +1359,17 @@
     updateNote();
     takeSize();
   });
-  // The backend must know whether this is a focused transcript, not just a visible window.
-  const chatView = () => shown && !closing && !panelChanging && chatInFront()
-    && !pickerOpen() && document.hasFocus() ? (chatId ?? null) : null;
-  let reportedChat = null;
+  // Desktop working dots depend on what is shown; read receipts also need focus.
+  const transcriptView = () => shown && !closing && !panelChanging && chatInFront()
+    && !pickerOpen() ? (chatId ?? null) : null;
+  const chatView = () => document.hasFocus() ? transcriptView() : null;
+  let reportedChat = null, reportedTranscript = null;
   function reportChatView(force = false) {
-    const chat = chatView();
-    if (!force && chat === reportedChat) return;
+    const chat = chatView(), transcript = transcriptView();
+    if (!force && chat === reportedChat && transcript === reportedTranscript) return;
     reportedChat = chat;
-    invoke("mark_read", { chat }).catch(() => {});
+    reportedTranscript = transcript;
+    invoke("mark_read", { chat, transcript }).catch(() => {});
   }
   window.addEventListener("focus", () => reportChatView(chatView() != null));
 

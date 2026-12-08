@@ -47,7 +47,7 @@ const boxes = {
 // sits on that run, clear of the rows); `both`: it goes both ways.
 const arrows = [
   { from: 'luna', to: 'lib', label: 'menu, status', both: true },
-  { from: 'panel', to: 'lib', label: 'show, tuck, commands', toAt: 0.75, both: true },
+  { from: 'panel', to: 'lib', label: 'show, tuck, transcript', toAt: 0.75, both: true },
   { from: 'page', to: 'panel', label: 'luna.* bridge', fromSide: 'top', toSide: 'bottom', both: true },
   { from: 'lib', to: 'config', label: 'save, load', both: true },
   { from: 'agent', to: 'agents', label: 'prompts, replies', both: true },

@@ -269,6 +269,7 @@ fn hide_bubble(app: &AppHandle, showing: Option<u64>) -> bool {
         let mut g = lock(&agent.inner);
         g.chat_open = false;
         g.visible_chat = None;
+        g.transcript_chat = None;
         agent.emit_status(&g);
         drop(g);
         sync_cat_chat_open(&app, false);
@@ -636,11 +637,11 @@ fn answer_question(agent: State<SharedAgent>, chat: Option<u64>, id: String, ans
 }
 
 #[tauri::command]
-fn mark_read(app: AppHandle, agent: State<SharedAgent>, chat: Option<u64>) {
-    let chat = chat.filter(|_| app.get_webview_window("chat").is_some_and(|w| {
-        w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
-    }));
-    agent.mark_read(chat);
+fn mark_read(app: AppHandle, agent: State<SharedAgent>, chat: Option<u64>, transcript: Option<u64>) {
+    let window = app.get_webview_window("chat").filter(|w| w.is_visible().unwrap_or(false));
+    let transcript = transcript.filter(|_| window.is_some());
+    let chat = chat.filter(|_| window.is_some_and(|w| w.is_focused().unwrap_or(false)));
+    agent.mark_read(chat, transcript);
 }
 
 #[tauri::command]
