@@ -1,6 +1,6 @@
 # Luna changelog
 
-## Unreleased
+## 0.1.8
 
 - **Bubbles open in the right place.** They no longer pop out on Luna's old side, open
   twice on a double click, or disappear because an earlier close arrived late. Settings
