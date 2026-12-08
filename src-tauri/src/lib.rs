@@ -678,7 +678,8 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         restart_agent = new_cfg.claude_permission_mode != g.cfg.claude_permission_mode
             || new_cfg.claude_path != g.cfg.claude_path
             || new_cfg.pi_path != g.cfg.pi_path;
-        // a widget bubble deleted for good (in neither list now) forgets its preferences
+        config::persist(&new_cfg).map_err(|e| format!("Settings not saved: {e}"))?;
+        // A widget bubble deleted for good forgets its preferences after the commit.
         let bubbles = |c: &Config| c.shortcuts.iter().chain(&c.archived_shortcuts)
             .filter(|s| !s.kind.is_empty()).map(|s| (s.kind.clone(), s.target.clone())).collect::<std::collections::HashSet<_>>();
         if let Some(root) = config::config_dir() {
@@ -689,7 +690,6 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
             }
         }
         g.cfg = new_cfg;
-        config::save(&g.cfg);
     }
     if restart_agent {
         // New permission mode / program path takes effect on each chat's next message.
