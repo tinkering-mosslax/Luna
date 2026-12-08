@@ -10,6 +10,8 @@
   The first entrance waits until the window is visible. If Windows misses frames,
   the bubble resumes its entrance instead of jumping straight to fully open, including
   when reopened after sitting idle.
+- **No duplicate working dots.** Luna doesn't show desktop dots for the conversation
+  already on screen, even when it loses keyboard focus.
 - **Opening a website's full page lets its bubble finish closing first.**
 - **Bubbles open in the right place.** They no longer pop out on Luna's old side, open
   twice on a double click, or disappear because an earlier close arrived late. Settings

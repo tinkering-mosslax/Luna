@@ -477,7 +477,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
     let app2 = app.clone();
     win.on_window_event(move |e| {
         if let WindowEvent::Focused(false) = e {
-            app2.state::<SharedAgent>().mark_read(None);
+            app2.state::<SharedAgent>().clear_read_focus();
         }
         if let WindowEvent::Destroyed = e {
             PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -486,6 +486,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
             let was_open = g.chat_open;
             g.chat_open = false;
             g.visible_chat = None;
+            g.transcript_chat = None;
             agent.emit_status(&g);
             drop(g);
             if was_open {

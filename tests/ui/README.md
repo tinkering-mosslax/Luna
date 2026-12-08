@@ -28,7 +28,8 @@ The suite reports a pass only if the script exits successfully and ends with
   targets, and cold and prewarmed views. It also checks that drafts and attachments
   stay with their chat and that Settings and Needs OK do not report a transcript as
   read. It simulates the native open request rather than clicking the Win32 pill.
-  It also checks navigation from a working-dots request. Rust tests cover target
+  It also checks working-dots navigation and that an unfocused transcript stays
+  displayed for working dots without being marked read. Rust tests cover target
   selection by visit order, agent-switch restoration, and pause, grouping and
   removal in the native reply queue.
 - `update-navigation.js` simulates the native update request for cold, prewarmed,
