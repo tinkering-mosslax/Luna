@@ -35,6 +35,9 @@ draws.
   one and a typed draft survives. It costs one WebView's memory while idle. The window is
   only built again if it was lost (the stuck-start fallback above, or a page that never
   answers a close).
+- **Native following.** One follower owns the shared panel's anchor and hit-testing
+  updates. It resets its local placement state for each showing instead of spawning
+  overlapping followers when the panel is quickly tucked and reopened.
 - **Each showing is numbered.** Every opening gets the next number under one small lock in
   `bubble.rs` (`Panel`), held only while deciding and never across a window call. It travels
   in `bubble-show` (`showing`), or `__LUNA_SHOWING` for a window built visibly. The page
