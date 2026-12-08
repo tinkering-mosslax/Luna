@@ -1,5 +1,12 @@
 # Luna changelog
 
+## 0.1.9
+
+- Clicking inside a widget while it opens no longer dismisses it. Rapidly reopening a panel keeps its position and click handling consistent.
+- Reply, working-dots, and approval requests from superseded panel showings no longer switch the selected chat. Late project lookups no longer select an old worktree.
+- Settings changes are applied only after the primary save succeeds, so a rejected save also leaves widget preferences intact.
+- Only checklist saves trigger an immediate reminder scan. Periodic scans are unchanged.
+
 ## 0.1.8
 
 - **YouTube Music's timer follows playback.** It holds while buffering, respects playback
