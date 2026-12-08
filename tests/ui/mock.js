@@ -25,7 +25,7 @@
         default: return null;
       }
     } },
-    event: { listen: async (ev, f) => { (listeners[ev] = listeners[ev] || []).push(f); return () => {}; } },
+    event: { emit: async (ev, payload) => (window.__emitted = window.__emitted || []).push([ev, payload]), listen: async (ev, f) => { (listeners[ev] = listeners[ev] || []).push(f); return () => {}; } },
     window: { getCurrentWindow: () => ({ close: () => (window.__closed = true) }) },
   };
 })();

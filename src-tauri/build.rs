@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "back_to_menu",
     "show_luna_menu",
     "tuck_away",
+    "note_slow_open",
     "get_projects",
     "get_worktrees",
     "get_agents",

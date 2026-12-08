@@ -45,6 +45,10 @@
   let repliesOnly = false;
   let panelChanging = false;
   let panelRequest = 0; // Only the latest navigation may show a panel.
+  // Which showing of the bubble this is (Luna numbers each one): closing says which showing
+  // it closes, so a close already on its way when you opened it again is let go.
+  let showingNow = window.__LUNA_SHOWING ?? null;
+  const tuck = (command = "tuck_away", showing = showingNow) => invoke(command, { showing });
   let noteTimer = null;
   const itemByRow = new WeakMap();
 
@@ -1532,9 +1536,17 @@
   // Which side of Luna the bubble sits on, and where her head is (the tail points there).
   // Luna carries its window with her in the same frame she moves; the bubble sits in the
   // middle of it, so all that changes here is the tail (near a screen edge) and the room.
-  let crossing = null;
-  function setAnchor(a) {
+  let crossing = null, crossingTimers = [];
+  function setAnchor(a, immediate = !shown) {
     if (!a) return;
+    // out of sight (opening, or tucked away): straight there, and any crossing on its way
+    // is called off, so it never pops out on her old side and then jumps
+    if (immediate) {
+      crossingTimers.forEach(clearTimeout);
+      crossingTimers = [];
+      crossing = null;
+      bubbleEl.classList.remove("away", "back");
+    }
     if (crossing) return void (crossing = a); // mid-way to her other side: the latest counts
     const place = (a) => {
       stageEl.dataset.side = a.side;
@@ -1545,16 +1557,16 @@
       lastRegion = "";
       scheduleRegion(); // (it says which side it's laid out for: the window follows that)
     };
-    if (shown && stageEl.dataset.side && stageEl.dataset.side !== a.side && !reduced.matches) {
+    if (!immediate && stageEl.dataset.side && stageEl.dataset.side !== a.side && !reduced.matches) {
       // carried where there's no room on this side: it fades, goes to her other side out of
       // sight (its window moves only once it's laid out there), and fades back in
       crossing = a;
       bubbleEl.classList.add("away");
-      setTimeout(() => {
+      crossingTimers = [setTimeout(() => {
         place(crossing);
         crossing = null;
-        setTimeout(() => bubbleEl.classList.replace("away", "back"), 70);
-      }, 110);
+        crossingTimers = [setTimeout(() => bubbleEl.classList.replace("away", "back"), 70)];
+      }, 110)];
     } else place(a);
   }
   setAnchor(window.__LUNA_ANCHOR || { side: "above", tail: window.innerWidth / 2 });
@@ -1713,9 +1725,10 @@
     reportChatView();
     closeList();
     hideCommands();
+    const showing = showingNow;
     sinkIntoLuna("closing", null, () => {
       shown = false;
-      invoke("tuck_away").catch(() => win.close());
+      tuck("tuck_away", showing).catch(() => win.close());
     });
   }
   // The browser's own right-click menu (Paste in the message box, say) is a window of its
@@ -3103,9 +3116,10 @@
     const body = els.settings.querySelector(".sheet-body");
     body.scrollTop = body.scrollHeight;
   }
-  async function openSettings(toVersion, request) {
+  // `prefs`: the settings Luna sent with the opening (then nothing is waited for)
+  async function openSettings(toVersion, request, prefs = null) {
     const version = invoke("update_info").catch(() => null);
-    const prefs = await invoke("get_settings");
+    prefs = prefs || await invoke("get_settings");
     const info = toVersion ? await version : null;
     if (request !== panelRequest) return;
     settings = prefs;
@@ -3547,13 +3561,18 @@
     els.widget.hidden = true;
     useSize("bubble");
   }
-  async function openWidget(index, justSignedIn, request) {
+  // `ready`: what Luna sent with the opening (its details, or why it can't open), so the
+  // bubble pops straight away; asked for only when it wasn't sent
+  async function openWidget(index, justSignedIn, request, ready = null) {
     closeWidget();
-    let info;
-    try {
-      info = await invoke("widget_info", { index });
-    } catch (e) {
-      info = { name: "", widget: { kind: "missing" }, error: String(e) };
+    let info = ready?.widget;
+    if (ready?.widgetError) info = { name: "", widget: { kind: "missing" }, error: String(ready.widgetError) };
+    if (!info) {
+      try {
+        info = await invoke("widget_info", { index });
+      } catch (e) {
+        info = { name: "", widget: { kind: "missing" }, error: String(e) };
+      }
     }
     if (request !== panelRequest) return;
     const warm = parked?.frame?.isConnected ? parked : null;
@@ -4189,13 +4208,15 @@
       invoke("widget_launch", { index }).catch(() => {});
       return closeBubble();
     }
+    const request = ++panelRequest, showing = showingNow;
     closing = true;
     reportChatView();
     bubbleEl.classList.add("settle");
     setTimeout(async () => {
+      if (request !== panelRequest) return;
       shown = false;
-      await invoke("tuck_away").catch(() => {});
-      invoke("widget_page", { index }).catch((e) => showNote(String(e), 5000));
+      await tuck("tuck_away", showing).catch(() => {});
+      if (request === panelRequest) invoke("widget_page", { index }).catch((e) => showNote(String(e), 5000));
     }, reduced.matches ? 0 : 330);
   }
   $("btn-widget-open").addEventListener("click", openPage);
@@ -4231,19 +4252,20 @@
     closeBubbleMenu();
     // one continuous motion: the bubble sinks into Luna, and as it reaches her, her
     // bubbles start popping out, so there's never a gap with nothing on screen
+    const showing = showingNow;
     sinkIntoLuna(
       "settle",
       () => invoke("show_luna_menu").catch(() => {}),
       () => {
         shown = false;
-        invoke("back_to_menu").catch(() => win.close());
+        tuck("back_to_menu", showing).catch(() => win.close());
       }
     );
   };
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
-  async function present(mode, toVersion = false, request = ++panelRequest) {
+  async function present(mode, toVersion = false, request = ++panelRequest, ready = null) {
     panelChanging = true;
     closeBubbleMenu();
     reportChatView();
@@ -4275,12 +4297,12 @@
     } else if (mode === "settings") {
       settingsFromMenu = true;
       bubbleEl.classList.add("solo");
-      await openSettings(toVersion, request);
+      await openSettings(toVersion, request, ready?.settings);
     } else if (w) {
       settingsFromMenu = false;
       bubbleEl.classList.add("solo");
       els.settings.hidden = true;
-      await openWidget(Number(w[1]), !!w[2], request);
+      await openWidget(Number(w[1]), !!w[2], request, ready);
     } else {
       settingsFromMenu = false;
       bubbleEl.classList.remove("solo");
@@ -4309,9 +4331,25 @@
   });
   let readyToShow = false;
   let earlyShow = null;
+  // the showing on its way out of Luna, until it has popped (the same one asked for again
+  // meanwhile is the same click: it isn't started over)
+  let opening = null;
+  const SLOW_MS = 120;
   async function showBubble(p) {
+    if (p.showing != null) showingNow = p.showing;
+    if (opening && opening === (p.mode || "chat") && !closing) return;
     const request = ++panelRequest;
-    let mode = p.mode || "chat";
+    const mode = p.mode || "chat";
+    const began = performance.now(), sent = p.at;
+    opening = mode;
+    const done = () => { if (request === panelRequest) opening = null; };
+    try {
+      await showMode(p, request, mode, began, sent);
+    } finally {
+      done();
+    }
+  }
+  async function showMode(p, request, mode, began, sent) {
     const toVersion = mode === "settings:update";
     if (toVersion) mode = "settings";
     const reply = /^reply(?::(\d+))?$/.exec(mode);
@@ -4325,7 +4363,7 @@
         if (shown && bubbleEl.classList.contains("live")) showNote("That chat is no longer available.");
         else {
           shown = false;
-          invoke("tuck_away").catch(() => {});
+          tuck().catch(() => {});
         }
         return;
       }
@@ -4347,11 +4385,22 @@
       } else if (toVersion) showVersionSection();
       return;
     }
+    // where Luna is now, before it counts as shown: it lays out there at once (never on her
+    // old side first)
+    if (p.anchor) setAnchor(p.anchor, !shown || closing);
     closing = false;
     shown = true;
-    if (p.anchor) setAnchor(p.anchor);
-    await present(mode, toVersion, request);
+    const before = performance.now();
+    await present(mode, toVersion, request, p.ready);
     if (request !== panelRequest) return;
+    // how long from her click to its first frame on screen: only slow ones are noted
+    requestAnimationFrame(() => {
+      const now = performance.now(), total = sent ? Date.now() - sent : now - began;
+      if (total > SLOW_MS) {
+        const steps = `to the page ${Math.max(0, Math.round(total - (now - began)))} ms, getting ready ${Math.round(before - began)} ms, laying out ${Math.round(now - before)} ms${p.ready ? "" : ", not prepared"}`;
+        invoke("note_slow_open", { mode, ms: Math.round(total), steps }).catch(() => {});
+      }
+    });
     if (mode === "chat" && !sel.project) setPicker(true);
     takeDropped();
   }

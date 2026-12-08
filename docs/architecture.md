@@ -29,6 +29,23 @@ draws.
   one and a typed draft survives. It costs one WebView's memory while idle. The window is
   only built again if it was lost (the stuck-start fallback above, or a page that never
   answers a close).
+- **Each showing is numbered.** Every opening gets the next number under one small lock in
+  `bubble.rs` (`Panel`), held only while deciding and never across a window call. It travels
+  in `bubble-show` (`showing`), or `__LUNA_SHOWING` for a window built visibly. The page
+  closes with that number (`tuck_away` and `back_to_menu` take `showing`). If a newer
+  showing began after the page started closing, Luna ignores that close, so a reopen
+  within a close never ends up hidden. The 900 ms fallback that closes a stuck page only
+  fires if no newer showing began. Repeated clicks are one opening: the same panel asked
+  for again within 400 ms while it's out is dropped in Rust, and the page doesn't start
+  over a showing of the same panel already under way.
+- **Every panel opens the same quick way.** `open_bubble` sends what the panel needs with
+  `bubble-show` (`ready`: a widget's details or why it can't open, or the settings), so
+  the page pops it without a round trip first. The anchor is applied before the page
+  counts as shown, so a reopen after Luna moved lays out on her new side from its first
+  frame. A side-crossing still in progress from before is cancelled. A warmed bubble
+  moved onto a screen with other scaling is refitted before it's shown. An opening that
+  takes more than 120 ms from the click to its first frame is noted in `luna.log` with
+  its steps (`note_slow_open`), as is a close that was let go.
 - **Drawing while unfocused.** A click elsewhere moves the focus to another app before
   the closing motion plays. `BROWSER_ARGS` in `lib.rs` turns off WebView2's occlusion
   tracking and renderer backgrounding so the see-through, always-on-top window keeps

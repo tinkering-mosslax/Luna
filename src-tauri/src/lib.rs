@@ -235,22 +235,36 @@ fn open_link(url: String) -> R<()> {
 /// "Back" from the chat or Settings: the bubble (which has already tucked itself away)
 /// is hidden, kept warm for coming back, and Luna's menu returns.
 #[tauri::command]
-fn back_to_menu(app: AppHandle) {
-    tuck_away(app.clone());
-    #[cfg(windows)]
-    if let Some(n) = native_cat(&app) {
-        n.show_menu();
+fn back_to_menu(app: AppHandle, showing: Option<u64>) {
+    // (opened again meanwhile: that showing stays, and her menu stays in)
+    if hide_bubble(&app, showing) {
+        #[cfg(windows)]
+        if let Some(n) = native_cat(&app) {
+            n.show_menu();
+        }
     }
 }
 
 /// You clicked outside the chat or Settings: it has tucked itself into Luna. Hide it, kept
 /// for as long as Luna runs, so every opening is the same quick one (and a draft survives).
 #[tauri::command]
-fn tuck_away(app: AppHandle) {
-    let Some(w) = app.get_webview_window("chat") else { return };
+fn tuck_away(app: AppHandle, showing: Option<u64>) {
+    hide_bubble(&app, showing);
+}
+
+/// Tuck the bubble away for the showing the page closed (see `bubble::end_showing`). False
+/// if a newer showing began meanwhile: then nothing changes.
+fn hide_bubble(app: &AppHandle, showing: Option<u64>) -> bool {
+    let Some(w) = app.get_webview_window("chat") else { return false };
+    // (decided in one step: an opening can't slip in between the check and the tuck)
+    let Some(tucking) = bubble::end_showing(showing) else {
+        util::log("A close from an earlier showing of the bubble was ignored (it was opened again)");
+        return false;
+    };
     let _ = w.hide();
     let _ = w.set_ignore_cursor_events(false);
-    if !PREWARMED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if tucking {
+        let app = app.clone();
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
         g.chat_open = false;
@@ -263,6 +277,15 @@ fn tuck_away(app: AppHandle) {
             n.attach_bubble(0, (0, 0));
         }
     }
+    true
+}
+
+/// The page saying an opening took longer than it should: kept in her log (with the steps
+/// it took), so a slow one can be found later. Only slow ones are reported.
+#[tauri::command]
+fn note_slow_open(mode: String, ms: u64, steps: String) {
+    let clip = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
+    util::log(&format!("slow opening: {} took {ms} ms ({})", clip(&mode, 40), clip(&steps, 200)));
 }
 
 /// Bring Luna's menu out (the chat is on its way back into her).
@@ -1028,6 +1051,7 @@ pub fn run() {
             back_to_menu,
             show_luna_menu,
             tuck_away,
+            note_slow_open,
             get_projects,
             get_worktrees,
             get_agents,

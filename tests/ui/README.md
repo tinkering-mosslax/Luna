@@ -104,6 +104,12 @@ The suite reports a pass only if the script exits successfully and ends with
 - Tests that measure motion wait for it rather than a fixed delay, so a busy machine
   doesn't fail them: `player-size.js`, `carry.js` and `tidy.js` wait for the size, tail
   or scroll to settle, and `sink.js` times the closing against the motion's own end.
+- `opening.js` checks opening: a reopen after Luna moved lays out on her new side from
+  its first frame (no fade across, no jump). Settings and widgets open from what Luna sends,
+  without waiting. The same panel asked for twice at once is prepared and popped once.
+  Closing and Back send the showing number they close. Reopening during a Website's
+  closing animation cancels that delayed handoff. `LUNA_REPORT=1` lists every check that
+  fails rather than stopping, to see what an older build gets wrong.
 - `resize.js` checks intermediate sizes, lack of overshoot, and the final size;
   limits on per-frame movement account for elapsed time.
 - `tabs.js` checks default time order, manual moves and persistence across an iframe reload
