@@ -23,11 +23,14 @@ The suite reports a pass only if the script exits successfully and ends with
 - `open-chats.js` checks switching, chat-specific actions, work continuing in the
   background, project removal, the list staying visible when empty, and reopening after
   removing the current chat and leaving via Back or an outside click. It also checks
-  that agent switching requests resume while **New Conversation** starts fresh.
+  that agent switching requests resume while **New Conversation** starts fresh,
+  and that a delayed project lookup cannot select a worktree from the previous project.
 - `reply.js` checks exact timed replies, single and multiple lingering replies, stale
   targets, and cold and prewarmed views. It also checks that drafts and attachments
   stay with their chat and that Settings and Needs OK do not report a transcript as
-  read. It simulates the native open request rather than clicking the Win32 pill.
+  read. It delays a Reply request to check that a newer showing can open the same
+  target without waiting and that a late older showing is ignored. It simulates
+  native open requests rather than clicking the Win32 pill.
   It also checks working-dots navigation and that an unfocused transcript stays
   displayed for working dots without being marked read. Rust tests cover target
   selection by visit order, agent-switch restoration, and pause, grouping and
