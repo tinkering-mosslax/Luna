@@ -55,8 +55,12 @@ keys within the menu, and return focus to the opener on Esc.
 Native status bubbles use a roughly 220 ms changeover between dots, labels and
 reply previews. The same glass surface stays visible and clickable as it resizes.
 It makes room for the incoming words before crossfading the unscaled content, then
-settles to the new size. A hovered preview fits to the pointer's entry point once
-per hover, not to every pointer movement. Windows' reduced-motion setting skips
+settles to the new size. Dots, labels and previews share one centre over Luna's
+resting position (an even width on whole pixels), so nothing steps sideways when one
+replaces another or during the changeover. A hovered preview fits to the pointer's
+entry point once per hover, not to every pointer movement: it moves up or down to take
+the pointer, and sideways only if the pointer is beyond its side. The carried chat is
+likewise kept to an even width centred on her. Windows' reduced-motion setting skips
 the changeover.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from

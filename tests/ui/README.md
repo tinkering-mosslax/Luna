@@ -36,7 +36,8 @@ The suite reports a pass only if the script exits successfully and ends with
   **Get version …** button opens the release link, and a delayed update request cannot
   replace a newer Chat request. Rust tests also check that an interrupted notice waits
   for a clear moment and is acknowledged once. Rust geometry tests check dot
-  centering, pointer coverage and space for both labels during the native changeover;
+  centering, a shared centre (no sideways step) for dots, labels and previews in every
+  changeover frame, pointer coverage and space for both labels during the native changeover;
   actual Windows hover, timing feel and announcement clicks still need a desktop check.
 - `music-volume.js` exercises the real site bridge on a synthetic page. It checks that
   a site's volume write is blocked immediately, before an event can repair it, and
@@ -61,6 +62,8 @@ The suite reports a pass only if the script exits successfully and ends with
   confirmation.
 - `widget-permissions.js` checks the permission and version summaries, consent and
   revocation, and last-error cards with mocked Tauri commands.
+- `steady.js` checks that the chat stays centred on Luna at odd and even widths and
+  display scales, in every frame while its width changes.
 - `local-host.js` is mandatory in CI. It uses a small fixture under `tests/ui/fixtures/`
   to test the shared sandbox, file bridge, tabs, and recovery after a missing kind. It
   also checks that the project picker opens without an Orca action; that a kind's

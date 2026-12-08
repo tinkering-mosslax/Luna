@@ -1470,7 +1470,9 @@
   let fullH = 0, laidW = "";
   function applyH() {
     // its width (in the middle of its window, which Luna keeps on her) and where the tail is
-    const bw = Math.round(W || wantW());
+    // (an even width in an even window: centred exactly on her, so it never steps a
+    // pixel sideways as its width changes)
+    const bw = 2 * Math.round((W || wantW()) / 2);
     const left = Math.round((window.innerWidth - bw) / 2);
     const tx = Math.max(28, Math.min(bw - 28, (anchor.tail || window.innerWidth / 2) - left));
     const laid = `${bw},${left},${tx}`;
