@@ -58,10 +58,18 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
         if (showing === 2) {
           await stalled.evaluate(() => window.__emit('bubble-close', {}));
           await stalled.waitForFunction(() => window.__calls.some(([cmd]) => cmd === 'tuck_away'));
+          await stalled.evaluate(() => {
+            window.__lunaVisibility = 'hidden';
+            window.__emit('bubble-show', { mode: 'chat', showing: 2 });
+          });
+          await stalled.waitForSelector('#bubble.instant', { state: 'attached' });
+          await stalled.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          assert.equal(await stalled.locator('#bubble.live').count(), 0, 'reopen waits while the window is hidden');
         }
         const after = await stalled.evaluate(showing => new Promise(resolve => {
           window.__lunaVisibility = 'visible';
-          window.__emit('bubble-show', { mode: 'chat', showing });
+          document.dispatchEvent(new Event('visibilitychange'));
+          if (showing === 1) window.__emit('bubble-show', { mode: 'chat', showing });
           const bubble = document.getElementById('bubble');
           const sample = () => {
             const before = bubble.getAnimations().find(a => a.animationName === 'morph-in');
@@ -70,12 +78,13 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
             while (performance.now() < until) {}
             requestAnimationFrame(() => {
               const morph = bubble.getAnimations().find(a => a.animationName === 'morph-in');
-              resolve({ opening: bubble.classList.contains('pop'), time: morph?.currentTime });
+              resolve({ opening: bubble.classList.contains('pop'), time: morph?.currentTime, duration: morph?.effect.getComputedTiming().endTime });
             });
           };
           requestAnimationFrame(sample);
         }), showing);
         assert(after.opening && after.time >= 0 && after.time < 200, JSON.stringify({ showing, ...after }));
+        assert.equal(after.duration, 700, 'same nominal entrance duration on first open and reopen');
         await stalled.waitForFunction(() => document.querySelector('#bubble.live:not(.pop)'));
       }
     } finally { await stalled.close(); }

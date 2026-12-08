@@ -35,7 +35,7 @@ parts that work like it change with it.
    fades and moves by whole pixels. The chat opens by its outline growing out of Luna (a
    small rounded tab at the tail expanding to the full panel, on a no-bounce spring) and
    closes back into her the same way, a little quicker. Every panel (chat, Settings, a
-   widget) opens with the same motion (`--bubble-open-time`, 0.5 s) and closes with the same
+   widget) opens with the same motion (`--bubble-open-time`, 0.7 s) and closes with the same
    sink (0.42 s), whether you press Back, click elsewhere, or open the full page from an
    embedded website panel. Its window hides when that motion has ended (`sinkIntoLuna`
    in `chat.js`), not on a fixed timer that can cut the animation short.
@@ -66,12 +66,13 @@ the changeover.
 
 When a panel reopens, it lays out on Luna's current side before it appears, even if
 an earlier close or side-crossing was still in progress. A panel that is already
-visible still fades across when Luna carries it to the other side. On first opening,
-the visible WebView gets one transparent frame before the entrance animation starts.
-That keeps the beginning of the motion from running behind the hidden native window.
-The entrance uses the same half-second keyframes, but advances by at most 34 ms per
-rendered frame. A long frame gap on startup or after idle can still delay the opening,
-but it cannot consume the rest of the motion at once. Reduced motion still reveals
+visible still fades across when Luna carries it to the other side. On every opening,
+the WebView waits for visibility and a transparent frame before starting the entrance.
+It can wait one more frame when the renderer resumes with a long gap.
+The entrance uses the same keyframes, but advances by at most 34 ms per
+frame. After a missed frame, the entrance can recover a small amount of time gradually
+on subsequent frames. A long stall can still delay the opening, but it cannot consume the
+rest of the motion at once. Reduced motion still reveals
 the panel without the entrance.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from

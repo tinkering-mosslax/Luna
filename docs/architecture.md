@@ -28,7 +28,7 @@ draws.
   queued (`FirstBubble::Warming`). The shell keeps the original click time for diagnostics
   and falls back to a visible build if the shell has not responded after 5 seconds.
   Before sending the opening, the host shows the still-transparent WebView at its anchor.
-  The first animated entrance waits for a visible renderer frame and checks that it is still
+  Every animated entrance waits for a visible renderer frame and checks that it is still
   the latest request. Reduced motion skips the entrance. Hovering never creates a window.
 - **Tucking away.** Closing a panel (Back, a click elsewhere, or Esc) hides the
   window and keeps it, ready, for as long as Luna runs, so every opening is the same quick

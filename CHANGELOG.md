@@ -9,7 +9,7 @@
   startup scans, and Chat checks the saved worktree while projects are being discovered.
   The first entrance waits until the window is visible. If Windows misses frames,
   the bubble resumes its entrance instead of jumping straight to fully open, including
-  when reopened after sitting idle.
+  when reopened after sitting idle. The entrance takes 0.7 seconds at its normal pace.
 - **No duplicate working dots.** Luna doesn't show desktop dots for the conversation
   already on screen, even when it loses keyboard focus.
 - **Opening a website's full page lets its bubble finish closing first.**

@@ -21,8 +21,9 @@ for (const t of tests) {
   if (!ok) failed++;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${t}`);
   if (!ok) {
-    const lines = out.split(/\r?\n/).filter((line) => /^(FAIL|SOME FAILED)|Error|ETIMEDOUT/.test(line));
-    console.log(lines.length ? lines.slice(0, 5).map((line) => '    ' + line).join('\n') : '    No passing summary');
+    // Keep the failing locator and call log, not just Playwright's error type.
+    const lines = out.trimEnd().split(/\r?\n/);
+    console.log(out.trim() ? lines.slice(-60).map((line) => '    ' + line).join('\n') : '    No passing summary');
   }
 }
 console.log(failed ? `${failed} of ${tests.length} failed` : `${tests.length} passed${includeOptional ? ' (including standalone To-do)' : ' (core only)'}`);

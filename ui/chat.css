@@ -215,7 +215,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop {
   /* one opening for every panel (chat, Settings, widgets); closing (0.42 s) stays quicker */
-  --bubble-open-time: 0.5s;
+  --bubble-open-time: 0.7s;
   animation: morph-in var(--bubble-open-time) var(--apple) both, fade-in 0.14s var(--enter) both;
 }
 /* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */

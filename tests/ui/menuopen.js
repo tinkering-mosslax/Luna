@@ -62,7 +62,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));
   await p.waitForFunction(() => window.__openDurations.length === 2);
   const durations = await p.evaluate(() => window.__openDurations);
-  check('Chat and Settings use one opening duration', durations.every((duration) => duration === '0.5s'), durations);
+  check('Chat and Settings use one opening duration', durations.every((duration) => duration === '0.7s'), durations);
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');
   fs.unlinkSync(page);
