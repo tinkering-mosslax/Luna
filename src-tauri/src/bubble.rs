@@ -117,16 +117,34 @@ pub(crate) fn emit_anchor(app: &AppHandle) {
 
 /// While the bubble is open: keep it on Luna, and let clicks fall through the see-through
 /// part of its window (only the bubble itself takes the mouse).
-pub(crate) fn start_follower(app: &AppHandle) {
+fn start_follower(app: &AppHandle) {
+    static FOLLOWER: std::sync::Once = std::sync::Once::new();
     let app = app.clone();
-    std::thread::spawn(move || {
+    FOLLOWER.call_once(move || { std::thread::spawn(move || {
         let mut placed = None;
         let mut last_scale = 0.0;
         #[allow(unused_mut, unused_variables)]
         let mut ignoring = false;
-        while let Some(w) = app.get_webview_window("chat") {
-            if PREWARMED.load(std::sync::atomic::Ordering::SeqCst) {
-                break; // hidden: nothing to follow (it restarts when shown)
+        let mut last_showing = None;
+        while !QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+            let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) else {
+                std::thread::park_timeout(Duration::from_millis(80));
+                continue;
+            };
+            let showing = current_showing();
+            if last_showing != Some(showing) {
+                last_showing = Some(showing);
+                placed = None;
+                last_scale = 0.0;
+                // Tucking restores normal mouse input; reconcile even if the tuck
+                // and reopen both happened between follower polls.
+                #[cfg(windows)]
+                {
+                    if ignoring {
+                        let _ = w.set_ignore_cursor_events(false);
+                    }
+                    ignoring = false;
+                }
             }
             // moved onto a screen with other scaling: keep the bubble exactly the same size
             let sc = w.scale_factor().unwrap_or(1.0);
@@ -162,7 +180,7 @@ pub(crate) fn start_follower(app: &AppHandle) {
             }
             std::thread::sleep(Duration::from_millis(16));
         }
-        *BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        });
     });
 }
 
