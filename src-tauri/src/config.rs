@@ -378,25 +378,47 @@ pub fn load() -> Config {
 }
 
 pub fn save(cfg: &Config) {
-    let path = config_path();
+    if let Err(e) = persist(cfg) {
+        crate::util::log(&format!("Settings not saved: {e}"));
+    }
+}
+
+/// Commit the primary settings file before callers publish a new in-memory config.
+pub(crate) fn persist(cfg: &Config) -> Result<(), String> {
+    persist_at(cfg, &config_path(), &backup_path())
+}
+
+fn persist_at(cfg: &Config, path: &Path, backup: &Path) -> Result<(), String> {
     // Never overwrite settings we could not parse and put aside.
-    if path.symlink_metadata().is_ok() && std::fs::read_to_string(&path).ok()
+    if path.symlink_metadata().is_ok() && std::fs::read_to_string(path).ok()
         .and_then(|s| serde_json::from_str::<Config>(&s).ok()).is_none() {
-        crate::util::log("Settings not saved: the existing file cannot be read as Luna settings.");
-        return;
+        return Err("The existing file cannot be read as Luna settings.".into());
     }
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    if let Ok(s) = serde_json::to_string_pretty(cfg) {
-        // whole or not at all, then the same as the last good copy
-        match crate::util::write_atomic(&path, s.as_bytes()) {
-            Ok(()) => if let Err(e) = crate::util::write_atomic(&backup_path(), s.as_bytes()) {
-                crate::util::log(&format!("Settings backup not saved: {e}"));
-            },
-            Err(e) => crate::util::log(&format!("Settings not saved: {e}")),
-        }
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())?;
+    // The primary has committed. A backup error must not roll back memory alone.
+    if let Err(e) = crate::util::write_atomic(backup, text.as_bytes()) {
+        crate::util::log(&format!("Settings backup not saved: {e}"));
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn rejected_primary_save_leaves_existing_files_alone() {
+    let dir = std::env::temp_dir().join(format!("luna-rejected-save-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let primary = dir.join("config.json");
+    let backup = dir.join("config.backup.json");
+    std::fs::write(&primary, "damaged").unwrap();
+    std::fs::write(&backup, "previous backup").unwrap();
+    assert!(persist_at(&Config::default(), &primary, &backup).is_err());
+    assert_eq!(std::fs::read_to_string(&primary).unwrap(), "damaged");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "previous backup");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 // ---------- Start with Windows ----------
