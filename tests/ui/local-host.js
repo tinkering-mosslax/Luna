@@ -84,6 +84,16 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
     assert.equal(await text.inputValue(), '- [ ] One');
     await frame.locator('.tabs.marked > #first').waitFor();
     await p.locator('#bubble.live').waitFor();
+    const duringOpen = await p.evaluate(() => {
+      const bubble = document.getElementById('bubble');
+      if (!bubble.classList.contains('pop')) return null;
+      const box = bubble.querySelector('.glass').getBoundingClientRect();
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true,
+        clientX: (box.left + box.right) / 2, clientY: (box.top + box.bottom) / 2 }));
+      return !bubble.classList.contains('closing');
+    });
+    assert.equal(duringOpen, true, 'a host-routed press inside the opening footprint must not close it');
+    await p.locator('#bubble.live:not(.pop)').waitFor();
     await frame.locator('#second').press('Enter');
     await frame.locator('.tabs.marked > button[aria-selected="true"]#second').waitFor();
     await text.fill('- [x] One');
