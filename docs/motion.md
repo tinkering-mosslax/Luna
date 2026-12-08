@@ -73,7 +73,8 @@ The entrance uses the same keyframes, but advances by at most 34 ms per
 frame. After a missed frame, the entrance can recover a small amount of time gradually
 on subsequent frames. A long stall can still delay the opening, but it cannot consume the
 rest of the motion at once. Reduced motion still reveals
-the panel without the entrance.
+the panel without the entrance. A press inside the glass footprint during the entrance
+is not an outside click, even if the animation clip routes it to the host.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically
