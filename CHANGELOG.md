@@ -2,6 +2,9 @@
 
 ## 0.1.8
 
+- **YouTube Music's timer follows playback.** It holds while buffering, respects playback
+  speed, and follows small seeks. When a song changes, the player waits for its own
+  timing instead of showing the previous song's numbers.
 - **Bubbles open in the right place.** They no longer pop out on Luna's old side, open
   twice on a double click, or disappear because an earlier close arrived late. Settings
   and widgets receive their initial information with the opening when it's ready.

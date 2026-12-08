@@ -3540,8 +3540,10 @@
   };
   let widget = null; // { index, info, player? }
   let widgetPoll = 0, widgetTick = 0, seeking = false, lastVolumeSent = 0;
-  // what's playing, and when we heard (the time runs on smoothly in between)
-  let playing = null, playingAt = 0;
+  // Position samples come from the media page. Animate between polls, but don't
+  // keep guessing if the page stops reporting (the visible panel polls once a second).
+  const MAX_MEDIA_SAMPLE_AGE = 1500;
+  let playing = null, playingAt = 0, playingStamped = false, shownSecond = -1;
 
   // A kind page that asked to be kept (`luna.keepWarm`) is parked out of sight, paused,
   // instead of being thrown away, so its bubble opens with its content already drawn. Only
@@ -3552,6 +3554,8 @@
     clearInterval(widgetPoll);
     cancelAnimationFrame(widgetTick);
     widgetPoll = widgetTick = 0;
+    seeking = false;
+    shownSecond = -1;
     if (widget?.keepWarm && widget.frame?.isConnected) {
       pauseKind(widget);
       if (parked !== widget) dropParked();
@@ -3624,14 +3628,14 @@
     if (!widget) return;
     if (!onItsSite(state)) state = null;
     widget.info.state = state || null;
-    const next = state && state.media ? { ...state.media } : null;
-    // the same song, still going, and within a second of where we have it: keep our clock
-    // (the page's reports lag a little; following each one would nudge the time back)
-    if (next && playing && next.title === playing.title && next.playing && playing.playing && Math.abs(next.t - currentTime()) < 1.2) {
-      next.t = currentTime();
-    }
-    playing = next;
-    playingAt = performance.now();
+    playing = state?.media ? { ...state.media } : null;
+    playingStamped = Number.isFinite(state?.sampledAt);
+    const age = playingStamped ? Math.max(0, Date.now() - state.sampledAt) : 0;
+    // A stale cached state can supply the title and last position while we ask for a
+    // fresh one, but we don't know what happened since it was taken.
+    const fresh = age <= MAX_MEDIA_SAMPLE_AGE;
+    if (playing && !fresh) playing.advancing = false;
+    playingAt = performance.now() - (fresh ? age : 0);
   }
   listen("widget-state", (e) => {
     const p = e.payload || {};
@@ -3680,8 +3684,10 @@
     $("w-play").addEventListener("click", () => {
       if (!playing) return;
       // answer at once; the page confirms a moment later
-      playing.playing = !playing.playing;
       playing.t = currentTime();
+      playing.playing = !playing.playing;
+      // The button answers at once. Wait for the media page to confirm it can advance.
+      playing.advancing = false;
       playingAt = performance.now();
       updatePlayer();
       act(playing.playing ? "play" : "pause");
@@ -3694,10 +3700,11 @@
     });
     seek.addEventListener("change", () => {
       seeking = false;
-      if (!playing) return;
+      if (!playing || playing.timingPending) return;
       playing.t = Number(seek.value);
       playingAt = performance.now();
-      act("seek", Number(seek.value));
+      tickTime();
+      act("seek", playing.t);
     });
     const vol = $("w-vol");
     vol.addEventListener("input", () => {
@@ -3746,7 +3753,14 @@
     widget.player = true;
     updatePlayer();
   }
-  const currentTime = () => (playing ? Math.min(playing.dur || Infinity, playing.t + (playing.playing ? (performance.now() - playingAt) / 1000 : 0)) : 0);
+  function currentTime() {
+    if (!playing) return 0;
+    const elapsed = Math.max(0, performance.now() - playingAt);
+    const rate = Number.isFinite(playing.rate) ? playing.rate : 1;
+    const advance = (playing.advancing ?? playing.playing)
+      ? Math.min(elapsed, playingStamped ? MAX_MEDIA_SAMPLE_AGE : Infinity) * rate / 1000 : 0;
+    return Math.max(0, Math.min(playing.dur || Infinity, playing.t + advance));
+  }
   // under the search: the site's suggestions, or its results (with their pictures)
   function renderFound(found) {
     const ul = $("w-found");
@@ -3880,9 +3894,17 @@
     $("w-prev").disabled = !(m && m.canPrev);
     $("w-next").disabled = !(m && m.canNext);
     const seek = $("w-seek");
-    seek.disabled = !(m && m.dur);
+    seek.disabled = !(m && m.dur) || m.timingPending;
     seek.max = Math.max(1, (m && m.dur) || 1);
-    $("w-dur").textContent = m ? (m.dur ? clock(m.dur) : "Live") : "";
+    $("w-dur").textContent = m ? (m.dur ? clock(m.dur) : m.timingPending ? "—" : "Live") : "";
+    if (m?.timingPending) {
+      // Never leave the previous song's progress visible under a new title.
+      seeking = false;
+      seek.value = 0;
+      fill(seek);
+      $("w-at").textContent = "—";
+      shownSecond = -1;
+    }
     const vol = $("w-vol");
     if (m && document.activeElement !== vol) {
       vol.value = m.volume;
@@ -3892,6 +3914,7 @@
       seek.value = 0;
       fill(seek);
       $("w-at").textContent = "";
+      shownSecond = -1;
     }
     tickTime();
   }
@@ -4042,9 +4065,8 @@
     };
     widgetTick = requestAnimationFrame(frame);
   }
-  let shownSecond = -1;
   function tickTime() {
-    if (!widget || !widget.player || !playing || seeking) return;
+    if (!widget || !widget.player || !playing || playing.timingPending || seeking) return;
     const seek = $("w-seek");
     if (!seek) return;
     const t = currentTime();
