@@ -7,7 +7,9 @@
   timing instead of showing the previous song's numbers.
 - **The first bubble opens sooner.** Settings and widgets no longer wait for Chat's
   startup scans, and Chat checks the saved worktree while projects are being discovered.
-  The first entrance waits until the window is visible so the animation does not run unseen.
+  The first entrance waits until the window is visible. If Windows misses frames,
+  the bubble resumes its entrance instead of jumping straight to fully open, including
+  when reopened after sitting idle.
 - **Opening a website's full page lets its bubble finish closing first.**
 - **Bubbles open in the right place.** They no longer pop out on Luna's old side, open
   twice on a double click, or disappear because an earlier close arrived late. Settings
