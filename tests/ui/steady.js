@@ -21,7 +21,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
         p.on('pageerror', (e) => errors.push(e.message));
         await p.goto('file://' + page);
         await p.waitForTimeout(700);
-        // drag a side out and back (both sides move together), sampling every frame
+        // Drag one side (both sides move together), sampling before, during and after.
         const grip = await p.$eval('.grip[data-edge="e"]', (e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
         const sample = () => p.evaluate(() => new Promise((done) => {
           const seen = [], t0 = performance.now();
@@ -35,9 +35,10 @@ const UI = path.join(__dirname, '..', '..', 'ui');
         const seen = await sample();
         await p.mouse.move(...grip);
         await p.mouse.down();
+        const dragging = sample();
         for (let i = 1; i <= 9; i++) await p.mouse.move(grip[0] + i * 3, grip[1]);
         await p.mouse.up();
-        seen.push(...await sample());
+        seen.push(...await dragging, ...await sample());
         for (const [left, w] of seen) {
           assert.strictEqual(left + w / 2, 340, `chat ${width} px @${scale}x: ${left} + ${w}/2 is off Luna's centre`);
         }
@@ -46,7 +47,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
         await p.context().close();
       }
     }
-    console.log('PASS the chat stays centred on her at every width, in every frame');
+    console.log('ALL PASS');
   } finally {
     await b.close();
     fs.rmSync(page, { force: true });
