@@ -108,7 +108,15 @@ The suite reports a pass only if the script exits successfully and ends with
   doesn't close the chat (the next click outside does).
 - Tests that measure motion wait for it rather than a fixed delay, so a busy machine
   doesn't fail them: `player-size.js`, `carry.js` and `tidy.js` wait for the size, tail
-  or scroll to settle, and `sink.js` times the closing against the motion's own end.
+  or scroll to settle, and `sink.js` checks the actual motion end for Back and the
+  embedded website's Open full page handoff.
+- `first-open.js` holds project discovery open while the shared WebView announces readiness.
+  It checks that Settings and a prepared widget show without it, the saved worktree query
+  starts in parallel, and a waiting Chat neither replaces the newer panel nor marks it read.
+- `first-motion.js` simulates delayed window visibility on repeated fresh loads. It checks
+  that Chat, Settings and widgets start exactly one entrance after visibility, even with
+  a duplicate open request, and that reduced motion skips opening and closing animations.
+  It does not measure native Windows paint timing.
 - `opening.js` checks opening: a reopen after Luna moved lays out on her new side from
   its first frame (no fade across, no jump). Settings and widgets open from what Luna sends,
   without waiting. The same panel asked for twice at once is prepared and popped once.

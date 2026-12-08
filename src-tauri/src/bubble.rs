@@ -311,7 +311,7 @@ fn prepared(app: &AppHandle, mode: &str) -> serde_json::Value {
 enum FirstBubble {
     #[default]
     Idle,
-    Warming { requested: Option<String> },
+    Warming { requested: Option<(String, u64)> },
 }
 static FIRST_BUBBLE: std::sync::Mutex<FirstBubble> = std::sync::Mutex::new(FirstBubble::Idle);
 
@@ -321,8 +321,8 @@ fn first_bubble() -> std::sync::MutexGuard<'static, FirstBubble> {
 
 fn finish_first_warmup(app: &AppHandle) {
     let state = std::mem::take(&mut *first_bubble());
-    if let FirstBubble::Warming { requested: Some(mode) } = state {
-        if let Err(e) = open_bubble(app, &mode) {
+    if let FirstBubble::Warming { requested: Some((mode, at)) } = state {
+        if let Err(e) = open_bubble_at(app, &mode, at) {
             util::log(&format!("Opening Luna's first bubble: {e}"));
         }
     }
@@ -342,7 +342,7 @@ pub(crate) fn warm_first_bubble(app: &AppHandle) {
     }
     *first_bubble() = FirstBubble::Warming { requested: None };
     PREWARMED.store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Err(e) = build_bubble(app, "chat", false) {
+    if let Err(e) = build_bubble(app, "chat", false, None) {
         PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
         util::log(&format!("Warming Luna's bubble: {e}"));
         finish_first_warmup(app);
@@ -350,11 +350,15 @@ pub(crate) fn warm_first_bubble(app: &AppHandle) {
 }
 
 pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
+    open_bubble_at(app, mode, util::now_ms())
+}
+
+fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
     if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
     if let FirstBubble::Warming { requested } = &mut *first_bubble() {
-        if requested.replace(mode.to_owned()).is_none() {
+        if requested.replace((mode.to_owned(), at)).is_none() {
             give_up_warming_later(app);
         }
         return Ok(());
@@ -365,7 +369,6 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
             Opening::Repeat => return Ok(()),
             Opening::Show { showing, was_tucked } => (showing, was_tucked),
         };
-        let at = util::now_ms();
         let ready = prepared(app, mode);
         if was_tucked {
             // the warmed-up bubble: put it on Luna (at this screen's scaling, before it shows,
@@ -382,8 +385,10 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
                 *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
                 a
             });
-            let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": anchor, "mode": mode, "showing": showing, "at": at, "ready": ready }));
+            // The page is still transparent; make the native window visible before
+            // telling its renderer to start the entrance.
             let _ = w.show();
+            let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": anchor, "mode": mode, "showing": showing, "at": at, "ready": ready }));
             let _ = w.set_focus();
             bubble_shown(app, &w);
             return Ok(());
@@ -397,7 +402,7 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
         return Ok(());
     }
     // Cold fallback (for example, after the idle view has been freed).
-    let w = build_bubble(app, mode, true)?;
+    let w = build_bubble(app, mode, true, Some(at))?;
     bubble_shown(app, &w);
     Ok(())
 }
@@ -421,7 +426,7 @@ fn give_up_warming_later(app: &AppHandle) {
     });
 }
 
-fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWindow, String> {
+fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> Result<WebviewWindow, String> {
     place_chat_afresh();
     let place = bubble_placement(app);
     *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = place.map(|p| p.2.key());
@@ -436,11 +441,12 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool) -> Result<WebviewWin
         current_showing()
     };
     let init = format!(
-        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_PREWARM = {}; window.__LUNA_SHOWING = {};",
+        "window.__LUNA_ANCHOR = {}; window.__LUNA_MODE = {}; window.__LUNA_PREWARM = {}; window.__LUNA_SHOWING = {}; window.__LUNA_ASKED_AT = {};",
         serde_json::to_string(&anchor).unwrap_or_else(|_| "null".into()),
         serde_json::to_string(mode).unwrap_or_else(|_| "\"chat\"".into()),
         !visible,
-        showing
+        showing,
+        at.map_or_else(|| "null".into(), |ms| ms.to_string()),
     );
     // The chat is Luna's speech bubble: a transparent stage with the bubble drawn in it,
     // no frame, no title bar, no taskbar button.

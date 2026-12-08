@@ -3106,6 +3106,9 @@
     showTheme();
     $("set-claude-path").value = settings.claudePath || "";
     $("set-pi-path").value = settings.piPath || "";
+    showAgentPaths();
+  }
+  function showAgentPaths() {
     const a = agents.find((x) => x.id === "claude");
     const p = agents.find((x) => x.id === "pi");
     // a location only shows when Luna couldn't find the program (or you set one yourself)
@@ -4233,13 +4236,12 @@
     const request = ++panelRequest, showing = showingNow;
     closing = true;
     reportChatView();
-    bubbleEl.classList.add("settle");
-    setTimeout(async () => {
+    sinkIntoLuna("settle", null, async () => {
       if (request !== panelRequest) return;
       shown = false;
       await tuck("tuck_away", showing).catch(() => {});
       if (request === panelRequest) invoke("widget_page", { index }).catch((e) => showNote(String(e), 5000));
-    }, reduced.matches ? 0 : 330);
+    });
   }
   $("btn-widget-open").addEventListener("click", openPage);
   $("btn-widget-back").addEventListener("click", () => goBackToLuna());
@@ -4284,6 +4286,24 @@
       }
     );
   };
+  let firstPaint = null, hasRevealed = false;
+  function waitForFirstPaint() {
+    return firstPaint ??= new Promise((resolve) => {
+      const whenVisible = () => {
+        if (document.visibilityState === "hidden") {
+          document.addEventListener("visibilitychange", whenVisible, { once: true });
+          return;
+        }
+        // Let the visible, still-transparent window finish one frame before its
+        // first animation. A hidden renderer can run CSS motion before Windows draws it.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (document.visibilityState === "hidden") whenVisible();
+          else resolve();
+        }));
+      };
+      whenVisible();
+    });
+  }
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
@@ -4337,6 +4357,11 @@
     }
     snapHeight();
     if (toVersion) showVersionSection();
+    if (!hasRevealed && !reduced.matches) {
+      await waitForFirstPaint();
+      if (request !== panelRequest) return;
+    }
+    hasRevealed = true;
     void bubbleEl.offsetWidth;
     bubbleEl.classList.remove("instant");
     bubbleEl.classList.add("live");
@@ -4353,6 +4378,7 @@
   });
   let readyToShow = false;
   let earlyShow = null;
+  let chatStartup;
   // the showing on its way out of Luna, until it has popped (the same one asked for again
   // meanwhile is the same click: it isn't started over)
   let opening = null;
@@ -4366,7 +4392,9 @@
     opening = mode;
     const done = () => { if (request === panelRequest) opening = null; };
     try {
-      await showMode(p, request, mode, began, sent);
+      // Chat, replies and approvals need the restored session. Settings and widgets don't.
+      if (chatStartup && !/^(?:settings(?::update)?|widget:\d+(?::signed-in)?)$/.test(mode)) await chatStartup;
+      if (request === panelRequest) await showMode(p, request, mode, began, sent);
     } finally {
       done();
     }
@@ -4434,18 +4462,18 @@
   $("btn-back").addEventListener("click", goBackToLuna);
 
   // ---------- start ----------
-  (async () => {
-    const [prefs, availableAgents, , snap] = await Promise.all([
-      invoke("get_settings").catch(() => ({})),
-      invoke("get_agents").catch(() => []),
-      loadProjects(),
-      invoke("get_snapshot"),
-    ]);
-    settings = prefs;
+  const initialSettings = invoke("get_settings").catch(() => ({}));
+  chatStartup = (async () => {
+    const agentList = invoke("get_agents").catch(() => []);
+    const projectList = loadProjects();
+    const snap = await invoke("get_snapshot");
+    // Start the saved project's Git query while the project list is being discovered.
+    // Only use that result if the saved project survives the usual validation below.
+    const savedProject = snap.selection.project;
+    const savedTrees = savedProject ? invoke("get_worktrees", { path: savedProject }).catch(() => null) : null;
+    const [availableAgents] = await Promise.all([agentList, projectList, initialSettings]);
     agents = availableAgents;
-    applyTheme(settings.theme);
-    takeSize();
-    snapHeight();
+    if (!els.settings.hidden) showAgentPaths();
     chatId = snap.chat;
     openChats = snap.chats || [];
     sel = snap.selection;
@@ -4458,7 +4486,9 @@
       changed = true;
     }
     els.project.value = sel.project;
-    await loadWorktrees();
+    const trees = sel.project === savedProject ? await savedTrees : null;
+    if (trees) worktrees = trees;
+    else await loadWorktrees();
     if (!worktrees.some((w) => w.path === sel.worktree)) {
       sel.worktree = worktrees[0] ? worktrees[0].path : "";
       sel.conversation = "";
@@ -4483,13 +4513,18 @@
       updateNote();
     }
     renderAgentSetup();
-    await showListener;
-    readyToShow = true;
-    if (earlyShow || shown) await showBubble(earlyShow || { mode: window.__LUNA_MODE || "chat" });
-    if (window.__LUNA_PREWARM) {
-      await T.event.emit("bubble-ready");
-    }
     // The sidebar's history scan isn't needed to read or type in the current chat.
     loadConversations().catch((e) => showNote(String(e)));
+  })().catch((e) => showNote(String(e))).finally(() => { chatStartup = null; });
+  (async () => {
+    settings = await initialSettings;
+    applyTheme(settings.theme);
+    takeSize();
+    snapHeight();
+    await showListener;
+    readyToShow = true;
+    const first = earlyShow || (shown ? { mode: window.__LUNA_MODE || "chat", at: window.__LUNA_ASKED_AT } : null);
+    if (first) void showBubble(first);
+    if (window.__LUNA_PREWARM) await T.event.emit("bubble-ready");
   })();
 })();

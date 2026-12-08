@@ -19,11 +19,17 @@ draws.
   WebView window, not one window per conversation, shared by Chat, Settings and widgets.
 - **First open.** So the first click doesn't wait for WebView2 to start, [`bubble.rs`](../src-tauri/src/bubble.rs)
   builds the Chat window hidden at startup (`window.__LUNA_PREWARM` in its initialization
-  script). The page loads, starts listening for `bubble-show`, and only then emits
-  `bubble-ready`. A click that arrives before that is queued (`FirstBubble::Warming`) and
-  opened once the page is ready, so no `bubble-show` is lost. If a queued click is still
-  waiting after 5 seconds, the hidden window is closed and the panel opens the ordinary
-  way, by building the window visibly. Hovering never creates a window.
+  script). After applying its saved appearance and registering the `bubble-show` listener,
+  the page emits `bubble-ready`. Settings and widgets can then open without waiting for
+  Chat's project, worktree and agent discovery. Chat, replies and approvals still wait
+  for the restored chat state; the saved worktree query overlaps project discovery, and
+  its result is used only if the saved project is still available. A newer open request
+  supersedes a Chat request that is still waiting. A click before the shell is ready is
+  queued (`FirstBubble::Warming`). The shell keeps the original click time for diagnostics
+  and falls back to a visible build if the shell has not responded after 5 seconds.
+  Before sending the opening, the host shows the still-transparent WebView at its anchor.
+  The first animated entrance waits for a visible renderer frame and checks that it is still
+  the latest request. Reduced motion skips the entrance. Hovering never creates a window.
 - **Tucking away.** Closing a panel (Back, a click elsewhere, or Esc) hides the
   window and keeps it, ready, for as long as Luna runs, so every opening is the same quick
   one and a typed draft survives. It costs one WebView's memory while idle. The window is

@@ -46,6 +46,25 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   check('its window goes once it is all the way in (and faded), not on a late guess',
     goneAt && motionEnd !== null && goneAt[0] >= motionEnd && goneAt[0] - motionEnd < 100 && trace.find((r) => r[0] >= goneAt[0] - 20)[2] < 0.1,
     { goneAt, motionEnd });
+  // Opening an embedded website uses the same exit: a busy frame must not make
+  // the separate page replace the bubble before the bubble has finished shrinking.
+  await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0', showing: 2,
+    ready: { widget: { name: 'Music', widget: { kind: 'web', url: 'https://music.youtube.com/' } } } }));
+  await p.locator('#bubble.live:not(.pop) #btn-widget-open').waitFor();
+  const handoff = await p.evaluate(() => new Promise(resolve => {
+    const b = document.getElementById('bubble');
+    let ended = false;
+    b.addEventListener('animationend', e => { if (e.target === b && e.animationName === 'morph-out') ended = true; });
+    const start = window.__calls.length;
+    const frame = () => {
+      const calls = window.__calls.slice(start).map(([name]) => name);
+      if (calls.includes('tuck_away') || calls.includes('widget_page')) resolve({ calls, ended });
+      else requestAnimationFrame(frame);
+    };
+    document.getElementById('btn-widget-open').click();
+    requestAnimationFrame(frame);
+  }));
+  check('Open full page waits for the same sink animation to finish', handoff.ended, handoff);
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');
