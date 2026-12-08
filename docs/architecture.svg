@@ -64,7 +64,7 @@
 <rect x="470" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="131" font-size="14" font-weight="700" fill="#1c1c21">lib.rs + bubble.rs + config.rs</text>
 <text x="484" y="146" font-size="12" fill="#626269">startup, settings and shortcuts;</text>
-<text x="484" y="161" font-size="12" fill="#626269">numbered panel openings and closes</text>
+<text x="484" y="161" font-size="12" fill="#626269">warms the panel; numbers showings</text>
 <rect x="470" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs</text>
 <text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals,</text>

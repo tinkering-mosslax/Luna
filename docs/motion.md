@@ -36,8 +36,9 @@ parts that work like it change with it.
    small rounded tab at the tail expanding to the full panel, on a no-bounce spring) and
    closes back into her the same way, a little quicker. Every panel (chat, Settings, a
    widget) opens with the same motion (`--bubble-open-time`, 0.5 s) and closes with the same
-   sink (0.42 s), whether you press Back or click elsewhere. Its window hides when that
-   motion has ended (`sinkIntoLuna` in `chat.js`), never on a timer that could cut it off.
+   sink (0.42 s), whether you press Back, click elsewhere, or open the full page from an
+   embedded website panel. Its window hides when that motion has ended (`sinkIntoLuna`
+   in `chat.js`), not on a fixed timer that can cut the animation short.
 5. **Interruptible.** Height, hover and position follow their targets continuously, so a
    change mid-flight bends the motion instead of restarting it.
 6. **Luna moves like a cat, at pixel scale.** Anticipation before actions (a crouch before
@@ -65,7 +66,10 @@ the changeover.
 
 When a panel reopens, it lays out on Luna's current side before it appears, even if
 an earlier close or side-crossing was still in progress. A panel that is already
-visible still fades across when Luna carries it to the other side.
+visible still fades across when Luna carries it to the other side. On first opening,
+the visible WebView gets one transparent frame before the entrance animation starts.
+That keeps the beginning of the motion from running behind the hidden native window.
+Reduced motion still reveals the panel without the entrance.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically
