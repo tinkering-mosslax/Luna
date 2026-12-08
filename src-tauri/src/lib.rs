@@ -7,6 +7,11 @@ mod config;
 mod kind_package;
 mod kinds;
 mod reminders;
+#[cfg(any(windows, test))]
+mod kind_animation;
+#[cfg(any(windows, test))]
+mod widget_notices;
+mod widget_net;
 mod projects;
 mod sessions;
 mod talk;
@@ -275,7 +280,10 @@ fn show_luna_menu(app: AppHandle) {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn menu_action(app: &AppHandle, i: usize) {
     match i {
-        99 => warm_site_pages(app),
+        99 => {
+            warm_site_pages(app);
+            preload_widget(app);
+        }
         0 => {
             if let Err(e) = open_chat_window(app) {
                 util::log(&format!("Chat menu could not open the bubble: {e}"));
@@ -302,6 +310,19 @@ fn menu_action(app: &AppHandle, i: usize) {
 
 /// The sites in your bubbles, loaded (hidden) ahead of time, so their widgets are ready,
 /// signed-in state and all, the moment you open one.
+/// Her menu came out: the chat window loads the first widget that asks for it (`preload`)
+/// out of sight, so its data is there the moment its bubble is chosen.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn preload_widget(app: &AppHandle) {
+    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
+    let wanted = shortcuts.iter().position(|sc| {
+        matches!(widget_of(sc), widgets::Widget::Kind { id, .. } if kinds::find(&id).is_some_and(|k| k.preload))
+    });
+    if let Some(index) = wanted {
+        let _ = app.emit_to("chat", "bubble-preload", json!({ "index": index }));
+    }
+}
+
 fn warm_site_pages(app: &AppHandle) {
     let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
     for sc in shortcuts {
@@ -616,7 +637,8 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         let mut merged = serde_json::to_value(&g.cfg).map_err(|e| e.to_string())?;
         if let (Some(m), Some(s)) = (merged.as_object_mut(), settings.as_object()) {
             for (k, v) in s {
-                if m.contains_key(k) && k != "last" && k != "openChats" {
+                // Network consent is changed only by the dedicated grant command.
+                if m.contains_key(k) && !matches!(k.as_str(), "last" | "openChats" | "widgetGrants") {
                     m.insert(k.clone(), v.clone());
                 }
             }
@@ -626,9 +648,22 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         if new_cfg.shortcuts.len() > config::MAX_SHORTCUTS {
             return Err(format!("Only {} optional bubbles can be active. Remove one first.", config::MAX_SHORTCUTS));
         }
+        if let Some(why) = config::second_widget_bubble(&g.cfg, &new_cfg) {
+            return Err(why);
+        }
         restart_agent = new_cfg.claude_permission_mode != g.cfg.claude_permission_mode
             || new_cfg.claude_path != g.cfg.claude_path
             || new_cfg.pi_path != g.cfg.pi_path;
+        // a widget bubble deleted for good (in neither list now) forgets its preferences
+        let bubbles = |c: &Config| c.shortcuts.iter().chain(&c.archived_shortcuts)
+            .filter(|s| !s.kind.is_empty()).map(|s| (s.kind.clone(), s.target.clone())).collect::<std::collections::HashSet<_>>();
+        if let Some(root) = config::config_dir() {
+            let kept = bubbles(&new_cfg);
+            for (kind, target) in bubbles(&g.cfg).difference(&kept) {
+                kinds::forget_preferences(&root, kind, target);
+                widget_host::forget_error(kind, target);
+            }
+        }
         g.cfg = new_cfg;
         config::save(&g.cfg);
     }
@@ -886,6 +921,9 @@ pub fn run() {
                 cfg.clone(),
             );
             app.manage(agent);
+            // notices a widget's own local program leaves for its bubbles (opt-in, data only)
+            #[cfg(windows)]
+            widget_notices::start(&handle);
 
             // Luna herself, drawn natively (a few MB)
             #[cfg(windows)]
@@ -1024,8 +1062,16 @@ pub fn run() {
             widget_host::bubble_looks,
             widget_host::widget_read,
             widget_host::widget_write,
+            widget_host::widget_preferences,
             widget_host::widget_stamp,
             widget_host::widget_hop,
+            widget_host::widget_animate,
+            widget_host::widget_fetch,
+            widget_host::widget_error,
+            widget_host::widget_errors,
+            widget_host::clear_widget_error,
+            widget_host::grant_widget,
+            widget_host::discard_download,
             pick_folder,
             delete_conversation,
             setup::agent_status,

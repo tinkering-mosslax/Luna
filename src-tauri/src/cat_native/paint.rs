@@ -365,6 +365,51 @@ pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: 
     }
 }
 
+/// Prefer a free vertical spot for the taller widget notice. If the open panel
+/// occupies those spots, try beside Luna instead. Leave the normal position as
+/// a last resort on a screen too small to fit both windows without overlap.
+pub fn widget_notice_spot(sh: BubbleShape, cat: (f64, f64, f64, f64), a: Area, panel: (f64, f64, f64, f64), above: bool) -> BubbleShape {
+    let (x, y, w, h) = cat;
+    let (px, py, pw, ph) = panel;
+    let gap = (6.0 * sh.dpi).round();
+    let fits = |b: &BubbleShape| b.x >= a.x && b.x + b.w <= a.x + a.w
+        && b.y >= a.y && b.y + b.h <= a.y + a.h
+        && (b.x + b.w <= px || b.x >= px + pw || b.y + b.h <= py || b.y >= py + ph);
+    let vertical = |up| {
+        let tip = (if up { y - 2.0 * sh.dpi } else { y + h + 2.0 * sh.dpi }).round();
+        BubbleShape { y: if up { tip - gap - sh.h } else { tip + gap }, tip: (sh.tip.0, tip), ..sh }
+    };
+    for b in [vertical(!above), vertical(above)] {
+        if fits(&b) { return b; }
+    }
+    let left = x - a.x > a.x + a.w - x - w;
+    let beside = |left| if left { x - sh.w - gap } else { x + w + gap };
+    for bx in [beside(left), beside(!left), px - sh.w - gap, px + pw + gap] {
+        let by = (y + (h - sh.h) / 2.0).clamp(a.y, (a.y + a.h - sh.h).max(a.y)).round();
+        let b = BubbleShape { x: bx.round(), y: by, tail_w: 0.0,
+            tip: (bx + sh.w / 2.0, by + sh.h / 2.0), ..sh };
+        if fits(&b) { return b; }
+    }
+    sh
+}
+
+#[cfg(test)]
+#[test]
+fn widget_notice_avoids_a_carried_panel_at_both_screen_edges() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    for (cat, panel, above) in [
+        ((730.0, 552.0, 60.0, 48.0), (480.0, 180.0, 320.0, 370.0), true),
+        ((10.0, 0.0, 60.0, 48.0), (0.0, 54.0, 320.0, 360.0), false),
+    ] {
+        let (x, y, w, h) = cat;
+        let start = speech_bubble((170.0, 55.0), (12.0, 7.0), x+w/2.0, y, h, a, 1.0, 1.0, 1.0);
+        let spot = widget_notice_spot(start, cat, a, panel, above);
+        let (px, py, pw, ph) = panel;
+        assert!(spot.x >= a.x && spot.x + spot.w <= a.w && spot.y >= a.y && spot.y + spot.h <= a.h);
+        assert!(spot.x + spot.w <= px || spot.x >= px+pw || spot.y + spot.h <= py || spot.y >= py+ph);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DotsSide { Above, Below, Left, Right }
 

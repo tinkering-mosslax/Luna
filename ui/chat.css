@@ -879,6 +879,15 @@ select option { color: #1d1d22; }
 .card-form .field { flex: 1; min-width: 0; background: var(--surface); }
 .card-form > .btn { white-space: nowrap; }
 .shortcut-customize { align-self: flex-start; padding: 4px 2px; }
+/* a widget: what it can do, sites waiting for your OK, the last thing that went wrong */
+.kind-caps, .kind-allow, .kind-error { margin: -3px 2px 0; font-size: var(--fs-small); color: var(--muted); }
+.kind-error { color: var(--danger); overflow-wrap: anywhere; }
+.kind-allow .link-btn, .kind-error .link-btn { font-size: inherit; }
+.tile.needs-newer .tile-text small { color: var(--danger); }
+/* a widget that already has its one bubble: dim, and nothing happens on it */
+.tile.used { opacity: 0.42; cursor: default; }
+.tile.used:hover { box-shadow: inset 0 0 0 1px var(--hair); }
+.tile.used:active { transform: none; }
 .keep-line { margin: -3px 2px 0; font-size: var(--fs-small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-decoration: underline; text-decoration-color: var(--hair); text-underline-offset: 2px; }
 .link-btn:hover { text-decoration-color: currentColor; }
@@ -907,6 +916,8 @@ select option { color: #1d1d22; }
 .gallery-more { position: absolute; inset-inline-end: 6px; top: 50%; translate: 0 -50%; }
 /* a tile's actions: the dropdowns' surface and rows (see .select-list) */
 .bubble-action-flyout { width: 210px; }
+/* what else a delete takes with it, said before you choose */
+.bubble-action-flyout .menu-warn { margin: 2px 9px 6px; font-size: var(--fs-small); color: var(--muted); }
 .bubble-action-flyout button { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 8px; background: none; font-size: var(--fs-ui); color: var(--text); text-align: start; cursor: pointer; }
 .bubble-action-flyout button:is(:hover, :focus-visible):not(:disabled) { background: var(--well-strong); outline: none; }
 .bubble-action-flyout button.danger { color: var(--danger); }

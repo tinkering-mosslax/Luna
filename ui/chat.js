@@ -1707,6 +1707,7 @@
     if (closing || !shown) return;
     panelRequest++;
     closing = true;
+    pauseWarmKind();
     reportChatView();
     closeList();
     hideCommands();
@@ -1791,6 +1792,25 @@
   let keepIn = ""; // where a new kind of bubble keeps its file ("": Luna's usual folder)
   let showing = null; // in the card: a bubble's key, "add" (the gallery), or "add:<what>"
   const kindOf = (id) => kindsHere.kinds.find((k) => k.id === id);
+  // a widget's one bubble, on Luna or taken off her (faded), if it has one
+  const bubbleOf = (id) => [...shortcuts, ...archivedShortcuts].find((s) => s.kind === id);
+  // What a widget can do, in words: shown before you add it, and on its card.
+  function capsWords(caps) {
+    if (!caps) return [];
+    const words = ["Keeps its own file and settings"];
+    if (caps.network?.length) words.push(`Contacts ${caps.network.join(", ")}`);
+    if (caps.notices) words.push("Notices while closed");
+    if (caps.reminders) words.push("Reminders from its list");
+    if (caps.preload) words.push("Loads ahead to open fast");
+    if (caps.animations) words.push("Animations on Luna");
+    return words;
+  }
+  const needsWords = (caps) => caps?.needsNewer ? `Needs Luna ${caps.needsNewer} or newer` : "";
+  // sites an installed widget asks for that you haven't allowed (yet)
+  const notAllowed = (k) => (k?.caps?.network || []).filter((h) => !((settings.widgetGrants || {})[k.id] || []).includes(h));
+  async function allowSites(id, sites) {
+    settings = await invoke("grant_widget", { id, sites });
+  }
   const sepOf = (p) => (p.includes("\\") ? "\\" : "/");
   // "C:\Users\me\Documents\Luna" -> "Documents › Luna"
   const shortPath = (p) => String(p || "").split(/[\\/]/).filter(Boolean).slice(-2).join(" › ");
@@ -1845,7 +1865,8 @@
         trigger.setAttribute("aria-description", "Removed from Luna’s menu");
         bindBubbleMenu(li, trigger, [
           { label: "Restore", disabled: full(), hint: "Remove an active bubble to make room", run: () => changeShortcut(b, "restore") },
-          { label: "Delete shortcut…", final: "Delete shortcut", run: () => changeShortcut(b, "delete") },
+          { label: "Delete shortcut…", final: "Delete shortcut", run: () => changeShortcut(b, "delete"),
+            warn: b.sc?.kind ? "Its saved settings go too. Its file stays." : "" },
         ], { centered: true });
       } else {
         const tap = () => show(showing === b.key ? null : b.key);
@@ -2009,8 +2030,50 @@
     if (b.sc) {
       acts.append(button("Remove", "btn tiny", () => changeShortcut(b, "remove")));
     }
-    return [head, acts];
+    const k = kindOf(b.sc?.kind);
+    if (!k?.caps) return [head, acts];
+    // a widget: what it can do, sites it wants that you haven't allowed, its last error
+    const parts = [head, el("p", "kind-caps", capsWords(k.caps).join(" · "))];
+    const pending = notAllowed(k);
+    if (pending.length) {
+      const ask = el("p", "kind-allow", `Wants to contact ${pending.join(", ")} `);
+      ask.append(button("Allow", "link-btn", async () => {
+        try { await allowSites(k.id, k.caps.network); renderCard(true); } catch (e) { showNote(`Couldn't allow it: ${e}`); }
+      }));
+      parts.push(ask);
+    }
+    if (k.caps.network?.some((h) => (settings.widgetGrants?.[k.id] || []).includes(h))) {
+      acts.append(button("Revoke internet access", "btn tiny", async () => {
+        try { await allowSites(k.id, []); renderCard(true); } catch (e) { showNote(`Couldn't revoke it: ${e}`); }
+      }));
+    }
+    const problem = el("p", "kind-error");
+    problem.hidden = true;
+    Object.assign(problem.dataset, { kind: k.id, target: b.sc.target });
+    parts.push(problem);
+    showLastError(problem);
+    parts.push(acts);
+    return parts;
   }
+  // A widget card's last error: filled when the card is drawn, and again whenever one is
+  // noted (the page may report one while you look at its card).
+  function showLastError(problem) {
+    const { kind, target } = problem.dataset;
+    invoke("widget_errors").then((all) => {
+      const last = (all || []).find((x) => x.kind === kind && x.target === target);
+      if (!problem.isConnected) return;
+      problem.hidden = !last;
+      if (!last) return;
+      problem.textContent = `Last error (${last.at}): ${last.message} `;
+      problem.append(button("Clear", "link-btn", () => {
+        invoke("clear_widget_error", { kind, target }).catch(() => {});
+        problem.hidden = true;
+      }));
+    }).catch(() => {});
+  }
+  listen("widget-errors-changed", () => {
+    for (const p of document.querySelectorAll("#bubble-card .card-content:not([inert]) .kind-error")) showLastError(p);
+  });
   // Insert only the Update control: keep Remove and the rest of the card in place.
   function syncBubbleUpdate(content, id, animate = false) {
     const card = content.closest(".bubble-card");
@@ -2043,6 +2106,10 @@
     const from = action === "remove" ? shortcuts : archivedShortcuts;
     const current = from.find(same);
     if (!current) return;
+    // (settings from before one bubble per widget may hold two: only one comes back)
+    if (action === "restore" && current.kind && shortcuts.some((s) => s.kind === current.kind)) {
+      return showNote(`${kindOf(current.kind)?.name || "That widget"} already has its bubble on Luna.`, 4000);
+    }
     changingShortcuts = true;
     try {
       const row = $("menu-row");
@@ -2187,17 +2254,34 @@
       tile("app", "App", "Open a program on your computer", null, "open", () => show("add:app")));
     for (const { kind, download, badge } of galleryWidgets()) {
       const key = `kind:${kind.id}`;
-      const b = tile(key, kind.name, kind.about, (download || kind).glyph, "kind", () => show(`add:${key}`));
+      const needs = needsWords((download || kind).caps);
+      // one bubble per widget: once it has one (on Luna, or faded in her row), its tile goes
+      // dim and does nothing; its ⋯ still updates, edits or deletes it
+      const used = kindOf(kind.id) && bubbleOf(kind.id);
+      const about = needs || (!used ? kind.about : shortcuts.includes(used) ? "Already on Luna" : "Taken off Luna. Restore it above");
+      const b = tile(key, kind.name, about, (download || kind).glyph, "kind", () => !used && show(`add:${key}`));
+      if (used) {
+        b.classList.add("used");
+        b.setAttribute("aria-disabled", "true");
+      }
+      if (needs) b.classList.add("needs-newer");
       if (badge) {
         const tag = el("span", "tile-badge", badge);
         b.querySelector("strong").append(tag);
         if (badge === "New") b.addEventListener("pointerenter", () => markSeen(download, tag), { once: true });
       }
+      const row = el("div", "kind-gallery-row");
       if (!kindOf(kind.id)) {
-        grid.append(b); // a download not installed yet: nothing to edit or delete
+        // a download not added yet: nothing to edit, but you can let it go
+        row.dataset.key = key;
+        b.removeAttribute("data-key");
+        const actions = el("button", "gallery-more", "⋯");
+        actions.setAttribute("aria-label", `Options for ${kind.name}`);
+        bindBubbleMenu(row, actions, [{ label: "Delete", run: () => discardDownload(download) }]);
+        row.append(b, actions);
+        grid.append(row);
         continue;
       }
-      const row = el("div", "kind-gallery-row");
       row.dataset.key = key;
       b.removeAttribute("data-key");
       const actions = el("button", "gallery-more", "⋯");
@@ -2206,7 +2290,8 @@
         ...(download ? [{ label: "Update", run: () => runUpdate(download) }] : []),
         { label: "Edit widget", run: () => openKindSetup({ edit: kind }) },
         { label: "Delete…", final: [...shortcuts, ...archivedShortcuts].some((s) => s.kind === kind.id)
-          ? "Delete widget and bubbles" : "Delete widget", run: () => deleteGalleryKind(kind.id, row) },
+          ? "Delete widget and bubbles" : "Delete widget", run: () => deleteGalleryKind(kind.id, row),
+          warn: `Removes ${kind.name} and its bubble, with its saved settings. Your saved lists and notes stay.` },
       ]);
       row.append(b, actions);
       grid.append(row);
@@ -2319,6 +2404,15 @@
       control?.removeAttribute("aria-disabled");
     }
   }
+  // A download you don't want: to the Recycle Bin, and off the gallery.
+  async function discardDownload(download) {
+    try {
+      await invoke("discard_download", { file: download.file, fingerprint: download.fingerprint });
+    } catch (e) {
+      if (e !== "download-changed") return showNote(`Couldn't remove the download: ${e}`, 5000);
+    }
+    await loadDownloads(true);
+  }
   // Hovering a New tile: the mark fades, and stays seen next time.
   function markSeen(download, tag) {
     const key = `${download.id}@${download.version}`;
@@ -2388,7 +2482,8 @@
           closeBubbleMenu(true);
           action.run();
         };
-        // An action with `final` asks once more: Cancel, or its final label.
+        // An action with `final` asks once more: Cancel, or its final label (and `warn`: what
+        // else goes with it, said plainly before you choose).
         const contents = [];
         if (confirm) {
           contents.push(button("Cancel", "", () => draw()), button(confirm.final, "danger", () => run(confirm)));
@@ -2402,7 +2497,8 @@
           }));
         }
         for (const control of contents) control.setAttribute("role", "menuitem");
-        menu.replaceChildren(...contents);
+        const warning = confirm?.warn ? el("p", "menu-warn", confirm.warn) : null;
+        menu.replaceChildren(...(warning ? [warning] : []), ...contents);
         const bounds = clip.getBoundingClientRect(), anchor = item.getBoundingClientRect(), gap = 8;
         menu.style.maxWidth = Math.max(0, bounds.width - gap * 2) + "px";
         menu.style.maxHeight = Math.max(0, bounds.height - gap * 2) + "px";
@@ -2503,9 +2599,14 @@
     const error = el("p", "bubble-error");
     error.hidden = true;
     error.setAttribute("role", "alert");
-    const add = button(what === "web" ? "Add website" : what === "app" ? "Add app" : "Add", "btn primary", async () => {
+    // a widget: what it can do, before you add it, and whether this Luna can run it
+    const caps = k ? (entry?.download?.caps || k.caps) : null;
+    const needs = needsWords(caps);
+    const sites = caps?.network || [];
+    const add = button(what === "web" ? "Add website" : what === "app" ? "Add app" : sites.length ? "Allow and add" : "Add", "btn primary", async () => {
       const value = field.value.trim();
       if (what !== "app") {
+        if (needs) return;
         try {
           if (entry?.download) {
             add.disabled = field.disabled = true;
@@ -2515,7 +2616,11 @@
               return;
             }
             k = installed;
+            // (installed now: a retry after a failed Allow must not reinstall the recycled download)
+            entry.download = null;
           }
+          // (the sites it asks for are allowed as you add it: the button said so)
+          if (k && sites.length) await allowSites(k.id, sites);
           addBubble(what, k, value);
         } catch (err) {
           error.textContent = err.message || String(err);
@@ -2544,8 +2649,19 @@
     field.addEventListener("keydown", (e) => e.key === "Enter" && add.click());
     const row = el("div", "card-form");
     row.append(field, add);
-    const parts = [head, row];
-    parts.push(error);
+    const parts = [head];
+    if (caps) {
+      const line = el("p", "kind-caps", capsWords(caps).join(" · "));
+      line.setAttribute("aria-label", `${k.name} can: ${capsWords(caps).join(", ")}`);
+      parts.push(line);
+    }
+    parts.push(row, error);
+    if (needs) {
+      // made for a newer Luna: say so, and don't offer to add it
+      error.textContent = `${needs}. Update Luna in Settings, Version.`;
+      error.hidden = false;
+      add.disabled = field.disabled = true;
+    }
     let custom;
     if (what === "web" || what === "app") {
       custom = button(what === "web" ? "Create a custom website bubble…" : "Create a custom app bubble…", "link-btn shortcut-customize", async () => {
@@ -2610,6 +2726,7 @@
 
   function addBubble(what, k, value, appName = "") {
     if (changingShortcuts || full() || (!k && !value)) return;
+    if (k && bubbleOf(k.id)) throw new Error(`${k.name} already has its bubble.`);
     const address = what === "web" ? websiteAddress(value) : value;
     const sc = k ? { name: value || k.name, target: fileFor(k, value), kind: k.id } : { name: appName, target: address };
     if (archivedShortcuts.some((s) => s.target.toLowerCase() === sc.target.toLowerCase())) {
@@ -3410,10 +3527,20 @@
   // what's playing, and when we heard (the time runs on smoothly in between)
   let playing = null, playingAt = 0;
 
+  // A kind page that asked to be kept (`luna.keepWarm`) is parked out of sight, paused,
+  // instead of being thrown away, so its bubble opens with its content already drawn. Only
+  // one is parked; `widget` stays the one on show (or last shown), never the parked one.
+  let parked = null;
+  const dropParked = () => { parked?.frame?.remove(); parked = null; };
   function closeWidget() {
     clearInterval(widgetPoll);
     cancelAnimationFrame(widgetTick);
     widgetPoll = widgetTick = 0;
+    if (widget?.keepWarm && widget.frame?.isConnected) {
+      pauseKind(widget);
+      if (parked !== widget) dropParked();
+      parked = widget;
+    } else widget?.frame?.remove();
     widget = null;
     els.widget.hidden = true;
     useSize("bubble");
@@ -3427,7 +3554,13 @@
       info = { name: "", widget: { kind: "missing" }, error: String(e) };
     }
     if (request !== panelRequest) return;
-    widget = { index, info, signedInAt: justSignedIn ? performance.now() : 0 };
+    const warm = parked?.frame?.isConnected ? parked : null;
+    const reuse = warm && info.widget.kind === "kind" && info.kindVersion > 0 &&
+      warm.info.kindVersion === info.kindVersion && warm.info.target === info.target &&
+      warm.info.widget.id === info.widget.id && warm.info.widget.url === info.widget.url;
+    if (reuse) parked = null;
+    else dropParked();
+    widget = reuse ? Object.assign(warm, { index, info, background: false }) : { index, info, signedInAt: justSignedIn ? performance.now() : 0 };
     $("widget-title").textContent = info.name || "";
     const open = $("btn-widget-open");
     const openLabel = ({ kind: "Open file", web: "Open full page", app: "Open app", file: "Open file", folder: "Open folder" }[info.widget.kind] || "Open");
@@ -3438,7 +3571,7 @@
     $("btn-widget-account").hidden = true;
     useSize(info.widget.kind === "web" ? "player" : "bubble");
     els.widget.hidden = false;
-    widgetBody.textContent = "";
+    if (!reuse) widgetBody.textContent = "";
     if (info.widget.kind === "web") {
       setPlaying(info.state);
       renderWeb();
@@ -3449,7 +3582,11 @@
       widgetPoll = setInterval(() => shown && widget && ask(), 1000);
       runDeck();
     } else if (info.widget.kind === "kind") {
-      renderKind();
+      if (reuse) {
+        // (moving or re-adding a frame would reload it: clear around it instead)
+        for (const n of [...widgetBody.childNodes]) if (n !== widget.frame) n.remove();
+        resumeWarmKind(widget);
+      } else renderKind();
     } else if (info.widget.kind === "missing") {
       widgetBody.innerHTML = `<p class="widget-empty"></p>`;
       widgetBody.firstChild.textContent = info.error || "That bubble was removed.";
@@ -3906,16 +4043,63 @@
   // The page runs sealed off in a frame, with Luna's kit; she answers what it asks here,
   // for its own bubble's file only. While you look, she checks once a second whether the
   // file changed elsewhere (an agent, an editor), and tells the page.
-  function renderKind() {
+  // Her menu came out with the bubble tucked away: load a widget that asks for it
+  // (`preload` in kind.json) out of sight, so choosing its bubble opens it ready. It
+  // pauses once it has drawn itself, as a closed page does, and is dropped if another
+  // panel opens instead.
+  // A bubble was removed or its widget deleted: a page kept for it goes now.
+  listen("widget-bubbles", (e) => {
+    const live = new Set((e.payload || []).map((s) => JSON.stringify([s.kind, s.target])));
+    const gone = (w) => w?.fileKey && !live.has(JSON.stringify([w.fileKey.kind, w.fileKey.target]));
+    if (gone(parked)) dropParked();
+    if (gone(widget) && !shown) { widget.frame?.remove(); widget = null; }
+  });
+
+  listen("bubble-preload", async (e) => {
+    const index = Number(e.payload?.index);
+    // (her menu comes out as a closing bubble reaches her: wait for it to finish)
+    for (const start = performance.now(); shown && closing && performance.now() - start < 1500;) await new Promise((r) => setTimeout(r, 50));
+    if (shown || !Number.isInteger(index)) return;
+    const kept = [widget, parked].find((w) => w?.index === index && w.frame?.isConnected && (w.keepWarm || w.background));
+    if (kept) return;
+    const request = panelRequest;
+    const info = await invoke("widget_info", { index }).catch(() => null);
+    if (shown || request !== panelRequest || !info?.preload || info.widget.kind !== "kind" || !(info.kindVersion > 0)) return;
+    closeWidget();
+    dropParked();
+    parked = { index, info, background: true };
+    renderKind(parked, true);
+  });
+
+  function renderKind(w = widget, background = false) {
     const frame = document.createElement("iframe");
     frame.className = "kind-frame";
     frame.sandbox = "allow-scripts";
-    frame.title = widget.info.name || "";
-    frame.src = widget.info.widget.url;
-    Object.assign(widget, { frame, stamp: 0, fileKey: { kind: widget.info.widget.id, target: widget.info.target } });
-    widgetBody.replaceChildren(frame);
-    const w = widget;
-    widgetPoll = setInterval(() => shown && widget === w && keptChanged(w), 1000);
+    frame.title = w.info.name || "";
+    frame.src = w.info.widget.url;
+    Object.assign(w, { frame, stamp: 0, fileKey: { kind: w.info.widget.id, target: w.info.target } });
+    // its file is read while the page loads, not after
+    if (w.info.preload) w.initialRead = invoke("widget_read", w.fileKey).catch(() => null);
+    // (a preloaded page waits beside whatever was there, out of sight)
+    if (background) widgetBody.append(frame);
+    else widgetBody.replaceChildren(frame);
+    if (!background) pollKind(w);
+  }
+  function pollKind(w) {
+    widgetPoll = setInterval(() => shown && widget === w && !w.paused && keptChanged(w), 1000);
+  }
+  function pauseKind(w) {
+    if (!w?.keepWarm || w.paused) return;
+    w.paused = true;
+    if (widget === w) { clearInterval(widgetPoll); widgetPoll = 0; }
+    tellKind(w, { op: "kind-visible", visible: false });
+  }
+  const pauseWarmKind = () => pauseKind(widget);
+  function resumeWarmKind(w) {
+    w.paused = false;
+    tellKind(w, kindLook());
+    tellKind(w, { op: "kind-visible", visible: true });
+    pollKind(w);
   }
   const tellKind = (w, m) => w.frame.contentWindow && w.frame.contentWindow.postMessage({ luna: 1, ...m }, "*");
   // her colours and sizes as they are now, for the page to take on
@@ -3926,22 +4110,63 @@
   }
   document.addEventListener("luna-theme", () => widget && widget.frame && tellKind(widget, kindLook()));
   window.addEventListener("message", (e) => {
-    const w = widget, m = e.data;
-    if (!w || !w.frame || e.source !== w.frame.contentWindow || !m || m.luna !== 1) return;
+    const m = e.data, w = [widget, parked].find((x) => x?.frame && e.source === x.frame.contentWindow);
+    if (!w || !m || m.luna !== 1) return;
+    // a paused page may still finish loading what it shows; it can't act or save
+    const reading = ["hello", "keep-warm", "ready", "read", "error"].includes(m.op) || (m.op === "preferences" && typeof m.data !== "string");
+    if (w.paused && !reading) {
+      // (a request it's waiting on is turned down, so it doesn't hang)
+      if (m.id) tellKind(w, { re: m.id, error: "The widget is put away." });
+      return;
+    }
     const answer = (p) => p.then((value) => tellKind(w, { re: m.id, value }), (err) => tellKind(w, { re: m.id, error: String(err) }));
-    if (m.op === "hello") tellKind(w, kindLook());
-    else if (m.op === "read") answer(invoke("widget_read", w.fileKey).then((k) => ((w.stamp = k.stamp), k.text)));
+    if (m.op === "hello") tellKind(w, { ...kindLook(), desktopNotices: w.info.desktopNotices === true, version: w.info.lunaVersion || "" });
+    // (errors are noted even from a page that's out of sight)
+    else if (m.op === "error") invoke("widget_error", { ...w.fileKey, message: String(m.data).slice(0, 300) }).catch(() => {});
+    else if (m.op === "keep-warm" && w.info.kindVersion > 0) {
+      w.keepWarm = true;
+      if (closing && w === widget) pauseKind(w);
+    }
+    else if (m.op === "ready") {
+      if (w.background) pauseKind(w);
+    }
+    else if (m.op === "read") {
+      const initial = w.initialRead;
+      w.initialRead = null;
+      const get = initial ? initial.then(k => k ?? invoke("widget_read", w.fileKey)) : invoke("widget_read", w.fileKey);
+      answer(get.then(k => ((w.stamp = k.stamp), k.text)));
+    }
     else if (m.op === "write") answer(invoke("widget_write", { ...w.fileKey, text: String(m.data) }).then((s) => void (w.stamp = s)));
+    else if (m.op === "preferences") answer(invoke("widget_preferences", { ...w.fileKey, text: typeof m.data === "string" ? m.data : null }));
+    // A parked or preloaded widget cannot make outbound requests.
+    else if (m.op === "fetch") {
+      answer(w === widget && shown ? invoke("widget_fetch", { ...w.fileKey, url: String(m.data) })
+        : Promise.reject("Open the widget before contacting a website."));
+    }
+    else if (w !== widget && ["say", "hop", "animate", "open-link", "key"].includes(m.op)) return;
+    else if (m.op === "open-link") {
+      // Do not open on load or on a timer without recent input.
+      if (!navigator.userActivation?.isActive) return;
+      const now = Date.now();
+      if (now - (w.linkAt || 0) < 1000) return;
+      w.linkAt = now;
+      invoke("open_link", { url: String(m.data) }).catch((e) => invoke("widget_error", { ...w.fileKey, message: `Couldn't open a link: ${e}` }).catch(() => {}));
+    }
     else if (m.op === "say") showNote(String(m.data).slice(0, 160), 3500);
     else if (m.op === "hop") invoke("widget_hop").catch(() => {});
+    // one of its own animations on Luna herself (the name picks a file in its folder)
+    else if (m.op === "animate") {
+      const d = m.data || {};
+      answer(invoke("widget_animate", { ...w.fileKey, name: String(d.name ?? ""), text: String(d.text ?? "").slice(0, 120) }));
+    }
     else if (m.op === "key" && m.data === "Escape") goBackToLuna();
   });
   async function keptChanged(w) {
     const stamp = await invoke("widget_stamp", w.fileKey).catch(() => w.stamp);
-    if (widget !== w || stamp === w.stamp) return;
+    if (widget !== w || w.paused || stamp === w.stamp) return;
     const k = await invoke("widget_read", w.fileKey).catch(() => null);
     // (it may be the page's own save, landing meanwhile)
-    if (!k || widget !== w || k.stamp === w.stamp) return;
+    if (!k || widget !== w || w.paused || k.stamp === w.stamp) return;
     w.stamp = k.stamp;
     tellKind(w, { op: "changed", text: k.text });
   }
@@ -3998,6 +4223,7 @@
     if (closing || !shown) return;
     panelRequest++;
     closing = true;
+    pauseWarmKind();
     reportChatView();
     closeList();
     closeBubbleMenu();

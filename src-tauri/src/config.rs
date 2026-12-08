@@ -42,6 +42,20 @@ pub struct Shortcut {
 /// The one place this is decided: Luna's menu and Settings both go by it.
 pub const MAX_SHORTCUTS: usize = 6;
 
+/// Each widget has one bubble (on Luna, or taken off her and faded). A change that would
+/// give one a second is refused, saying why. Settings from before this rule that already
+/// hold two keep them, but never gain another.
+pub fn second_widget_bubble(before: &Config, after: &Config) -> Option<String> {
+    let count = |c: &Config, kind: &str| c.shortcuts.iter().chain(&c.archived_shortcuts).filter(|s| s.kind == kind).count();
+    after.shortcuts.iter().chain(&after.archived_shortcuts)
+        .filter(|s| !s.kind.is_empty())
+        .find(|s| {
+            let n = count(after, &s.kind);
+            n > 1 && n > count(before, &s.kind)
+        })
+        .map(|s| format!("{} already has its bubble. Each widget has one.", if s.name.is_empty() { &s.kind } else { &s.name }))
+}
+
 /// An agent you add yourself (Codex, Gemini CLI, OpenCode, Aider…). Most speak ACP, the
 /// Agent Client Protocol: `command args` starts it, and it brings its own commands,
 /// settings and conversations. A tool that doesn't takes one message at a time: `{prompt}`
@@ -97,6 +111,9 @@ pub struct Config {
     pub archived_shortcuts: Vec<Shortcut>,
     /// Widget downloads whose **New** mark you've seen (hovered), as "id@version".
     pub seen_downloads: Vec<String>,
+    /// The sites you allowed each installed widget to contact, by widget id (see kinds.rs
+    /// `network`). A widget can reach only sites it asks for and you allowed.
+    pub widget_grants: std::collections::BTreeMap<String, Vec<String>>,
     /// The order of the bubbles in her menu, left to right, as you arranged them:
     /// "chat", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
@@ -198,6 +215,7 @@ impl Default for Config {
             shortcuts: vec![],
             archived_shortcuts: vec![],
             seen_downloads: vec![],
+            widget_grants: Default::default(),
             menu_order: vec![],
             sign_in_hosts: Default::default(),
             last: Selection { agent: "pi".into(), ..Default::default() },
@@ -640,6 +658,32 @@ mod autostart_tests {
 #[cfg(test)]
 mod menu_order_tests {
     use super::*;
+
+    #[test]
+    fn each_widget_has_one_bubble() {
+        let sc = |name: &str, kind: &str| Shortcut { name: name.into(), target: format!("C:/{name}.md"), kind: kind.into() };
+        let before = Config { shortcuts: vec![sc("Groceries", "todo"), sc("YouTube", "")], ..Default::default() };
+        // a second to-do list, on Luna or added straight to the faded ones: refused
+        let mut after = before.clone();
+        after.shortcuts.push(sc("Work", "todo"));
+        assert!(second_widget_bubble(&before, &after).unwrap().contains("already has its bubble"));
+        let mut after = before.clone();
+        after.archived_shortcuts.push(sc("Work", "todo"));
+        assert!(second_widget_bubble(&before, &after).is_some());
+        // taking it off Luna, another widget, websites and apps: all fine
+        let mut after = before.clone();
+        after.archived_shortcuts.push(after.shortcuts.remove(0));
+        assert_eq!(second_widget_bubble(&before, &after), None);
+        let mut after = before.clone();
+        after.shortcuts.extend([sc("Matchday", "matchday"), sc("GitHub", "")]);
+        assert_eq!(second_widget_bubble(&before, &after), None);
+        // older settings that already hold two keep them (a change elsewhere still saves)
+        let mut legacy = before.clone();
+        legacy.archived_shortcuts.push(sc("Old", "todo"));
+        let mut after = legacy.clone();
+        after.theme = "dark".into();
+        assert_eq!(second_widget_bubble(&legacy, &after), None);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

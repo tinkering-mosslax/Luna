@@ -168,6 +168,22 @@ pub enum Status {
     Update,
 }
 
+#[cfg(any(windows, test))]
+pub fn status_during_widget_notice(status: Option<Status>, widget_notice: bool) -> (Option<Status>, bool) {
+    let widget_notice_active = widget_notice && !matches!(status, Some(Status::Ask | Status::Finished(_) | Status::Alert));
+    (status.filter(|_| !widget_notice_active), widget_notice_active)
+}
+
+#[cfg(test)]
+#[test]
+fn widget_notice_hides_working_dots_for_the_whole_alert_but_keeps_replies_and_approvals() {
+    assert_eq!(status_during_widget_notice(Some(Status::Dots), true), (None, true));
+    assert_eq!(status_during_widget_notice(Some(Status::Dots), false), (Some(Status::Dots), false));
+    for status in [Status::Ask, Status::Finished(3), Status::Alert] {
+        assert_eq!(status_during_widget_notice(Some(status), true), (Some(status), false));
+    }
+}
+
 /// One picture of Luna.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {

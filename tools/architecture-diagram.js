@@ -23,21 +23,21 @@ const groups = [
 ];
 
 const boxes = {
-  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu,', 'reply previews; Win32 window'] },
+  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget animations; Win32'] },
   panel: { col: 'screen', row: 1, title: 'Chat and Settings', lines: ['ui/chat.js, chat.html, chat.css', 'one WebView panel beside her'] },
   page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
 
   lib: { col: 'host', row: 0, title: 'lib.rs + config.rs', lines: ['startup, commands, tray;', 'settings and shortcut lists'] },
   agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals,', 'Open chats (agent/acp.rs)'] },
-  host: { col: 'host', row: 2, title: 'widget_host.rs + widgets.rs', lines: ['what a bubble is, and opening it;', 'file bridge by kind + target'] },
-  kinds: { col: 'host', row: 3, title: 'kinds.rs', lines: ['serves sealed widget pages;', 'recycles deleted widgets'] },
+  host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and errors by bubble;', 'granted HTTPS and browser links'] },
+  kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages; reads', 'their animations; recycles deleted'] },
   package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'checks the selected download'] },
-  reminders: { col: 'host', row: 5, title: 'reminders.rs', lines: ['times on checklists;', 'Due and the to-do count'] },
+  reminders: { col: 'host', row: 5, title: 'reminders.rs + widget_notices.rs', lines: ['checklist times, Due, to-do count;', 'opt-in notices for widget bubbles'] },
 
-  config: { col: 'outside', row: 0, title: 'config.json', lines: ['%APPDATA%\\luna: settings, shortcuts,', 'archived shortcuts, seen downloads'] },
+  config: { col: 'outside', row: 0, title: 'config.json', lines: ['%APPDATA%\\luna: settings, shortcuts, seen', 'downloads; widget-preferences, -notices'] },
   agents: { col: 'outside', row: 1, title: 'Agent programs', lines: ['Pi, Claude Code, ACP agents', '(stdin/stdout, ACP)'] },
   apps: { col: 'outside', row: 2, title: 'Browser and apps', lines: ['websites open in the browser;', 'apps launch directly'] },
-  widgets: { col: 'outside', row: 3, title: '%APPDATA%\\luna\\kinds', lines: ['one folder per widget:', 'kind.json, view.html, icon.png'] },
+  widgets: { col: 'outside', row: 3, title: '%APPDATA%\\luna\\kinds', lines: ['one folder per widget: kind.json,', 'view.html, icon.png, animations/'] },
   downloads: { col: 'outside', row: 4, title: 'Downloads', lines: ['widget downloads, .lunawidget;', 'moved to the Recycle Bin once added'] },
   files: { col: 'outside', row: 5, title: 'Documents\\Luna', lines: ['each bubble\'s kept file', '(a checklist, notes, ...)'] },
 };
@@ -51,12 +51,13 @@ const arrows = [
   { from: 'page', to: 'panel', label: 'luna.* bridge', fromSide: 'top', toSide: 'bottom', both: true },
   { from: 'lib', to: 'config', label: 'save, load', both: true },
   { from: 'agent', to: 'agents', label: 'prompts, replies', both: true },
-  { from: 'host', to: 'apps', label: 'open, launch', fromAt: 0.3, toAt: 0.3 },
+  { from: 'host', to: 'apps', label: 'links, apps', fromAt: 0.3, toAt: 0.3 },
   { from: 'host', to: 'kinds', label: 'which widget', fromSide: 'bottom', toSide: 'top' },
   { from: 'kinds', to: 'widgets', label: 'read, recycle', fromAt: 0.3, toAt: 0.3 },
   { from: 'package', to: 'downloads', label: 'read, recycle', fromAt: 0.75, toAt: 0.75 },
   { from: 'package', to: 'widgets', label: 'install', fromAt: 0.3, toAt: 0.75, via: 880, labelY: 532 },
   { from: 'reminders', to: 'files', label: 'checklists', fromAt: 0.3, toAt: 0.3 },
+  { from: 'reminders', to: 'config', label: 'notices', fromAt: 0.75, toAt: 0.75, via: 850, labelY: 196 },
   { from: 'host', to: 'files', label: 'kept file', fromAt: 0.75, toAt: 0.75, via: 915, labelY: 644, both: true },
 ];
 

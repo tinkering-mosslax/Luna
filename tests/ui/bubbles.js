@@ -299,6 +299,9 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(350); // Settle the card's scroll before opening a transient menu.
     await todoTile.press('Shift+F10');
     await p.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
+    check(`${scheme}: deleting a widget says its saved settings go with it, and saved lists stay`,
+      (await p.locator('.bubble-action-flyout .menu-warn').innerText()) === 'Removes To-do list and its bubble, with its saved settings. Your saved lists and notes stay.',
+      await p.locator('.bubble-action-flyout').innerText());
     await p.evaluate(() => { window.__st.failDelete = true; });
     const confirm = p.getByRole('menuitem', { name: 'Delete widget and bubbles', exact: true });
     await confirm.click();

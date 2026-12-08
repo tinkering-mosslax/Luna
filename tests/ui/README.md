@@ -59,9 +59,16 @@ The suite reports a pass only if the script exits successfully and ends with
   Shift+F10, move by arrow keys, close with Escape returning focus, keep the card's
   height and scroll position, and stay centered and still between actions and
   confirmation.
+- `widget-permissions.js` checks the permission and version summaries, consent and
+  revocation, and last-error cards with mocked Tauri commands.
 - `local-host.js` is mandatory in CI. It uses a small fixture under `tests/ui/fixtures/`
   to test the shared sandbox, file bridge, tabs, and recovery after a missing kind. It
-  also checks that the project picker opens without an Orca action. The fixture is not
+  also checks that the project picker opens without an Orca action; that a kind's
+  preferences are separate from its kept file and survive remounting; that `luna.animate`
+  reaches Luna for its own bubble only and the `desktopNotices` flag arrives; that
+  opted-in frames stop polling when closed; and that a `preload` widget starts its read
+  before mount, loads hidden without polling, opens in place, and survives another panel.
+  The fixture is not
   part of the app payload. The optional kind suite checks the project picker and that a
   new widget chat does not inherit draft attachments.
 - The core suite runs without a To-do package. Set `LUNA_TEST_KINDS` to the folder containing the standalone `todo/` package to also run `kinds.js`, `due.js`, `tabs.js`, and `when-test.js`. A supplied but incomplete fixture fails rather than silently skipping. Rust reminder tests cover the host's checklist timing regardless of whether To-do is present.
