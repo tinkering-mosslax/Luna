@@ -737,10 +737,12 @@ pub(crate) fn widget_read(app: AppHandle, kind: String, target: String) -> R<kin
 /// ...saving it (its new stamp).
 #[tauri::command]
 pub(crate) fn widget_write(app: AppHandle, kind: String, target: String, text: String) -> R<u64> {
-    let (path, _) = kept_file(&app, &kind, &target)?;
+    let (path, checklist) = kept_file(&app, &kind, &target)?;
     let stamp = kinds::keep(&path, &text)?;
-    // ticked off, or given a time: Luna's reminders know at once
-    std::thread::spawn(move || reminders::check(&app));
+    // Only checklist writes change reminders; the periodic scan is unchanged.
+    if checklist {
+        std::thread::spawn(move || reminders::check(&app));
+    }
     Ok(stamp)
 }
 

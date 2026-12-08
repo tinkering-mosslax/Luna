@@ -238,6 +238,9 @@ add no shortcut. The chosen project does not change where Luna discovers widgets
 | Kept warm | Only after the page calls `luna.keepWarm`. On close or switch, the frame is paused and parked (one at most) instead of removed: no file polling, saves, speech, hops or animations. Reopening the same bubble at the same kind version resumes that frame; another widget, a new version, or removing the bubble drops it. |
 | Close or switch | Otherwise remove the frame and stop checking its file. Ignore replies from superseded panel-open requests. The next bubble opens independently. |
 
+Only checklist writes request an immediate reminders scan; periodic scans still pick
+up edits made outside Luna.
+
 The file bridge (`widget_read`, `widget_write`, `widget_stamp`) addresses a bubble's
 file by its kind ID and kept-file target, not its position in the list. Removing or
 reordering another bubble therefore cannot redirect a file operation, and a removed
