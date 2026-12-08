@@ -4288,22 +4288,25 @@
       }
     );
   };
-  let firstPaint = null, hasRevealed = false;
-  function waitForFirstPaint() {
-    return firstPaint ??= new Promise((resolve) => {
-      const whenVisible = () => {
+  function waitForVisibleFrames(request) {
+    return new Promise((resolve) => {
+      let previous, missed = 0;
+      const sample = (now) => {
+        if (request !== panelRequest) return resolve();
         if (document.visibilityState === "hidden") {
-          document.addEventListener("visibilitychange", whenVisible, { once: true });
+          previous = undefined;
+          missed = 0;
+          document.addEventListener("visibilitychange", () => requestAnimationFrame(sample), { once: true });
           return;
         }
-        // Let the visible, still-transparent window finish one frame before its
-        // first animation. A hidden renderer can run CSS motion before Windows draws it.
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          if (document.visibilityState === "hidden") whenVisible();
-          else resolve();
-        }));
+        // Give a resumed renderer a transparent frame before starting the clock.
+        // Bound retries so a low refresh rate cannot prevent the entrance.
+        if (previous !== undefined && (now - previous <= 34 || ++missed >= 2)) return resolve();
+        previous = now;
+        requestAnimationFrame(sample);
       };
-      whenVisible();
+      if (document.visibilityState === "hidden") sample(0);
+      else requestAnimationFrame(sample);
     });
   }
   // A paused renderer can spend most of the CSS entrance on a frame nobody sees.
@@ -4319,10 +4322,17 @@
       a.pause();
       a.currentTime = 0;
     }
-    let previous = null, elapsed = 0;
+    let previous = null, elapsed = 0, lag = 0;
     const step = (now) => {
       if (morph.playState === "idle" || !bubbleEl.classList.contains("pop")) return;
-      if (previous !== null) elapsed = Math.min(duration, elapsed + Math.min(now - previous, 34));
+      if (previous !== null) {
+        const delta = now - previous;
+        const frame = Math.min(delta, 34);
+        // Recover a small missed-frame delay over the following frames, not in a jump.
+        const recovery = Math.min(lag, frame * 0.15, 34 - frame);
+        lag = Math.min(100, lag - recovery + delta - frame);
+        elapsed = Math.min(duration, elapsed + frame + recovery);
+      }
       previous = now;
       for (const a of motion) a.currentTime = elapsed;
       if (elapsed < duration) requestAnimationFrame(step);
@@ -4383,11 +4393,10 @@
     }
     snapHeight();
     if (toVersion) showVersionSection();
-    if (!hasRevealed && !reduced.matches) {
-      await waitForFirstPaint();
+    if (!reduced.matches) {
+      await waitForVisibleFrames(request);
       if (request !== panelRequest) return;
     }
-    hasRevealed = true;
     void bubbleEl.offsetWidth;
     bubbleEl.classList.remove("instant");
     bubbleEl.classList.add("live");
