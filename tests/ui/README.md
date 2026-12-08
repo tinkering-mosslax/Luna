@@ -116,7 +116,8 @@ The suite reports a pass only if the script exits successfully and ends with
 - `first-motion.js` simulates delayed window visibility on repeated fresh loads. It checks
   that Chat, Settings and widgets start exactly one entrance after visibility, even with
   a duplicate open request, and that reduced motion skips opening and closing animations.
-  It does not measure native Windows paint timing.
+  A simulated 550 ms renderer stall checks that motion resumes instead of jumping to
+  the end on both first open and reopen. This does not measure native Windows paint timing.
 - `opening.js` checks opening: a reopen after Luna moved lays out on her new side from
   its first frame (no fade across, no jump). Settings and widgets open from what Luna sends,
   without waiting. The same panel asked for twice at once is prepared and popped once.

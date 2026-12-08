@@ -4304,6 +4304,30 @@
       whenVisible();
     });
   }
+  // A paused renderer can spend most of the CSS entrance on a frame nobody sees.
+  // Use the same keyframes but cap the advance after a missed frame, including on
+  // reopen after idle. Normal frames still use their actual elapsed time.
+  function playEntrance() {
+    const names = new Set(["morph-in", "fade-in", "contents-in"]);
+    const motion = bubbleEl.getAnimations({ subtree: true }).filter((a) => names.has(a.animationName));
+    const morph = motion.find((a) => a.animationName === "morph-in");
+    if (!morph) return;
+    const duration = morph.effect.getComputedTiming().endTime;
+    for (const a of motion) {
+      a.pause();
+      a.currentTime = 0;
+    }
+    let previous = null, elapsed = 0;
+    const step = (now) => {
+      if (morph.playState === "idle" || !bubbleEl.classList.contains("pop")) return;
+      if (previous !== null) elapsed = Math.min(duration, elapsed + Math.min(now - previous, 34));
+      previous = now;
+      for (const a of motion) a.currentTime = elapsed;
+      if (elapsed < duration) requestAnimationFrame(step);
+      else bubbleEl.classList.remove("pop");
+    };
+    requestAnimationFrame(step);
+  }
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
@@ -4365,7 +4389,10 @@
     void bubbleEl.offsetWidth;
     bubbleEl.classList.remove("instant");
     bubbleEl.classList.add("live");
-    if (!reduced.matches) bubbleEl.classList.add("pop");
+    if (!reduced.matches) {
+      bubbleEl.classList.add("pop");
+      playEntrance();
+    }
     lastRegion = "";
     scheduleRegion();
     panelChanging = false;

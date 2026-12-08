@@ -69,7 +69,10 @@ an earlier close or side-crossing was still in progress. A panel that is already
 visible still fades across when Luna carries it to the other side. On first opening,
 the visible WebView gets one transparent frame before the entrance animation starts.
 That keeps the beginning of the motion from running behind the hidden native window.
-Reduced motion still reveals the panel without the entrance.
+The entrance uses the same half-second keyframes, but advances by at most 34 ms per
+rendered frame. A long frame gap on startup or after idle can still delay the opening,
+but it cannot consume the rest of the motion at once. Reduced motion still reveals
+the panel without the entrance.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically

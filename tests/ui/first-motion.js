@@ -48,6 +48,37 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
         assert.deepEqual(await p.evaluate(() => window.__starts), ['visible'], `${mode}: one visible entrance`);
       } finally { await p.close(); }
     }
+    // Simulate a dropped frame longer than the whole entrance. The next frame
+    // must still be mid-motion, not already at the final clip.
+    const stalled = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'no-preference' });
+    try {
+      await stalled.goto(pathToFileURL(file).href);
+      await stalled.waitForFunction(() => window.__warmed);
+      for (const showing of [1, 2]) {
+        if (showing === 2) {
+          await stalled.evaluate(() => window.__emit('bubble-close', {}));
+          await stalled.waitForFunction(() => window.__calls.some(([cmd]) => cmd === 'tuck_away'));
+        }
+        const after = await stalled.evaluate(showing => new Promise(resolve => {
+          window.__lunaVisibility = 'visible';
+          window.__emit('bubble-show', { mode: 'chat', showing });
+          const bubble = document.getElementById('bubble');
+          const sample = () => {
+            const before = bubble.getAnimations().find(a => a.animationName === 'morph-in');
+            if (!(before?.currentTime >= 65)) return requestAnimationFrame(sample);
+            const until = performance.now() + 550;
+            while (performance.now() < until) {}
+            requestAnimationFrame(() => {
+              const morph = bubble.getAnimations().find(a => a.animationName === 'morph-in');
+              resolve({ opening: bubble.classList.contains('pop'), time: morph?.currentTime });
+            });
+          };
+          requestAnimationFrame(sample);
+        }), showing);
+        assert(after.opening && after.time >= 0 && after.time < 200, JSON.stringify({ showing, ...after }));
+        await stalled.waitForFunction(() => document.querySelector('#bubble.live:not(.pop)'));
+      }
+    } finally { await stalled.close(); }
     const reduced = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' });
     try {
       await reduced.goto(pathToFileURL(file).href);
