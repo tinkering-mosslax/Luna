@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "worker",
+  "description": "Luna's hidden window for widgets' background pages: their file, preferences, allowed sites, cache and notices only",
+  "windows": [
+    "worker"
+  ],
+  "permissions": [
+    "core:event:default",
+    "allow-background-jobs",
+    "allow-background-fetch",
+    "allow-background-cache",
+    "allow-background-notify",
+    "allow-widget-read",
+    "allow-widget-write",
+    "allow-widget-preferences",
+    "allow-widget-error"
+  ]
+}

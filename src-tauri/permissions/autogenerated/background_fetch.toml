@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-background-fetch"
+description = "Enables the background_fetch command without any pre-configured scope."
+commands.allow = ["background_fetch"]
+
+[[permission]]
+identifier = "deny-background-fetch"
+description = "Denies the background_fetch command without any pre-configured scope."
+commands.deny = ["background_fetch"]

@@ -22,6 +22,13 @@ struct Notice {
     animation: Option<String>,
 }
 
+/// Whether notices are in the form Luna reads (a background page's, before they're saved).
+pub fn well_formed(raw: &[u8]) -> bool {
+    serde_json::from_slice::<Snapshot>(raw).is_ok_and(|s| s.version == 1 && s.notices.len() <= MAX_EVENTS
+        && s.notices.iter().all(|n| crate::kinds::valid_id(&n.id) && !n.text.trim().is_empty() && n.text.chars().count() <= 120
+            && !n.text.chars().any(char::is_control) && n.animation.as_deref().is_none_or(crate::kinds::valid_id)))
+}
+
 struct Inbox {
     after: i64,
     seen: HashSet<(String, i64)>,
@@ -112,6 +119,16 @@ pub fn start(app: &tauri::AppHandle) {
             std::thread::sleep(Duration::from_secs(2));
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn only_well_formed_notices_are_saved() {
+    assert!(well_formed(br#"{"version":1,"notices":[{"id":"goal-1","issuedAt":1,"text":"Goal!","animation":"sample-kick"}]}"#));
+    assert!(well_formed(br#"{"version":1,"notices":[]}"#));
+    assert!(!well_formed(br#"{"version":1,"notices":[{"id":"Goal","issuedAt":1,"text":"x"}]}"#));
+    assert!(!well_formed(br#"{"version":1,"notices":[{"id":"g","issuedAt":1,"text":"x","extra":1}]}"#));
+    assert!(!well_formed(br#"{"version":2,"notices":[]}"#));
 }
 
 #[cfg(test)]

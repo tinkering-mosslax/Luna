@@ -83,6 +83,13 @@ fn reason(e: &ureq::Error) -> String {
 }
 
 pub fn fetch(kind: &str, url: &str, allowed: &[String]) -> Result<serde_json::Value, String> {
+    let (status, content_type, url, bytes) = fetch_bytes(kind, url, allowed)?;
+    Ok(serde_json::json!({ "status": status, "contentType": content_type,
+        "url": url, "body": String::from_utf8_lossy(&bytes) }))
+}
+
+/// The same request, its reply as bytes (a picture a background page saves; see kinds.rs).
+pub fn fetch_bytes(kind: &str, url: &str, allowed: &[String]) -> Result<(u16, String, String, Vec<u8>), String> {
     let url = check(url, allowed)?;
     if !admit(kind) {
         return Err("This widget is making too many requests; wait a moment.".into());
@@ -104,8 +111,7 @@ pub fn fetch(kind: &str, url: &str, allowed: &[String]) -> Result<serde_json::Va
     if bytes.len() as u64 > MAX_RESPONSE {
         return Err("The answer is too big for a widget.".into());
     }
-    Ok(serde_json::json!({ "status": status, "contentType": content_type,
-        "url": url.as_str(), "body": String::from_utf8_lossy(&bytes) }))
+    Ok((status, content_type, url.to_string(), bytes))
 }
 
 #[cfg(test)]

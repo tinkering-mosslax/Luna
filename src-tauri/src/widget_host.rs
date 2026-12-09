@@ -634,6 +634,7 @@ pub(crate) async fn delete_kind(app: AppHandle, id: String) -> R<Value> {
             g.cfg.shortcuts.retain(|s| s.kind != id);
             g.cfg.archived_shortcuts.retain(|s| s.kind != id);
             g.cfg.widget_grants.remove(&id);
+            g.cfg.widget_background.retain(|k| *k != id);
             g.cfg.menu_order.retain(|key| !targets.contains(key));
             let prefix = format!("{id}@");
             g.cfg.seen_downloads.retain(|key| !key.starts_with(&prefix));
@@ -686,8 +687,12 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
             if granted.is_empty() {
                 g.cfg.widget_grants.remove(&k.id);
             }
-            config::save(&g.cfg);
         }
+        // (nor starts a background page you didn't allow: a new one asks first)
+        if kinds::background_page(&k).is_none() || !g.cfg.widget_grants.contains_key(&k.id) {
+            g.cfg.widget_background.retain(|id| *id != k.id);
+        }
+        config::save(&g.cfg);
         Ok(k.id)
     })
     .await
@@ -725,7 +730,8 @@ fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf
 
 /// A kind's page reading its bubble's file.
 #[tauri::command]
-pub(crate) fn widget_read(app: AppHandle, kind: String, target: String) -> R<kinds::Kept> {
+pub(crate) fn widget_read(window: tauri::Window, app: AppHandle, kind: String, target: String) -> R<kinds::Kept> {
+    crate::background::check_shared_access(&window, &app, &kind, &target)?;
     let (path, checklist) = kept_file(&app, &kind, &target)?;
     if checklist {
         reminders::today(&path)
@@ -736,7 +742,8 @@ pub(crate) fn widget_read(app: AppHandle, kind: String, target: String) -> R<kin
 
 /// ...saving it (its new stamp).
 #[tauri::command]
-pub(crate) fn widget_write(app: AppHandle, kind: String, target: String, text: String) -> R<u64> {
+pub(crate) fn widget_write(window: tauri::Window, app: AppHandle, kind: String, target: String, text: String) -> R<u64> {
+    crate::background::check_shared_access(&window, &app, &kind, &target)?;
     let (path, checklist) = kept_file(&app, &kind, &target)?;
     let stamp = kinds::keep(&path, &text)?;
     // Only checklist writes change reminders; the periodic scan is unchanged.
@@ -748,7 +755,8 @@ pub(crate) fn widget_write(app: AppHandle, kind: String, target: String, text: S
 
 /// An open kind's small, private preferences, independent of its kept file.
 #[tauri::command]
-pub(crate) fn widget_preferences(app: AppHandle, kind: String, target: String, text: Option<String>) -> R<String> {
+pub(crate) fn widget_preferences(window: tauri::Window, app: AppHandle, kind: String, target: String, text: Option<String>) -> R<String> {
+    crate::background::check_shared_access(&window, &app, &kind, &target)?;
     kept_file(&app, &kind, &target)?;
     let root = crate::config::config_dir().ok_or("Luna's profile is unavailable.")?;
     kinds::preferences(&root, &kind, &target, text.as_deref())
@@ -774,17 +782,23 @@ pub(crate) fn widget_hop(app: AppHandle) {
 
 /// Allow the exact sites shown in an Add or widget card, or revoke them with an empty list.
 #[tauri::command]
-pub(crate) fn grant_widget(app: AppHandle, id: String, sites: Vec<String>) -> R<Value> {
+pub(crate) fn grant_widget(app: AppHandle, id: String, sites: Vec<String>, background: bool) -> R<Value> {
     let kind = kinds::find(&id).ok_or("That widget isn't installed.")?;
-    if !sites.is_empty() && (sites != kinds::network_hosts(&kind) || kinds::needs_newer(&kind).is_some()) {
+    if !sites.is_empty() && (sites != kinds::network_hosts(&kind) || kinds::needs_newer(&kind).is_some()
+        || background != kinds::background_page(&kind).is_some()) {
         return Err("The widget's permissions changed. Review them again.".into());
     }
     let agent = app.state::<SharedAgent>();
     {
         let mut g = lock(&agent.inner);
+        // a background page is allowed with the sites it may contact, and stops with them
+        g.cfg.widget_background.retain(|k| *k != id);
         if sites.is_empty() {
             g.cfg.widget_grants.remove(&id);
         } else {
+            if background {
+                g.cfg.widget_background.push(id.clone());
+            }
             g.cfg.widget_grants.insert(id, sites);
         }
         config::save(&g.cfg);
@@ -834,7 +848,8 @@ pub(crate) fn note_error(app: &AppHandle, kind: &str, target: &str, message: &st
 
 /// A widget's page reporting an error (an uncaught exception, a failed request it chose to report).
 #[tauri::command]
-pub(crate) fn widget_error(app: AppHandle, kind: String, target: String, message: String) -> R<()> {
+pub(crate) fn widget_error(window: tauri::Window, app: AppHandle, kind: String, target: String, message: String) -> R<()> {
+    crate::background::check_shared_access(&window, &app, &kind, &target)?;
     kept_file(&app, &kind, &target)?;
     note_error(&app, &kind, &target, &message);
     Ok(())

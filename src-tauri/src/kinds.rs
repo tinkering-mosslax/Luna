@@ -45,6 +45,9 @@ pub struct Kind {
     pub needs_luna: String,
     /// The sites its page may contact (exact host names, https only), once you allow them.
     pub network: Vec<String>,
+    /// A page of its own (`worker.html`) that Luna keeps running out of sight while she
+    /// runs, once you allow it (see background.rs). It may contact only `network` sites.
+    pub background: String,
 }
 
 /// This Luna's version, for a kind's `needsLuna`.
@@ -104,12 +107,20 @@ pub fn network_hosts(kind: &Kind) -> Vec<String> {
 pub fn capabilities(kind: &Kind, has_animations: bool) -> serde_json::Value {
     serde_json::json!({
         "network": network_hosts(kind),
+        "background": background_page(kind).is_some(),
         "notices": kind.desktop_notices,
         "preload": kind.preload,
         "reminders": kind.reminders == "checklist",
         "animations": has_animations,
         "needsNewer": needs_newer(kind),
     })
+}
+
+/// The background page a kind names, if it's a page in its own folder (and it can contact
+/// sites: without any, there is nothing for it to do out of sight).
+pub fn background_page(kind: &Kind) -> Option<String> {
+    let page = kind.background.trim();
+    (safe_relative(page) && page.ends_with(".html") && !network_hosts(kind).is_empty()).then(|| page.to_string())
 }
 
 /// Whether an installed kind has any animations of its own.
@@ -230,7 +241,12 @@ pub fn delete<'a>(id: &str, kept: impl Iterator<Item = &'a str>) -> Result<(), S
     if kept.filter_map(|p| Path::new(p).canonicalize().ok()).any(|p| p.starts_with(&resolved)) {
         return Err("Move the bubble's saved file out of the widget folder first.".into());
     }
-    crate::util::to_recycle_bin(&resolved)
+    crate::util::to_recycle_bin(&resolved)?;
+    // what its background page saved goes with it (downloaded copies, nothing of yours)
+    if let Some(cache) = cache_dir(id) {
+        let _ = std::fs::remove_dir_all(cache);
+    }
+    Ok(())
 }
 
 /// One usable kind, by its folder name.
@@ -246,6 +262,9 @@ pub fn icon(id: &str) -> Option<PathBuf> {
 
 /// Where bubbles keep their files, unless you choose somewhere else: Documents\Luna.
 pub fn keep_dir() -> PathBuf {
+    if std::env::var_os("LUNA_ISOLATED_PROFILE").is_some() {
+        return crate::config::config_dir().unwrap_or_default().join("files");
+    }
     dirs::document_dir().unwrap_or_else(crate::util::home_dir).join("Luna")
 }
 
@@ -276,14 +295,109 @@ pub fn serve(path: &str) -> (u16, &'static str, Vec<u8>) {
         return (404, "text/plain", vec![]);
     }
     let base = dir().join(id);
-    if rest.is_empty() || rest == "view.html" {
-        let Ok(html) = std::fs::read_to_string(base.join("view.html")) else { return (404, "text/plain", vec![]) };
+    if rest.is_empty() || rest.ends_with(".html") {
+        let page = if rest.is_empty() { "view.html" } else { rest };
+        let Ok(html) = std::fs::read_to_string(base.join(page)) else { return (404, "text/plain", vec![]) };
         return (200, "text/html", with_kit(&html).into_bytes());
     }
-    match std::fs::read(base.join(rest)) {
+    // The kind's own files first; then what its background page saved (see `cache_write`),
+    // which outlives an update of the kind.
+    match std::fs::read(base.join(rest)).or_else(|e| cache_file(id, rest).ok_or(e).and_then(std::fs::read)) {
         Ok(b) => (200, mime_of(rest), b),
         Err(_) => (404, "text/plain", vec![]),
     }
+}
+
+// ---------- what a background page keeps beside its kind ----------
+
+const CACHE_FILE_MAX: usize = 2 * 1024 * 1024;
+const CACHE_TOTAL_MAX: u64 = 64 * 1024 * 1024;
+const CACHE_FILES_MAX: usize = 6000;
+
+/// Where a kind's background page keeps files: beside Luna's settings, not in the kind's
+/// folder, so an update of the kind keeps them. Deleting the kind deletes them.
+pub fn cache_dir(id: &str) -> Option<PathBuf> {
+    valid_id(id).then(|| crate::config::config_dir().unwrap_or_default().join("widget-cache").join(id))
+}
+
+/// A name a background page may save under: `logos/123.png`, `season/fa-cup.js`. Lowercase,
+/// at most three parts, and only pictures, scripts or data.
+pub fn cache_name(name: &str) -> bool {
+    safe_relative(name) && name.len() <= 120 && name.split('/').count() <= 3
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+        && matches!(name.rsplit('.').next(), Some("png" | "jpg" | "gif" | "webp" | "js" | "json"))
+}
+
+fn cache_file(id: &str, name: &str) -> Option<PathBuf> {
+    cache_name(name).then(|| cache_dir(id)).flatten().map(|d| d.join(name))
+}
+
+fn cache_usage(dir: &Path) -> (u64, usize) {
+    let (mut bytes, mut files) = (0, 0);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.metadata() {
+                Ok(m) if m.is_dir() => stack.push(e.path()),
+                Ok(m) => { bytes += m.len(); files += 1; }
+                Err(_) => {}
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// Save one of a background page's files, whole or not at all, within its kind's allowance.
+pub fn cache_write(id: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let file = cache_file(id, name).ok_or("That isn't a name a widget can save under.")?;
+    if bytes.len() > CACHE_FILE_MAX {
+        return Err("That file is too big for a widget's cache.".into());
+    }
+    let root = cache_dir(id).unwrap_or_default();
+    let old = std::fs::metadata(&file).map(|m| m.len()).ok();
+    let (used, files) = cache_usage(&root);
+    if used - old.unwrap_or(0) + bytes.len() as u64 > CACHE_TOTAL_MAX || (old.is_none() && files >= CACHE_FILES_MAX) {
+        return Err("The widget's cache is full.".into());
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::util::write_atomic(&file, bytes).map_err(|e| e.to_string())
+}
+
+/// A background page's saved text file, if it has one.
+pub fn cache_read(id: &str, name: &str) -> Option<String> {
+    let file = cache_file(id, name)?;
+    (std::fs::metadata(&file).ok()?.len() as usize <= CACHE_FILE_MAX).then(|| std::fs::read_to_string(file).ok()).flatten()
+}
+
+/// The names a background page saved in one of its folders (`logos`), or at its top.
+pub fn cache_list(id: &str, folder: &str) -> Vec<String> {
+    let Some(root) = cache_dir(id) else { return vec![] };
+    let at = if folder.is_empty() { Some(root) } else { (safe_relative(folder) && folder.split('/').count() <= 2).then(|| root.join(folder)) };
+    let mut names: Vec<String> = at.into_iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|n| if folder.is_empty() { n } else { format!("{folder}/{n}") })
+        .filter(|n| cache_name(n))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A picture's kind and size from its first bytes: only PNG, JPEG, GIF and WebP are kept.
+pub fn picture(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
+    let be = |i: usize| -> Option<u32> { Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?)) };
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
+        return Some(("png", be(16)?, be(20)?));
+    }
+    if bytes.starts_with(b"\xff\xd8\xff") { return Some(("jpg", 0, 0)); }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        let le = |i: usize| bytes.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32);
+        return Some(("gif", le(6)?, le(8)?));
+    }
+    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { return Some(("webp", 0, 0)); }
+    None
 }
 
 /// The page with Luna's kit put in first, so `luna` and her look are there before it runs.
@@ -527,6 +641,22 @@ mod tests {
         let caps = capabilities(&sites, true);
         assert_eq!(caps["network"], serde_json::json!(["api.weather.com", "site.espn.com"]));
         assert_eq!(caps["animations"], true);
+    }
+
+    #[test]
+    fn a_background_cache_keeps_only_safe_names_and_real_pictures() {
+        for ok in ["logos/123.png", "season/fa-cup.js", "catalogue.json", "a/b/c.json"] {
+            assert!(cache_name(ok), "{ok}");
+        }
+        for bad in ["", "../x.png", "logos/X.png", "a/b/c/d.png", "view.html", "x.exe", ".hidden.json", "a\\b.png"] {
+            assert!(!cache_name(bad), "{bad}");
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend(32u32.to_be_bytes());
+        png.extend(32u32.to_be_bytes());
+        assert_eq!(picture(&png), Some(("png", 32, 32)));
+        assert_eq!(picture(b"GIF89a\x10\0\x08\0"), Some(("gif", 16, 8)));
+        assert_eq!(picture(b"<html>"), None);
     }
 
     #[test]

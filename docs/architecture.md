@@ -212,7 +212,7 @@ the file is moved. A failed recycle leaves the shortcuts in place.
 straight in Windows' Downloads folder: once when Settings opens and every two seconds
 while **Add a bubble** or an installed widget's bubble details card is visible in
 Settings. The card offers **Update** above **Remove**, using the same installer as the
-gallery. Nothing runs in the background. Listing records a SHA-256 fingerprint of the
+gallery. Listing never runs package code. Listing records a SHA-256 fingerprint of the
 package bytes. Add and Update pass that fingerprint to the Rust host, which checks the
 bytes it will install. If the download changed or disappeared, nothing is installed or
 recycled; Settings refreshes the available downloads and waits for another choice.
@@ -271,7 +271,8 @@ target, so another bubble's position or removal can't redirect anything.
 | Preferences | `luna.preferences()` | `%APPDATA%\luna\widget-preferences\<key>.txt`, ≤ 32 KiB, written atomically | Kept, so Restore brings them back; deleted when the shortcut is deleted for good | Deleted |
 | Preload and keep warm | `preload`, `luna.keepWarm`, `luna.ready()` | One paused frame in the panel, never polled | Dropped | Dropped |
 | Animations | `animations/` | Read from the kind's folder when played; nothing cached | Playing one stops | Gone with the folder |
-| Notices | `desktopNotices` + a program of its own | Read from `%APPDATA%\luna\widget-notices\<key>.json`; per-bubble queue in memory | Pending one dropped; playing one stops | No longer read |
+| Notices | `desktopNotices` + a program of its own or its background page | Read from `%APPDATA%\luna\widget-notices\<key>.json`; per-bubble queue in memory | Pending one dropped; playing one stops | No longer read |
+| Background page | `background` + `network`, allowed in Settings | One sealed frame in the hidden `worker` window; files in `%APPDATA%\luna\widget-cache\<id>\` (≤ 64 MiB, kept through updates) | Stopped; cache kept | Stopped; cache deleted |
 
 `<key>` is the lowercase hex SHA-256 of the compact JSON `[kind, target]` (see
 `kinds::identity_key`).
@@ -281,8 +282,10 @@ target, so another bubble's position or removal can't redirect anything.
 The iframe keeps its restrictive CSP, including `connect-src 'none'`. `luna.fetch` is a
 host-mediated GET, available only to the frame on screen (not a preloaded or parked one). The host intersects the current
 manifest's exact domains with that kind's grants in `config.json`. Approval sends the
-sites shown in Settings and fails if the manifest changed. Updates don't grant new sites;
-they drop grants no longer requested. Removing a bubble doesn't affect another bubble's
+sites and background capability shown in Settings and fails if either changed. Updates don't grant new sites;
+they drop grants no longer requested. An open bubble card refreshes its permission
+prompt after an update, so new requests are visible without leaving Settings.
+Removing a bubble doesn't affect another bubble's
 grants; deleting the kind does. Revocation prevents new requests, not replies already in flight.
 
 [`widget_net.rs`](../src-tauri/src/widget_net.rs) accepts public HTTPS domains on the
@@ -296,6 +299,39 @@ session (also written to Luna's log, once per distinct message). Deleting the bu
 good, or its widget, forgets it. Settings shows it with Clear. Script errors and rejected promises are reported
 by the kit; Chromium may redact details from a sandboxed frame. Widget authors can report
 a short message explicitly. Don't include private data in diagnostics.
+
+### Background pages
+
+A kind may name a page of its own in `background` (an `.html` file in its folder) if it
+also names `network` sites. [`background.rs`](../src-tauri/src/background.rs) runs it only
+for a kind whose bubble is active (not archived), whose ID is in `widgetBackground`, and
+that still has at least one granted site, and only for a compatible `needsLuna`.
+`widgetBackground` is set by the same `grant_widget` call that grants the sites (**Allow
+and add**, or **Allow** on the card, which says the widget keeps working while Luna runs)
+and cleared when they are revoked, when the kind is deleted, or when an update drops
+`background` or every granted site. An update that adds `background` to an already
+allowed kind doesn't start it: the card asks again. `save_settings` can't change it.
+
+While any page may run, the host keeps one hidden, undecorated window (`worker`,
+[`ui/worker.html`](../ui/worker.html)) and destroys it when none may. Every ten seconds
+it emits `background-tick` with the list of pages that may run; the window adds or removes
+sealed iframes to match (the URL carries the kind version, so an update restarts the
+page) and passes the tick on, so a page can do its work even while a hidden window's
+timers are throttled. The window's capability (`capabilities/worker.json`) allows only the
+bubble file and preference commands, error reports and the four `background_*`
+commands. The background commands check the caller is the worker window, and both
+background commands and shared bridge calls from this window check that the kind and
+target are still allowed to run. `background_fetch` uses `widget_net`, limiting access
+to the current manifest's granted sites, with the same per-kind rate limit as the open page. `background_cache`
+writes, reads and lists the kind's cache in `%APPDATA%\luna\widget-cache\<id>\`:
+lowercase names of at most three parts ending in `.png`, `.jpg`, `.gif`, `.webp`, `.js`
+or `.json`, at most 2 MiB each, 64 MiB and 6,000 files in all, written atomically. Its
+`fetch` downloads straight from an allowed site into the cache and keeps only a real
+picture of at most 256 KiB whose format matches its name. The kind's pages request cache
+files as their own: `kinds::serve` answers from the kind's folder first, then from its
+cache, so a package's own files always win and the cache survives updates.
+`background_notify` writes the bubble's notices file (only with `desktopNotices`, at
+most 16 KiB, in the form `widget_notices.rs` reads) for the usual notice path.
 
 ### Widget animations and notices
 
@@ -313,8 +349,8 @@ There are two triggers. `luna.animate(name, text)` from an open page calls
 `widget_animate`, which accepts only the active bubble's kind and target. While the page
 is closed, [`widget_notices.rs`](../src-tauri/src/widget_notices.rs) polls
 `%APPDATA%\luna\widget-notices\<key>.json` for active bubbles of kinds with
-`desktopNotices: true`. These files are written by a separate program of the widget's
-own; Luna never starts or installs it. The key is the SHA-256 of `[kind, target]`.
+`desktopNotices: true`. These files are written by the widget's background page (see
+above) or by a separate program of its own, which Luna never starts or installs. The key is the SHA-256 of `[kind, target]`.
 Notices are bounded text with an optional animation name. Each is shown once and only
 when fresh. Notices from before startup, from the future, more than 30 seconds old, or for
 removed bubbles are ignored. A widget notice can appear beside an open panel without

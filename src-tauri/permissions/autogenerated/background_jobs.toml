@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-background-jobs"
+description = "Enables the background_jobs command without any pre-configured scope."
+commands.allow = ["background_jobs"]
+
+[[permission]]
+identifier = "deny-background-jobs"
+description = "Denies the background_jobs command without any pre-configured scope."
+commands.deny = ["background_jobs"]

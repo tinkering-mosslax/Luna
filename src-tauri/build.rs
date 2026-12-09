@@ -59,6 +59,10 @@ const COMMANDS: &[&str] = &[
     "agent_setup",
     "widget_sign_out",
     "update_info",
+    "background_jobs",
+    "background_fetch",
+    "background_cache",
+    "background_notify",
 ];
 
 fn main() {

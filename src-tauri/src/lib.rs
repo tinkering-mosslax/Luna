@@ -6,10 +6,12 @@ mod cat_native;
 mod config;
 mod kind_package;
 mod kinds;
+mod background;
 mod reminders;
 #[cfg(any(windows, test))]
 mod kind_animation;
-#[cfg(any(windows, test))]
+// (background pages leave notices on any system; Windows shows them)
+#[cfg_attr(not(windows), allow(dead_code))]
 mod widget_notices;
 mod widget_net;
 mod projects;
@@ -662,7 +664,7 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         if let (Some(m), Some(s)) = (merged.as_object_mut(), settings.as_object()) {
             for (k, v) in s {
                 // Network consent is changed only by the dedicated grant command.
-                if m.contains_key(k) && !matches!(k.as_str(), "last" | "openChats" | "widgetGrants") {
+                if m.contains_key(k) && !matches!(k.as_str(), "last" | "openChats" | "widgetGrants" | "widgetBackground") {
                     m.insert(k.clone(), v.clone());
                 }
             }
@@ -945,6 +947,8 @@ pub fn run() {
                 cfg.clone(),
             );
             app.manage(agent);
+            // widgets' background pages you allowed, out of sight while she runs
+            background::start(&handle);
             // notices a widget's own local program leaves for its bubbles (opt-in, data only)
             #[cfg(windows)]
             widget_notices::start(&handle);
@@ -1101,7 +1105,11 @@ pub fn run() {
             delete_conversation,
             setup::agent_status,
             setup::agent_setup,
-            widget_host::widget_sign_out
+            widget_host::widget_sign_out,
+            background::background_jobs,
+            background::background_fetch,
+            background::background_cache,
+            background::background_notify
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Luna")
@@ -1138,10 +1146,13 @@ mod permission_tests {
         let build = include_str!("../build.rs");
         let granted = include_str!("../capabilities/default.json");
         let remote = include_str!("../capabilities/widgets.json");
+        let worker = include_str!("../capabilities/worker.json");
         for c in &handled {
             assert!(build.contains(&format!("\"{c}\"")), "{c} is missing from build.rs");
             let perm = format!("\"allow-{}\"", c.replace('_', "-"));
-            assert!(granted.contains(&perm) || remote.contains(&perm), "{c} isn't granted");
+            assert!(granted.contains(&perm) || remote.contains(&perm) || worker.contains(&perm), "{c} isn't granted");
+            // background commands belong to the hidden worker window only
+            assert_eq!(c.starts_with("background_"), worker.contains(&perm) && !granted.contains(&perm), "{c} is granted to the wrong window");
         }
         // websites only ever get the two reporting commands
         assert_eq!(remote.matches("\"allow-").count(), 2);

@@ -1,5 +1,6 @@
 // Settings shows what a widget can do before you add it, asks before it contacts a site,
-// refuses one made for a newer Luna, and shows a bubble's last error with Clear.
+// refuses one made for a newer Luna, asks before one keeps working in the background, and
+// shows a bubble's last error with Clear.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -23,12 +24,15 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     if (c === 'list_kinds') return { kinds: [
       { id: 'weather', name: 'Weather', about: 'The forecast', ext: '.md', glyph: null, version: 1, caps: caps({ network: ['api.weather.com'], animations: true }) },
       { id: 'future', name: 'Future thing', about: 'From tomorrow', ext: '.md', glyph: null, version: 1, caps: caps({ needsNewer: '9.0.0' }) },
-      { id: 'radar', name: 'Radar', about: 'Rain nearby', ext: '.md', glyph: null, version: 1, caps: caps({ network: ['api.radar.com'] }) },
+      { id: 'radar', name: 'Radar', about: 'Rain nearby', ext: '.md', glyph: null, version: 1, caps: caps({ network: ['api.radar.com'], background: true }) },
       { id: 'notes', name: 'Notes', about: 'Plain notes', ext: '.md', glyph: null, version: 1, caps: caps({}) },
     ], keepIn: 'C:\\\\Docs', folder: 'C:\\\\kinds' };
     if (c === 'list_downloads') return st.discarded ? [] : [{ file: 'C:/Users/me/Downloads/future-sample.lunawidget', id: 'unwanted', name: 'Unwanted download', about: 'Not for me', ext: '.md', version: 1, glyph: null, fingerprint: 'f1', caps: caps({}) }];
     if (c === 'discard_download') { st.calls.push(['discard', a.file, a.fingerprint]); st.discarded = true; return null; }
-    if (c === 'grant_widget') { st.calls.push(['grant', a.id, a.sites]); st.widgetGrants = { ...st.widgetGrants, [a.id]: a.sites }; return { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st }; }
+    if (c === 'grant_widget') { st.calls.push(['grant', a.id, a.sites, a.background]); st.widgetGrants = { ...st.widgetGrants, [a.id]: a.sites };
+      // (like the host: a background page is allowed with its sites, and stops with them)
+      st.widgetBackground = (st.widgetBackground || []).filter((id) => id !== a.id).concat(a.sites.length && a.background === true ? [a.id] : []);
+      return { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st }; }
     if (c === 'widget_errors') return st.errors;
     if (c === 'clear_widget_error') { st.calls.push(['clear', a.kind, a.target]); st.errors = []; return null; }
   }`;
@@ -61,10 +65,10 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     assert.deepEqual((await st()).calls.at(-1), ['clear', 'weather', 'C:\\Docs\\Weather.md']);
     await p.locator('#bubble-card .kind-allow .link-btn').click();
     await p.waitForFunction(() => !document.querySelector('#bubble-card .card-content:not([inert]) .kind-allow'));
-    assert.deepEqual((await st()).calls.at(-1), ['grant', 'weather', ['api.weather.com']]);
+    assert.deepEqual((await st()).calls.at(-1), ['grant', 'weather', ['api.weather.com'], false]);
     await p.getByRole('button', { name: 'Revoke internet access' }).click();
     await p.locator('#bubble-card .card-content:not([inert]) .kind-allow').waitFor();
-    assert.deepEqual((await st()).calls.at(-1), ['grant', 'weather', []]);
+    assert.deepEqual((await st()).calls.at(-1), ['grant', 'weather', [], false]);
     console.log('PASS a widget card shows what it can do, asks to allow its site, shows and clears its last error');
 
     // the gallery: a widget made for a newer Luna says so and can't be added
@@ -93,11 +97,27 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.waitForTimeout(300);
     const add = p.locator('#bubble-card .card-form .btn.primary');
     assert.equal(await add.innerText(), 'Allow and add');
+    assert((await card()).includes('Contacts api.radar.com · Keeps working while Luna runs'), await card());
     await p.fill('#bubble-card .card-form .field', 'Radar at home');
     await add.click();
     await p.waitForFunction(() => window.__st.shortcuts.some((s) => s.name === 'Radar at home'));
-    assert.deepEqual((await st()).calls, [['grant', 'radar', ['api.radar.com']]]);
+    assert.deepEqual((await st()).calls, [['grant', 'radar', ['api.radar.com'], true]]);
+    assert.deepEqual((await st()).widgetBackground, ['radar']);
     console.log('PASS a widget that contacts a site is added with Allow and add, which allows it');
+
+    // an update that newly works in the background asks again, with its sites
+    await p.evaluate(() => { window.__st.widgetBackground = []; window.__emit('settings-changed', { maxShortcuts: 6, customAgents: [], extraProjects: [], ...window.__st }); });
+    // (the card is drawn afresh when shown: look at another bubble, then back)
+    await p.locator('#menu-row .mb').filter({ hasText: 'Weather' }).locator('.mb-face').click();
+    await p.waitForTimeout(400);
+    await p.locator('#menu-row .mb').filter({ hasText: 'Radar at home' }).locator('.mb-face').click();
+    await p.locator('#bubble-card .card-content:not([inert]) .kind-allow').waitFor();
+    text = await card();
+    assert(text.includes('Wants to contact api.radar.com and keep working while Luna runs Allow'), text);
+    await p.locator('#bubble-card .card-content:not([inert]) .kind-allow .link-btn').click();
+    await p.waitForFunction(() => !document.querySelector('#bubble-card .card-content:not([inert]) .kind-allow'));
+    assert.deepEqual((await st()).widgetBackground, ['radar']);
+    console.log('PASS a widget newly asking to work in the background is allowed again first');
 
     // one bubble per widget: Weather has its bubble, so its tile is dim and does nothing;
     // its ⋯ still works, and Website, App and Make your own don't change
