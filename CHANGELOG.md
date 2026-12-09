@@ -1,5 +1,10 @@
 # Luna changelog
 
+## 0.1.10
+
+- Widgets can ask to refresh in the background while Luna is running, even with their bubble closed. Downloading a widget does not start it. Background work starts only after approval and stops if you remove the bubble or revoke access.
+- When a widget update asks for a new site, its Settings card shows the request without needing to reopen it. Updating does not approve new sites.
+
 ## 0.1.9
 
 - Clicking inside a widget while it opens no longer dismisses it. Rapidly reopening a panel keeps its position and click handling consistent.
