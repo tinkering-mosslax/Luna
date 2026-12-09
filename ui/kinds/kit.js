@@ -18,6 +18,11 @@
 //   luna.openLink(url)         open an http(s) page in your browser, from a click
 //   luna.reportError(message)  note something that went wrong (Settings shows the last one)
 //   luna.version               the Luna this page runs in ("0.1.8")
+//   luna.background(fn)        a background page (kind.json `background`): fn() at each moment
+//                              Luna gives it to work, every few seconds while she runs
+//   luna.cache                 a background page's own files beside the widget: write(name, text),
+//                              read(name), list(folder), fetch(url, name) for a picture
+//   await luna.notify(notices)  a background page's desktop notices for its bubble
 //   luna.menu(at, items)       a small menu (right-click, a "⋯" button): see `menu` below
 //   await luna.poof(el)        deleting: el goes up in a puff of her dust (see `poof`)
 (() => {
@@ -25,7 +30,7 @@
   let asked = 0;
   const waiting = new Map();
   const onChange = [];
-  let warmVisibility, desktopNotices = false, version = "";
+  let warmVisibility, onTick, desktopNotices = false, version = "";
   const ask = (op, data) =>
     new Promise((resolve, reject) => {
       const id = ++asked;
@@ -52,6 +57,8 @@
       warmVisibility?.(m.visible === true);
     } else if (m.op === "changed") {
       for (const fn of onChange) fn(m.text);
+    } else if (m.op === "background-tick") {
+      onTick?.();
     }
   });
 
@@ -195,6 +202,16 @@
     openLink: (url) => post({ op: "open-link", data: String(url) }),
     reportError: (message) => reportError(String(message)),
     get version() { return version; },
+    background(fn) {
+      if (typeof fn === "function") onTick = fn;
+    },
+    cache: Object.freeze({
+      write: (name, text) => ask("cache", { op: "write", name: String(name), text: String(text) }),
+      read: (name) => ask("cache", { op: "read", name: String(name) }),
+      list: (folder = "") => ask("cache", { op: "list", name: String(folder) }),
+      fetch: (url, name) => ask("cache", { op: "fetch", name: String(name), url: String(url) }),
+    }),
+    notify: (notices) => ask("notify", notices),
     get desktopNotices() { return desktopNotices; },
     menu,
     poof,

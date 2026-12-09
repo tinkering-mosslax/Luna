@@ -1832,6 +1832,7 @@
     if (!caps) return [];
     const words = ["Keeps its own file and settings"];
     if (caps.network?.length) words.push(`Contacts ${caps.network.join(", ")}`);
+    if (caps.background) words.push("Keeps working while Luna runs");
     if (caps.notices) words.push("Notices while closed");
     if (caps.reminders) words.push("Reminders from its list");
     if (caps.preload) words.push("Loads ahead to open fast");
@@ -1840,9 +1841,14 @@
   }
   const needsWords = (caps) => caps?.needsNewer ? `Needs Luna ${caps.needsNewer} or newer` : "";
   // sites an installed widget asks for that you haven't allowed (yet)
-  const notAllowed = (k) => (k?.caps?.network || []).filter((h) => !((settings.widgetGrants || {})[k.id] || []).includes(h));
-  async function allowSites(id, sites) {
-    settings = await invoke("grant_widget", { id, sites });
+  // (a widget asking to work in the background, newly, asks for its sites again with it)
+  const notAllowed = (k) => {
+    const sites = k?.caps?.network || [];
+    if (k?.caps?.background && sites.length && !(settings.widgetBackground || []).includes(k.id)) return sites;
+    return sites.filter((h) => !((settings.widgetGrants || {})[k.id] || []).includes(h));
+  };
+  async function allowSites(id, sites, background = false) {
+    settings = await invoke("grant_widget", { id, sites, background });
   }
   const sepOf = (p) => (p.includes("\\") ? "\\" : "/");
   // "C:\Users\me\Documents\Luna" -> "Documents › Luna"
@@ -1962,6 +1968,11 @@
     const easing = cssVar("--move");
     const outgoing = card.querySelector(".card-content:not([inert])");
     const outgoingOpacity = outgoing ? getComputedStyle(outgoing).opacity : 0;
+    const kind = b?.sc?.kind;
+    const caps = kindOf(kind)?.caps;
+    const permissions = JSON.stringify([caps, settings.widgetGrants?.[kind], (settings.widgetBackground || []).includes(kind)]);
+    const sameCard = b && card.dataset.view === showing;
+    const focusAfterUpdate = sameCard && outgoing?.querySelector('.card-update') === document.activeElement;
     // A redraw while the card is already closing lets that close finish.
     if (!showing && !animate && card.inert && cardMotion.length) return;
     // A redraw of the view already showing (new icons, a download arrived) updates it in
@@ -1969,7 +1980,7 @@
     // a bubble's card swaps its words.
     if (!animate && showing && outgoing && !card.inert && card.dataset.view === showing) {
       if (showing === "add") return regallery(outgoing);
-      if (b) {
+      if (sameCard && outgoing.dataset.permissions === permissions) {
         outgoing.querySelector(".card-head strong").textContent = b.name;
         outgoing.querySelector(".card-head small").textContent = b.about;
         return syncBubbleUpdate(outgoing, b.sc?.kind, true);
@@ -1999,8 +2010,12 @@
       showing === "add:custom" ? kindSetup() : addStep(showing.slice(4));
     const incoming = el("div", "card-content");
     incoming.append(...contents, closeButton());
-    if (b) syncBubbleUpdate(incoming, b.sc?.kind);
+    if (b) {
+      incoming.dataset.permissions = permissions;
+      syncBubbleUpdate(incoming, kind);
+    }
     card.replaceChildren(incoming);
+    if (focusAfterUpdate) incoming.querySelector('.card-update, .card-remove')?.focus({ preventScroll: true });
     card.dataset.view = showing;
     watchDownloads(showing === "add" || !!kindOf(b?.sc?.kind));
     if (!animate || opening || reduced.matches) return;
@@ -2061,7 +2076,7 @@
     head.append(el("strong", "", b.name), el("small", "", b.about));
     const acts = el("div", "card-acts");
     if (b.sc) {
-      acts.append(button("Remove", "btn tiny", () => changeShortcut(b, "remove")));
+      acts.append(button("Remove", "btn tiny card-remove", () => changeShortcut(b, "remove")));
     }
     const k = kindOf(b.sc?.kind);
     if (!k?.caps) return [head, acts];
@@ -2069,9 +2084,9 @@
     const parts = [head, el("p", "kind-caps", capsWords(k.caps).join(" · "))];
     const pending = notAllowed(k);
     if (pending.length) {
-      const ask = el("p", "kind-allow", `Wants to contact ${pending.join(", ")} `);
+      const ask = el("p", "kind-allow", `Wants to contact ${pending.join(", ")}${k.caps.background ? " and keep working while Luna runs" : ""} `);
       ask.append(button("Allow", "link-btn", async () => {
-        try { await allowSites(k.id, k.caps.network); renderCard(true); } catch (e) { showNote(`Couldn't allow it: ${e}`); }
+        try { await allowSites(k.id, k.caps.network, k.caps.background === true); renderCard(true); } catch (e) { showNote(`Couldn't allow it: ${e}`); }
       }));
       parts.push(ask);
     }
@@ -2653,7 +2668,7 @@
             entry.download = null;
           }
           // (the sites it asks for are allowed as you add it: the button said so)
-          if (k && sites.length) await allowSites(k.id, sites);
+          if (k && sites.length) await allowSites(k.id, sites, caps?.background === true);
           addBubble(what, k, value);
         } catch (err) {
           error.textContent = err.message || String(err);
@@ -4224,6 +4239,8 @@
       answer(invoke("widget_animate", { ...w.fileKey, name: String(d.name ?? ""), text: String(d.text ?? "").slice(0, 120) }));
     }
     else if (m.op === "key" && m.data === "Escape") goBackToLuna();
+    // (a bubble's page asking for what only its background page may do)
+    else if (m.id && (m.op === "cache" || m.op === "notify")) tellKind(w, { re: m.id, error: "Only a widget's background page can do that." });
   });
   async function keptChanged(w) {
     const stamp = await invoke("widget_stamp", w.fileKey).catch(() => w.stamp);

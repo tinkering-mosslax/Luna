@@ -114,6 +114,9 @@ pub struct Config {
     /// The sites you allowed each installed widget to contact, by widget id (see kinds.rs
     /// `network`). A widget can reach only sites it asks for and you allowed.
     pub widget_grants: std::collections::BTreeMap<String, Vec<String>>,
+    /// Widgets you allowed to keep their background page running while Luna runs (see
+    /// background.rs), by id. Allowed with their sites; revoking those stops it too.
+    pub widget_background: Vec<String>,
     /// The order of the bubbles in her menu, left to right, as you arranged them:
     /// "chat", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
@@ -216,6 +219,7 @@ impl Default for Config {
             archived_shortcuts: vec![],
             seen_downloads: vec![],
             widget_grants: Default::default(),
+            widget_background: vec![],
             menu_order: vec![],
             sign_in_hosts: Default::default(),
             last: Selection { agent: "pi".into(), ..Default::default() },
@@ -235,6 +239,9 @@ impl Default for Config {
 
 /// Luna's own folder (%APPDATA%\luna): her settings, log and what she keeps.
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LUNA_ISOLATED_PROFILE").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Some(dir);
+    }
     Some(dirs::config_dir().unwrap_or_else(crate::util::home_dir).join("luna"))
 }
 
@@ -585,6 +592,7 @@ pub fn autostart_enabled() -> bool {
 /// pointing at this copy of Luna, and move an older Run-key setup over to the quicker
 /// logon task, without overriding a choice made in Luna or in Task Manager.
 pub fn ensure_autostart(cfg: &mut Config) {
+    if std::env::var_os("LUNA_ISOLATED_PROFILE").is_some() { return; }
     #[cfg(windows)]
     {
         remove_old_purrca_entry();
@@ -618,6 +626,9 @@ pub fn ensure_autostart(cfg: &mut Config) {
 
 /// Explicit on/off (from Settings or the tray menu).
 pub fn set_autostart(enable: bool) -> Result<(), String> {
+    if std::env::var_os("LUNA_ISOLATED_PROFILE").is_some() {
+        return Err("An isolated preview cannot change Windows startup.".into());
+    }
     #[cfg(windows)]
     {
         use winreg::enums::HKEY_CURRENT_USER;

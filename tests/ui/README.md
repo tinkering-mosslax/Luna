@@ -70,7 +70,10 @@ The suite reports a pass only if the script exits successfully and ends with
   height and scroll position, and stay centered and still between actions and
   confirmation.
 - `widget-permissions.js` checks the permission and version summaries, consent and
-  revocation, and last-error cards with mocked Tauri commands.
+  revocation, fresh consent when a widget newly requests background access, and last-error
+  cards with mocked Tauri commands.
+- `background-worker.js` checks that the worker mounts only runnable jobs, scopes bridge
+  calls to their own frames, rejects foreground actions, and detaches a revoked job.
 - `steady.js` checks that the chat stays centred on Luna at odd and even widths and
   display scales, in every frame while its width changes.
 - `local-host.js` is mandatory in CI. It uses a small fixture under `tests/ui/fixtures/`
@@ -92,7 +95,8 @@ The suite reports a pass only if the script exits successfully and ends with
   stays seen; one arriving while the gallery is open slides in while a frame recording
   shows no tile or card height moving more than 12 px a frame; one that goes fades out;
   a newer copy shows **Update** in the gallery and on an open bubble card without
-  stealing focus. Replacing the selected package before Add or Update refreshes the
+  stealing focus. An update that adds permissions refreshes the open card's consent prompt.
+  Replacing the selected package before Add or Update refreshes the
   selection without installing it. Removing a bubble after reopening Settings moves it to the faded
   list exactly once, even when the details card survived the reload. **Add** installs a
   download before adding its bubble, the card crossfading to it.

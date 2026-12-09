@@ -30,7 +30,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
         d.about = 'Revised download';
       }
       if (!d || a.fingerprint !== fingerprint(d)) throw 'download-changed';
-      st.kinds = st.kinds.filter((k) => k.id !== d.id).concat({ id: d.id, name: d.name, about: d.about, ext: d.ext, glyph: null, version: d.version });
+      st.kinds = st.kinds.filter((k) => k.id !== d.id).concat({ id: d.id, name: d.name, about: d.about, ext: d.ext, glyph: null, version: d.version, caps: d.caps });
       st.downloads = st.downloads.filter((x) => x.id !== d.id);
       return d.id;
     }
@@ -143,6 +143,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await remove.focus();
     await p.evaluate(() => window.__st.downloads.push({
       file: 'D:/Downloads/notes-v2.lunawidget', id: 'notes', name: 'Notes', about: 'Quick notes', ext: '.md', version: 2, glyph: null,
+      caps: { network: ['example.org'], background: true },
     }));
     await update.waitFor({ timeout: 5000 });
     check(`${scheme}: update arrives above Remove without opening the gallery or stealing focus`,
@@ -160,6 +161,9 @@ const UI = path.join(__dirname, '..', '..', 'ui');
       updated.kinds.find((k) => k.id === 'notes').version === 2 &&
       updated.shortcuts.find((s) => s.kind === 'notes').target === st.shortcuts.find((s) => s.kind === 'notes').target &&
       await remove.evaluate((e) => document.activeElement === e), updated);
+    check(`${scheme}: the open card asks for new site and background permissions after Update`,
+      await details.getByText('Wants to contact example.org and keep working while Luna runs').isVisible() &&
+      await details.getByRole('button', { name: 'Allow', exact: true }).isVisible(), await details.innerText());
     // Reopening Settings loads fresh shortcut objects while the existing card stays selected.
     await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));
     await p.waitForFunction(() => document.getElementById('settings').hidden);

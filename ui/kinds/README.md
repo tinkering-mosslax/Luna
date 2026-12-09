@@ -76,6 +76,9 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
 - `network` (optional): up to eight exact HTTPS domain names, for example
   `["api.example.com"]`. Settings shows these before **Allow and add**. People can
   review or revoke access on the widget's card. Subdomains need separate entries.
+- `background` (optional, with `network`): a page in its folder, such as `"worker.html"`,
+  that keeps working while Luna runs, even with the bubble closed (see [Working while
+  it's closed](#working-while-its-closed)). It's allowed together with the sites.
 - `version`: a whole number, 1 or more. Raise it whenever you change the kind: a download
   with a higher version shows **Update** in **Add a bubble**. Luna never changes kinds on her
   own, and app updates never replace kind files.
@@ -110,6 +113,9 @@ her kit:
 | `luna.openLink(url)` | Open an HTTP(S) article in the default browser directly from a click. |
 | `luna.reportError(message)` | Show a short diagnostic on this bubble's Settings card. Don't include secrets or full URLs. |
 | `luna.version` | Luna's host version, available after the initial host handshake. |
+| `luna.background(fn)` | a background page only: `fn()` each time Luna gives it a moment to work, every 10 seconds or so |
+| `luna.cache.write(name, text)`, `.read(name)`, `.list(folder)`, `.fetch(url, name)` | a background page only: its own files beside the widget (see [Working while it's closed](#working-while-its-closed)) |
+| `await luna.notify(notices)` | a background page only: replace its bubble's desktop notices (with `desktopNotices`) |
 | `await luna.poof(el)` | deleting: `el` goes up in a puff of her pixel dust and its space closes up (then take it out) |
 | `luna.menu(at, items)` | a small menu at the pointer (`at`: a right-click's event) or under a button (`at`: the element); items `{ label, act, danger }`, a danger one (deleting) in red. Arrow keys move through actions; Esc closes the menu and returns focus to its opener. |
 
@@ -147,11 +153,46 @@ closed, a program can ask for one in a notice (below). The files stay in the kin
 folder, never in Luna: removing the bubble stops any it's playing, and deleting or
 updating the kind takes its animations with it.
 
+## Working while it's closed
+
+The bubble's page runs only while it's open. A widget that must keep something current
+(scores, a feed) can name a background page in `kind.json`:
+
+```json
+{ "network": ["api.example.com"], "background": "worker.html", "desktopNotices": true }
+```
+
+People allow it together with the sites: **Allow and add** says the widget keeps working
+while Luna runs. Luna then keeps that page running out of sight, with her kit, while she
+runs and the bubble is on her (not taken off). Revoking the sites, removing the bubble or
+deleting the widget stops it; an update restarts it, and an update that newly adds a
+background page asks again before it runs.
+
+The page may use `luna.read`, `luna.write`, `luna.preferences`, `luna.fetch` (the allowed
+sites; the same 60 requests a minute as the open page) and `luna.reportError`, and
+these, which only a background page has:
+
+- `luna.background(fn)`: Luna calls `fn()` every 10 seconds or so. Do the work then, or
+  when it's due; a hidden page's own timers may be slowed to once a minute.
+- `luna.cache`: files of its own beside the widget, kept through updates and deleted
+  with it. `write(name, text)` and `read(name)` (`null` if missing) for text;
+  `list(folder)` gives the names in one folder; `fetch(url, name)` downloads a picture
+  from an allowed site straight into the cache and keeps it only if it really is one
+  (PNG, JPEG, GIF or WebP, at most 256 KB, matching its name's ending). Names are
+  lowercase, at most three parts (`logos/123.png`), ending in `.png`, `.jpg`, `.gif`,
+  `.webp`, `.js` or `.json`; at most 2 MB a file, 64 MB in all. **The widget's pages
+  load cache files by name like their own** (`<img src="logos/123.png">`, a script),
+  although the widget's own files of the same name come first.
+- `luna.notify(notices)`: with `desktopNotices`, replace the bubble's notices with this
+  list, in the form below (without the `version` wrapper).
+
+It can't speak, hop, open links or show menus: nothing on it is seen.
+
 ## Notices while it's closed
 
-The page runs only while its bubble is open. For news while it's closed (a parcel
-arrived, a build finished), a separate program of yours can leave Luna a note; she never
-starts, installs or updates it. Set `"desktopNotices": true` in `kind.json`, then have the
+A background page (above), or a separate program of yours, can leave Luna a note for
+news while the bubble is closed (a parcel arrived, a build finished). Luna never starts,
+installs or updates a separate program. Set `"desktopNotices": true` in `kind.json`, then have the
 program write the bubble's notices, replacing the file in one step (write a new file, then
 rename it over the old):
 

@@ -19,6 +19,9 @@
 <polyline points="180,334 180,282" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
 <rect x="133.7" y="299" width="92.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="180" y="312" font-size="11" text-anchor="middle" fill="#626269">luna.* bridge</text>
+<polyline points="330,476 470,382" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="338.2" y="420" width="123.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="433" font-size="11" text-anchor="middle" fill="#626269">tick, fetch, cache</text>
 <polyline points="770,140 950,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
 <rect x="823" y="131" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="860" y="144" font-size="11" text-anchor="middle" fill="#626269">save, load</text>
@@ -61,6 +64,10 @@
 <text x="44" y="355" font-size="14" font-weight="700" fill="#1c1c21">Widget page</text>
 <text x="44" y="370" font-size="12" fill="#626269">a kind's view.html in a sealed</text>
 <text x="44" y="385" font-size="12" fill="#626269">iframe, with ui/kinds/kit.js</text>
+<rect x="30" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="44" y="467" font-size="14" font-weight="700" fill="#1c1c21">Background pages</text>
+<text x="44" y="482" font-size="12" fill="#626269">hidden ui/worker.html: allowed</text>
+<text x="44" y="497" font-size="12" fill="#626269">widgets' pages in sealed iframes</text>
 <rect x="470" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="131" font-size="14" font-weight="700" fill="#1c1c21">lib.rs + bubble.rs + config.rs</text>
 <text x="484" y="146" font-size="12" fill="#626269">startup, settings and shortcuts;</text>
@@ -71,8 +78,8 @@
 <text x="484" y="273" font-size="12" fill="#626269">checks showing on panel chat switch</text>
 <rect x="470" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="355" font-size="14" font-weight="700" fill="#1c1c21">widget_host.rs + widget_net.rs</text>
-<text x="484" y="370" font-size="12" fill="#626269">file, preferences and errors by bubble;</text>
-<text x="484" y="385" font-size="12" fill="#626269">granted HTTPS and browser links</text>
+<text x="484" y="370" font-size="12" fill="#626269">file, preferences and HTTPS by bubble;</text>
+<text x="484" y="385" font-size="12" fill="#626269">background.rs: allowed pages, cache</text>
 <rect x="470" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="467" font-size="14" font-weight="700" fill="#1c1c21">kinds.rs + kind_animation.rs</text>
 <text x="484" y="482" font-size="12" fill="#626269">serves sealed widget pages; reads</text>
@@ -88,7 +95,7 @@
 <rect x="950" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="964" y="131" font-size="14" font-weight="700" fill="#1c1c21">config.json</text>
 <text x="964" y="146" font-size="12" fill="#626269">%APPDATA%\luna: settings, shortcuts, seen</text>
-<text x="964" y="161" font-size="12" fill="#626269">downloads; widget-preferences, -notices</text>
+<text x="964" y="161" font-size="12" fill="#626269">downloads; widget prefs, notices, cache</text>
 <rect x="950" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="964" y="243" font-size="14" font-weight="700" fill="#1c1c21">Agent programs</text>
 <text x="964" y="258" font-size="12" fill="#626269">Pi, Claude Code, ACP agents</text>
