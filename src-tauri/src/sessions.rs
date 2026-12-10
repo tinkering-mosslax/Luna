@@ -495,6 +495,23 @@ fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
     }
 }
 
+/// Read just one saved title, even if the conversation is too old for the picker list.
+pub fn conversation_title(agent: &str, cwd: &str, id: &str) -> Option<String> {
+    if cwd.is_empty() || id.is_empty() {
+        return None;
+    }
+    let parser = match agent {
+        "pi" => pi_title,
+        "claude" => claude_title,
+        _ => return None,
+    };
+    let path = conversation_path(agent, cwd, id)?;
+    if path.extension()? != "jsonl" {
+        return None;
+    }
+    cached_title(&path, parser).filter(|title| !title.trim().is_empty())
+}
+
 /// Delete a conversation. Its file goes to the Recycle Bin (on Windows), so it can be put
 /// back from there; only files inside the agent's own conversation folder can go.
 pub fn delete_conversation(agent: &str, cwd: &str, id: &str) -> Result<(), String> {

@@ -217,7 +217,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 [data-side="below"] .bubble { --morph-from: -11px calc(100% - var(--tail-x) - 20px) calc(100% - 26px) calc(var(--tail-x) - 20px); }
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop {
-  /* one opening for every panel (chat, Settings, widgets); closing (0.42 s) stays quicker */
+  /* shared entrance for chat, Settings, widgets and Review request */
   --bubble-open-time: 0.7s;
   animation: bubble-in var(--bubble-open-time) var(--apple) both, fade-in 0.14s var(--enter) both;
 }
@@ -231,6 +231,11 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
    mid-pop hides it at once) */
 .bubble.pop .clip-inner > :is(.sheet.open, #settings:not([hidden]), .fit:not([hidden])),
 .bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in var(--bubble-open-time) var(--move) backwards; }
+/* The review already provided the entrance. Reveal the transcript without the
+   regular chat's delayed contents-in, or a second full-length glass animation. */
+.bubble.pop.approval-handoff { --bubble-open-time: 0.10s; animation-duration: 0.10s; }
+.bubble.pop.approval-handoff .glass { animation-duration: 0.08s; }
+#bubble.pop.approval-handoff:not(.solo) .clip-inner > .content { animation: fade-in 0.09s var(--enter) both; }
 /* the words leave first (0.08 s); the empty glass follows them into her */
 .bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.08s var(--move) both; }
 @keyframes contents-in { 0%, 46% { opacity: 0; } 80%, 100% { opacity: 1; } }
@@ -1060,8 +1065,18 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 .group .item .segmented button[aria-checked="true"] { background: linear-gradient(160deg, var(--accent), var(--accent-2)); color: var(--accent-ink); box-shadow: none; }
 
 /* ---------- widgets: the bubbles you added ---------- */
+#approve > .sheet-head { flex: 0 0 auto; padding-inline: 12px; }
+#approve .sheet-head h2 {
+  font: inherit;
+  font-size: var(--fs-ui);
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: normal;
+}
+#approve .perm-detail { font-family: inherit; }
 .approve-body { flex: 0 1 auto; min-height: 0; padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .approve-body .perm { animation: none; }
+.approve-body .perm:not(.question) > .perm-actions { justify-content: flex-end; }
 .widget-body { flex: 0 1 auto; min-height: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .widget-empty { color: var(--muted); font-size: var(--fs-ui); padding: 6px 2px 2px; }
 /* a kind of bubble: its page, filling the bubble (the page has the padding) */

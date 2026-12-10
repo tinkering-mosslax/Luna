@@ -27,7 +27,6 @@ pub type HopFn = Box<dyn Fn() + Send + Sync>;
 struct State {
     talk: Talk,
     busy: bool,
-    waiting: bool,
     chat_open: bool,
     agent: String,
     /// When you started this stretch of activity (reset after being away).
@@ -128,7 +127,6 @@ impl Companion {
             st: Mutex::new(State {
                 talk: Talk::new(seed),
                 busy: false,
-                waiting: false,
                 chat_open: false,
                 agent: String::new(),
                 active_since: now,
@@ -174,7 +172,7 @@ impl Companion {
         match m {
             Moment::Startup | Moment::Returned | Moment::NewDay | Moment::Chatter => p.greetings,
             Moment::PickedUp | Moment::Startled | Moment::Purr | Moment::Landed | Moment::Pounced | Moment::Woken => p.greetings,
-            Moment::AgentDone | Moment::AgentNeedsYou | Moment::AgentError => p.agent,
+            Moment::AgentDone | Moment::AgentError => p.agent,
             Moment::Stretch | Moment::Water | Moment::LateNight => p.wellbeing,
         }
     }
@@ -254,8 +252,8 @@ impl Companion {
                     if busy && !s.busy {
                         s.busy_since = Some(Instant::now());
                     }
-                    if s.busy && !busy && !waiting {
-                        // a task finished: count it, and notice if it was a long one
+                    if s.busy && !busy && !waiting && payload["completedReply"] == true {
+                        // A reply, not just a permission-only turn that went idle.
                         let (_, _, day) = now_local();
                         if s.done_day != day {
                             s.done_day = day;
@@ -282,11 +280,10 @@ impl Companion {
                             }
                         }
                     }
-                    if !s.chat_open && waiting && !s.waiting {
-                        to_say = Some(Moment::AgentNeedsYou);
+                    if !busy {
+                        s.busy_since = None;
                     }
                     s.busy = busy;
-                    s.waiting = waiting;
                 }
                 Some("item") => {
                     match payload["item"]["role"].as_str() {

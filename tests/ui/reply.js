@@ -14,13 +14,9 @@ const setup = `
   }));
   const flags = new URL(location.href).searchParams;
   if (flags.has('single')) chats[2].unread = false;
-  if (flags.has('approval')) chats[1].waitingForYou = true;
   const snapshot = id => ({
     chat: id, chats, selection: chats[id - 1].selection, busy: false,
-    items: [{ id, role: 'assistant', text: 'Transcript ' + id },
-      ...(id === 2 && flags.has('approval') ? [{
-        id: 20, role: 'question', text: 'Proceed?', meta: { questionId: 'q', status: 'pending', fields: [{ key: 'answer', kind: 'yesno' }] }
-      }] : [])],
+    items: [{ id, role: 'assistant', text: 'Transcript ' + id }],
   });
   window.__MOCK = { handle(cmd, args) {
     if (cmd === 'get_snapshot') return snapshot(1);
@@ -142,29 +138,22 @@ const setup = `
     assert.deepEqual(await targets('mark_read'), []);
     console.log('PASS a stale timed notice explains the missing chat without opening another transcript');
 
-    await p.goto('https://luna.test/chat.html?approval');
+    await p.goto('https://luna.test/chat.html');
     await transcript(1);
-    await emit('settings');
-    await p.locator('#settings').waitFor();
-    assert.equal((await targets('mark_read')).at(-1), null);
-    await emit('approve');
-    await p.locator('#approve-body').getByText('Proceed?', { exact: true }).waitFor();
-    assert.deepEqual(await targets('show_chat'), [2]);
-    assert.deepEqual(await targets('mark_read'), [1, null]);
-    await p.locator('#btn-approve-chat').click();
-    await transcript(2);
-    assert.deepEqual(await targets('mark_read'), [1, null, 2]);
-    console.log('PASS Settings and Needs OK do not count as reading the selected chat');
     await p.evaluate(() => {
       document.hasFocus = () => false;
       window.dispatchEvent(new Event('focus'));
     });
-    const view = await p.evaluate(() => window.__calls.filter(([cmd]) => cmd === 'mark_read').at(-1)[1]);
-    assert.deepEqual(view, { chat: null, transcript: 2 });
+    const view = () => p.evaluate(() => {
+      const { chat, transcript } = window.__calls.filter(([cmd]) => cmd === 'mark_read').at(-1)[1];
+      return { chat, transcript };
+    });
+    assert.deepEqual(await view(), { chat: null, transcript: 1 });
     await emit('settings');
     await p.locator('#settings').waitFor();
-    assert.deepEqual(await p.evaluate(() => window.__calls.filter(([cmd]) => cmd === 'mark_read').at(-1)[1]), { chat: null, transcript: null });
+    assert.deepEqual(await view(), { chat: null, transcript: null });
     console.log('PASS displayed transcript survives focus loss but not Settings');
+
     console.log('ALL PASS');
   } finally {
     await b.close();

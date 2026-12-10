@@ -25,16 +25,26 @@ The suite reports a pass only if the script exits successfully and ends with
   removing the current chat and leaving via Back or an outside click. It also checks
   that agent switching requests resume while **New Conversation** starts fresh,
   and that a delayed project lookup cannot select a worktree from the previous project.
+  It checks that saved Open chats titles survive agent/worktree switches and that a
+  superseded metadata lookup can't replace them.
 - `reply.js` checks exact timed replies, single and multiple lingering replies, stale
   targets, and cold and prewarmed views. It also checks that drafts and attachments
-  stay with their chat and that Settings and Needs OK do not report a transcript as
-  read. It delays a Reply request to check that a newer showing can open the same
+  stay with their chat and that Settings does not report a transcript as read. It delays a Reply request to check that a newer showing can open the same
   target without waiting and that a late older showing is ignored. It simulates
   native open requests rather than clicking the Win32 pill.
-  It also checks working-dots navigation and that an unfocused transcript stays
-  displayed for working dots without being marked read. Rust tests cover target
-  selection by visit order, agent-switch restoration, and pause, grouping and
-  removal in the native reply queue.
+- `approve.js` opens separate real browser pages with mocked Tauri commands. It checks
+  that the approval waits for its final side, leaves the transcript alone, answers the
+  pinned chat, keeps the original card choices, and cannot close a newly opened Reply.
+  It checks that the startup review stays empty until requested, then renders
+  without an extra snapshot call. It also checks shared bubble motion, the
+  consistent typeface, compact placement and scrolling, Esc, pointer-exit motion,
+  reduced motion, and fast handoff to the inline card. Rust tests cover startup
+  readiness and fallback, pointer travel, placement, pending snapshots, silent
+  approvals, and cancelled or unsupported responses. Windows hover, focus, and
+  motion still require a desktop check; browser tests mock the host.
+  The reply suite also checks working-dots navigation and that an unfocused transcript
+  stays displayed for working dots without being marked read. Rust tests cover target
+  selection, agent-switch restoration, and pause, grouping and removal in the reply queue.
 - `update-navigation.js` simulates the native update request for cold, prewarmed,
   Chat, and already-open Settings views. It checks that Version is visible and only the
   **Get version …** button opens the release link, and a delayed update request cannot

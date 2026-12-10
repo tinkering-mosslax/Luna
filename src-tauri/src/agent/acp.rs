@@ -329,16 +329,20 @@ impl Agent {
         self.expire_permissions(g);
     }
 
-    pub(super) fn acp_answer(&self, g: &mut Inner, how: &Value, decision: &str) -> Result<(), String> {
+    /// Build the response before consuming the pending request. Some agents offer
+    /// only a subset of the standard choices.
+    pub(super) fn acp_permission_response(how: &Value, decision: &str) -> Result<Value, String> {
         let wanted: &[&str] = match decision {
             "deny" => &["reject_once", "reject_always"],
             "always" => &["allow_always", "allow_once"],
             _ => &["allow_once", "allow_always"],
         };
-        let options = how["options"].as_array().cloned().unwrap_or_default();
-        let pick = wanted.iter().find_map(|k| options.iter().find(|o| o["kind"] == *k)).ok_or("It didn't offer that choice.")?;
-        self.acp_reply(g, &how["id"], json!({ "outcome": { "outcome": "selected", "optionId": pick["optionId"] } }));
-        Ok(())
+        let options = how["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let pick = wanted.iter().find_map(|k| options.iter().find(|o| {
+            o["kind"] == *k && o["optionId"].as_str().is_some_and(|id| !id.is_empty())
+        })).ok_or("It didn't offer that choice.")?;
+        Ok(json!({ "jsonrpc": "2.0", "id": how["id"],
+            "result": { "outcome": { "outcome": "selected", "optionId": pick["optionId"] } } }))
     }
 
     pub(super) fn on_acp(&self, g: &mut Inner, v: Value) {
@@ -478,9 +482,6 @@ impl Agent {
         // its title says what it wants to do ("Edit main.rs"): that's the whole question
         self.push(g, "permission", title, json!({ "requestId": key, "status": "pending", "canAlways": can_always }));
         g.streaming = None;
-        if !g.seen() {
-            g.unread = true;
-        }
         self.emit_status(g);
     }
 

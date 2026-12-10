@@ -421,6 +421,69 @@ fn widget_notice_avoids_a_carried_panel_at_both_screen_edges() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DotsSide { Above, Below, Left, Right }
 
+/// A tuck only delays a new pill. A pill already on the desktop is independent.
+pub fn approval_pill_visible(waiting: bool, tucking: bool, already_visible: bool) -> bool {
+    waiting && (!tucking || already_visible)
+}
+
+/// Keep a visible approval pill on its side when the carried panel disappears.
+pub fn approval_pill_spot(mut sh: BubbleShape, cat: (f64, f64, f64, f64), area: Area, carried_above: Option<bool>, previous: Option<DotsSide>) -> BubbleShape {
+    let (x, y, w, h) = cat;
+    let dpi = sh.dpi;
+    let gap = (6.0 * dpi).round();
+    let side = carried_above.map(|was_above| if was_above { DotsSide::Below } else { DotsSide::Above }).or(previous);
+    let Some(side) = side else { return sh };
+    if matches!(side, DotsSide::Above | DotsSide::Below) {
+        let up = side == DotsSide::Above;
+        let tip = (if up { y - 2.0 * dpi } else { y + h + 2.0 * dpi }).round();
+        let by = if up { tip - gap - sh.h } else { tip + gap };
+        if by >= area.y && by + sh.h <= area.y + area.h {
+            sh.y = by;
+            sh.tip.1 = tip;
+            return sh;
+        }
+    }
+    // If there's no panel in the way, the default speech spot is free.
+    if carried_above.is_none() && matches!(side, DotsSide::Above | DotsSide::Below) {
+        return sh;
+    }
+    let left = x - area.x;
+    let right = area.x + area.w - x - w;
+    let use_left = match side {
+        DotsSide::Left if left >= sh.w + gap => true,
+        DotsSide::Right if right >= sh.w + gap => false,
+        _ => left > right,
+    };
+    if left.max(right) >= sh.w + gap {
+        sh.x = if use_left { x - sh.w - gap } else { x + w + gap };
+        sh.y = (y + (h - sh.h) / 2.0).clamp(area.y, (area.y + area.h - sh.h).max(area.y));
+        sh.tip = (sh.x + sh.w / 2.0, sh.y + sh.h / 2.0);
+        sh.tail_w = 0.0;
+    }
+    sh
+}
+
+#[cfg(test)]
+#[test]
+fn a_visible_approval_pill_stays_put_when_another_panel_tucks() {
+    assert!(!approval_pill_visible(true, true, false));
+    assert!(approval_pill_visible(true, true, true));
+    assert!(approval_pill_visible(true, false, false));
+    assert!(!approval_pill_visible(false, true, true));
+
+    let area = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    for (cat, side) in [
+        ((400.0, 250.0, 60.0, 48.0), DotsSide::Below),
+        ((400.0, 552.0, 60.0, 48.0), DotsSide::Left),
+    ] {
+        let (x, y, w, h) = cat;
+        let sh = speech_bubble((100.0, 14.0), (11.0, 7.0), x + w / 2.0, y, h, area, 1.0, 1.0, 1.0);
+        let before = approval_pill_spot(sh, cat, area, Some(true), None);
+        let after = approval_pill_spot(sh, cat, area, None, Some(side));
+        assert_eq!((before.x, before.y, before.tip), (after.x, after.y, after.tip));
+    }
+}
+
 /// Keep the working shortcut out of the carried panel. With no panel, use the ordinary
 /// speech spot. On a screen edge, a compact pill beside Luna is still clickable.
 pub fn working_dots_shape(cat: (f64, f64, f64, f64), head_x: f64, a: Area, dpi: f64, panel_above: Option<bool>) -> (BubbleShape, DotsSide) {

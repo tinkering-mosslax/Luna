@@ -416,11 +416,12 @@ for line in sys.stdin:
         update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit main.rs", "kind": "edit", "status": "pending"})
         waiting = i
         out({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {"sessionId": "s1", "toolCall": {"toolCallId": "t1", "title": "Edit main.rs"},
-             "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+             "options": [{"optionId": "always", "name": "Always", "kind": "allow_always"}, {"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
         prompt_text = text
     elif i == 900:
         chosen = m["result"]["outcome"].get("optionId")
-        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "[" + model + "] " + prompt_text + " / " + str(chosen)}})
+        if prompt_text != "silent" or chosen != "yes":
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "[" + model + "] " + prompt_text + " / " + str(chosen)}})
         out({"jsonrpc": "2.0", "id": waiting, "result": {"stopReason": "end_turn"}})
 "#,
     );
@@ -436,13 +437,27 @@ for line in sys.stdin:
     a.send("/model smart".into(), vec![]).unwrap();
     wait_until(&a, 20, |s| s.items.iter().any(|i| i.text == "Model: Smart, from now on."));
     assert_eq!(lock(&a.inner).cfg.options("custom:acp")["model"], "smart");
-    // a message, an approval, and the answer streaming in
+    // A silent approval in the background is not an unread reply.
+    a.send("silent".into(), vec![]).unwrap();
+    let silent = wait_until(&a, 20, |s| s.chats.iter().any(|c| c.waiting_for_you));
+    assert!(!silent.unread);
+    let perm = silent.items.iter().rfind(|i| i.role == "permission").unwrap();
+    let rid = perm.meta["requestId"].as_str().unwrap().to_string();
+    a.answer_permission(&rid, "allow").unwrap();
+    assert!(a.answer_permission(&rid, "allow").is_err(), "double-click can't answer again");
+    let silent = wait_until(&a, 20, |s| !s.busy);
+    assert!(!silent.unread);
+    assert!(!silent.chats[0].waiting_for_you);
+    assert!(silent.items.iter().any(|i| i.role == "permission" && i.meta["status"] == "allowed"));
+
+    // A real reply after approval still becomes unread.
     a.send("/plan the release".into(), vec![]).unwrap();
-    let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.role == "permission"));
-    let perm = s.items.iter().find(|i| i.role == "permission").unwrap();
+    let s = wait_until(&a, 20, |s| s.items.iter().any(|i| i.role == "permission" && i.meta["status"] == "pending"));
+    let perm = s.items.iter().rfind(|i| i.role == "permission").unwrap();
     assert_eq!(perm.text, "Edit main.rs");
     a.answer_permission(perm.meta["requestId"].as_str().unwrap(), "allow").unwrap();
     let s = wait_until(&a, 20, |s| !s.busy);
+    assert!(s.unread);
     assert!(s.items.iter().any(|i| i.role == "assistant" && i.text == "[smart] /plan the release / yes"), "{:?}", s.items);
     assert!(s.items.iter().any(|i| i.role == "tool" && i.text == "Edit main.rs"));
     // its conversations, as it lists them; opening one plays it back
@@ -506,6 +521,26 @@ fn pi_session_files_are_listed_and_read() {
     let convs = sessions::list_conversations("pi", cwd);
     assert_eq!(convs.len(), 1);
     assert_eq!(convs[0].title, "Notes cleanup");
+    // The named chat is in a different worktree than the selected chat and the
+    // saved Open chats label is still just its first message.
+    let a = new_agent(Config {
+        last: Selection { worktree: "/elsewhere".into(), ..Default::default() },
+        open_chats: vec![crate::config::SavedOpenChat {
+            selection: Selection { worktree: cwd.into(), agent: "pi".into(), conversation: convs[0].id.clone(), ..Default::default() },
+            title: "Tidy my notes".into(),
+            unread: true,
+        }],
+        ..Default::default()
+    });
+    let before = a.snapshot();
+    let titles = a.open_chat_titles();
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[0].selection.worktree, cwd);
+    assert_eq!(titles[0].title, "Notes cleanup");
+    let after = a.snapshot();
+    assert_eq!(after.chat, before.chat);
+    assert!(!after.running && after.chats.iter().any(|c| c.unread));
+
     let hist = sessions::load_history("pi", cwd, &convs[0].id, 40);
     let flat: Vec<(String, String)> = hist.into_iter().map(|h| (h.role, h.text)).collect();
     assert_eq!(
@@ -516,6 +551,11 @@ fn pi_session_files_are_listed_and_read() {
             ("tool".into(), "bash · ls".into())
         ]
     );
+    std::fs::write(&file, format!("{}\n{{\"type\":\"session_info\",\"name\":\"Organising the vault\"}}", lines.join("\n"))).unwrap();
+    assert_eq!(a.open_chat_titles()[0].title, "Organising the vault");
+    std::fs::remove_file(&file).unwrap();
+    assert!(a.open_chat_titles().is_empty());
+    assert_eq!(a.snapshot().chats[0].title, "Tidy my notes", "a missing file keeps the saved fallback");
     std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
 }
 

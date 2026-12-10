@@ -76,6 +76,12 @@ draws.
   when sending, stopping, or answering an approval or question. A chat-scoped update
   from a background chat does not change the visible transcript. A full reset replaces
   the visible chat; status updates refresh the Open chats list and its indicators.
+  `open_chat_titles` copies the listed Pi and Claude Code selections under the chat
+  lock, then reads their exact title metadata off-thread using the same parsers as
+  the history picker. It doesn't load transcripts, start agents, or depend on the
+  selected worktree. The renderer matches titles by agent, worktree and conversation
+  ID, keeps the registry's fallback for unknown names, and ignores superseded
+  lookups. ACP names are remembered in the panel after the agent has listed them.
 - [`agent.rs`](../src-tauri/src/agent.rs) owns the registry of runtime chats. Each has its
   own agent process, transcript, outgoing queue, pending requests and status. The
   selected chat and the chat being processed can be different. A process run has a
@@ -97,21 +103,57 @@ draws.
   skipping the displayed transcript, idle chats, chats waiting for input, and removed
   entries.
   An approval or question belongs to its chat even if another agent uses the same
-  request ID.
+  request ID. A pending approval or question uses waiting state, not unread state.
+  The desktop pill uses `waitingElsewhere`: if the displayed transcript already
+  contains the only pending request, the inline card is enough. A request in
+  another chat still shows the pill and is the target of the separate approval.
+  Resting the pointer on **Review request** for 35 ms opens the approval panel, as a click
+  does, once per visit of the pointer: it reopens only after the pointer has left a
+  visible pill. It doesn't open while Luna is carried or pressed or while she's
+  leaving, and the host opens nothing if every request was answered meanwhile.
+  [`approval.rs`](../src-tauri/src/approval.rs) opens a separate WebView using the
+  same approval cards and stylesheet as the chat. It is prepared hidden once at
+  startup, after the shared chat renderer is ready. The review signals readiness
+  before receiving any cards. An early click or hover queues one request; if
+  startup preparation fails or times out, the normal on-demand path remains.
+  After hiding, the renderer can reopen without building another WebView. Opening or
+  answering never selects a transcript. The review has no navigation controls;
+  whenever the pinned transcript becomes visible through the regular chat
+  controls, the floating review yields to the inline card. The approval window has its own
+  placement and capability; it reads the saved Chat width without changing
+  `ChatPlace`, and clamps that width to the monitor's work area. It measures its cards
+  while hidden, then prefers the pill's side and tries the other unoccupied side
+  if needed. If neither side fits with Chat open, it waits for that showing to
+  finish closing before placing. It scrolls on a very short screen. The menu makes
+  room for both panels, and focusing approval does not dismiss Chat.
+  A closing chat reports its tuck before detaching. An existing pill stays visible
+  in place; one that wasn't already on screen waits until the tuck ends. The approval window itself keeps the pill hidden until it
+  closes; a failed opening releases it.
 - **Finished replies.** `chat.js` reports the visible, focused transcript with
   `mark_read`. The same report also carries the displayed transcript for working dots,
   even when the window loses keyboard focus. A different panel or picker clears it. The backend checks the active chat and window; just having a bubble open does
-  not count as seeing the conversation. A turn that ends unseen marks the chat unread
-  and emits a `finished` event with its chat ID and this turn's teaser.
+  not count as seeing the conversation. A turn with assistant text that ends unseen
+  marks the chat unread and emits a `finished` event with its chat ID and this turn's
+  teaser, if available. Permission-only and other silent completions don't re-mark a
+  chat unread or trigger a reply nudge or completion speech.
+- **Speech during review.** [The native speech gate](../src-tauri/src/cat_native/speech.rs)
+  is muted while any listed chat has a pending request or the review window is
+  active, including its exit. It drops queued speech and clears the current
+  line. The Win32 painter shares that state: it suppresses hover commentary
+  and teaser text and defers update speech. The actionable review pill stays
+  visible when eligible.
 - **Notifications.** The [reply queue](../src-tauri/src/cat_native/replies.rs) pauses
-  timed replies behind **Needs OK**. Reading or removing a chat also removes its
+  timed replies while a review is pending or active. Reading or removing a chat also removes its
   queued notice. After the last request is handled, multiple remaining replies can be
   shown together instead of replaying the backlog. A timed click carries an exact ID
-  through the open request and `show_chat`. Reply, working-dots and approval panel
-  navigation carry the native showing number. The agent checks that the showing is
-  still live after taking its chat lock, before changing the selected conversation.
+  through the open request and `show_chat`. Reply and working-dots navigation carry
+  the native showing number. The agent checks that the showing is still live after
+  taking its chat lock, before changing the selected conversation. The floating
+  review has a separate showing ID and never selects a conversation.
   The renderer ignores older showing numbers and coalesces duplicate openings only
-  for the same mode and showing. The lingering pill opens one unread chat directly
+  for the same mode and showing. The approval card's auto-close timer applies only
+  to its own showing, so it can't hide a Reply or Chat opened afterward.
+  The lingering pill opens one unread chat directly
   or opens an unread-only picker for multiple chats. A stale click on a
   missing or unlisted chat shows a message instead of switching to another transcript.
   While the pointer is on a native status pill, the glass and its hit area stay
@@ -405,7 +447,7 @@ removed entry stays off the list after relaunch without deleting its history. Le
 reply unread, quit and relaunch, and check the dot on her **Chat** bubble. With two chats
 open, click the timed **Reply** notice for a background chat, then repeat after the timed
 notice expires, and check the unread picker when there is more than one. Keep a draft
-with an attachment in one chat while opening another. Check that **Needs OK** stays
+with an attachment in one chat while opening another. Check that **Review request** stays
 first while a background reply waits, and that Settings or a widget does not mark a
 reply read. For YouTube Music, set a low volume and listen through playback, track
 changes and any ad transitions for brief spikes, then quit and relaunch with the same

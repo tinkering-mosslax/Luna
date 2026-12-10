@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approval-ready"
+description = "Enables the approval_ready command without any pre-configured scope."
+commands.allow = ["approval_ready"]
+
+[[permission]]
+identifier = "deny-approval-ready"
+description = "Denies the approval_ready command without any pre-configured scope."
+commands.deny = ["approval_ready"]

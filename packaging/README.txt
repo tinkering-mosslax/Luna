@@ -70,7 +70,8 @@ USE
   Click "..." to open the chat that's working, or the most recently viewed
   working chat if there are several. A timed "Reply" opens the chat that
   just replied; point at it for a preview. A reply count opens an unread
-  chat list. "Needs OK" comes first and opens the request waiting for you.
+  chat list. "Review request" opens the pending approval on hover or click.
+  Move away to dismiss it, or answer in the chat. Hovering doesn't approve anything.
   Switching agents returns to that agent's last open chat in the current
   worktree. Start a fresh chat with New Conversation. YouTube Music keeps
   the volume you chose with Luna's slider across tracks and restarts.

@@ -348,7 +348,7 @@ pub fn chat_place() -> ChatPlace {
 }
 
 /// The room above and below her for the chat (in the page's pixels: `s` is its scale).
-fn chat_rooms(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64) -> (f64, f64) {
+pub(crate) fn chat_rooms(cat: (i32, i32, i32, i32), work: (i32, i32, i32, i32), s: f64) -> (f64, f64) {
     let (_, cy, _, ch) = cat;
     let (_, wy, _, wh) = work;
     ((cy as f64 + 2.0 * s - wy as f64) / s, ((wy + wh) as f64 - ((cy + ch) as f64 - 2.0 * s)) / s)

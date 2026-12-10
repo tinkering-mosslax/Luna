@@ -23,13 +23,13 @@ const groups = [
 ];
 
 const boxes = {
-  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget animations; Win32'] },
-  panel: { col: 'screen', row: 1, title: 'Chat and Settings', lines: ['ui/chat.js, chat.html, chat.css', 'one software-rendered WebView'] },
+  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget motion, speech gate'] },
+  panel: { col: 'screen', row: 1, title: 'Chat, Settings and Review request', lines: ['ui/chat.js, chat.html, chat.css', 'approval uses a separate WebView'] },
   page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
   worker: { col: 'screen', row: 3, title: 'Background pages', lines: ['hidden ui/worker.html: allowed', 'widgets\' pages in sealed iframes'] },
 
-  lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + config.rs', lines: ['startup, settings and shortcuts;', 'warms and fits the panel; numbers showings;', 'agent discovery off the UI thread'] },
-  agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals, Open chats;', 'checks showing on panel chat switch'] },
+  lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + approval.rs', lines: ['startup, settings and shortcuts;', 'prepares and places both windows;', 'config.rs; agent discovery off UI thread'] },
+  agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals, Open chats;', 'checks showing; resolves open-chat titles'] },
   host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'background.rs: allowed pages, cache'] },
   kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages; reads', 'their animations; recycles deleted'] },
   package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'checks the selected download'] },
@@ -48,7 +48,7 @@ const boxes = {
 // sits on that run, clear of the rows); `both`: it goes both ways.
 const arrows = [
   { from: 'luna', to: 'lib', label: 'menu, status', both: true },
-  { from: 'panel', to: 'lib', label: 'show, tuck, transcript', toAt: 0.75, both: true },
+  { from: 'panel', to: 'lib', label: 'show, tuck, pending cards', toAt: 0.75, both: true },
   { from: 'page', to: 'panel', label: 'luna.* bridge', fromSide: 'top', toSide: 'bottom', both: true },
   { from: 'worker', to: 'host', label: 'tick, fetch, cache', toAt: 0.8, both: true },
   { from: 'lib', to: 'config', label: 'save, load', both: true },
