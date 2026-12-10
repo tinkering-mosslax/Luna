@@ -69,6 +69,163 @@
   systemDark.addEventListener("change", () => applyTheme());
   applyTheme();
 
+  // The approval window reuses this markup and these card renderers, but never
+  // starts a transcript, loads projects, reports a read, or switches the chat.
+  if (window.__LUNA_APPROVAL_START || window.__LUNA_APPROVAL_WARM) {
+    void startApproval().catch(() => win.close().catch(() => {}));
+    return;
+  }
+
+  async function startApproval() {
+    const body = $("approve-body");
+    const glass = $("glass");
+    $("clip-inner").replaceChildren(els.approve);
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    let id = null, width, anchor, height, visible = false, closed = true, revision = 0, timer, opening = false;
+    const cards = new Map();
+    bubbleEl.classList.add("solo");
+    els.approve.hidden = false;
+
+    const layout = (a) => {
+      anchor = a;
+      stageEl.dataset.side = a.side;
+      // Both coordinates are local to the compact native window, independent of
+      // the old viewport dimensions the WebView can still report while resizing.
+      bubbleEl.style.left = `${a.left}px`;
+      bubbleEl.style.top = `${a.top}px`;
+      bubbleEl.style.bottom = "auto";
+      bubbleEl.style.setProperty("--tail-x", `${a.tail}px`);
+      bubbleEl.style.height = glass.style.height = `${a.height}px`;
+    };
+    function hide(showing) {
+      invoke("approval_hide", { id: showing }).catch(() => {
+        if (id === showing) win.close().catch(() => {});
+      });
+    }
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      const closingId = id;
+      const finish = () => hide(closingId);
+      if (!visible || reduce.matches) return finish();
+      bubbleEl.classList.add("closing");
+      const motion = bubbleEl.getAnimations().find((a) => a.animationName === "morph-out");
+      if (!motion) return finish();
+      let done = false;
+      const finishOnce = () => { if (!done) { done = true; finish(); } };
+      motion.finished.then(finishOnce, finishOnce);
+      setTimeout(finishOnce, 1500);
+    };
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!bubbleEl.contains(e.target)) close();
+    });
+    bubbleEl.addEventListener("animationend", (e) => {
+      if (e.target === bubbleEl && e.animationName === "bubble-in") bubbleEl.classList.remove("pop");
+    });
+
+    async function refresh(initial = null) {
+      const request = ++revision, showing = id;
+      const snap = initial ?? await invoke("approval_snapshot", { id: showing });
+      if (request !== revision || closed || showing !== id) return;
+      applyTheme(snap.theme);
+      if (!snap.items.length) {
+        if (!visible && !opening) return close();
+        for (const control of body.querySelectorAll("button, input, textarea")) control.disabled = true;
+        if (!timer) timer = setTimeout(close, 500);
+        return;
+      }
+      clearTimeout(timer);
+      timer = null;
+      const ids = new Set(snap.items.map((i) => i.id));
+      for (const [id, row] of cards) {
+        if (!ids.has(id)) { row.remove(); cards.delete(id); }
+      }
+      for (const item of snap.items) {
+        if (cards.has(item.id)) continue; // keep unsent answers and keyboard focus in other cards
+        const row = renderItem(item, snap.chat, snap.agent);
+        cards.set(item.id, row);
+        body.append(row);
+      }
+      if (opening) return;
+      // Measure out of sight, after the original fonts are ready. Later updates keep the chosen side.
+      if (!visible) await document.fonts.ready;
+      if (closed || request !== revision || opening) return;
+      const wanted = Math.min(488, els.approve.querySelector(".sheet-head").offsetHeight + body.scrollHeight);
+      if (visible && wanted === height) return;
+      height = wanted;
+      opening = true; // serialize resizes as well as the first layout
+      try {
+        const frame = await invoke("approval_layout", { id: showing, width, height });
+        if (closed || showing !== id) return;
+        layout(frame);
+        if (visible) return;
+        await invoke("approval_show", { id: showing });
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (closed || showing !== id) return;
+        visible = true;
+        bubbleEl.classList.add("live");
+        if (!reduce.matches) bubbleEl.classList.add("pop");
+      } finally {
+        if (showing === id) {
+          opening = false;
+          if (request !== revision && !closed) refreshIfOpen();
+        }
+      }
+    }
+
+    function refreshIfOpen(initial = null) {
+      if (closed) return;
+      const showing = id;
+      void refresh(initial).catch(() => { if (showing === id) close(); });
+    }
+    function start(next) {
+      if (id != null && next.id <= id) return;
+      ({ id, width } = next);
+      closed = visible = opening = false;
+      height = anchor = null;
+      clearTimeout(timer);
+      timer = null;
+      cards.clear();
+      body.replaceChildren();
+      const note = els.approve.querySelector(".note-line");
+      note.classList.remove("show");
+      bubbleEl.classList.remove("live", "pop", "closing");
+      bubbleEl.style.width = `${width}px`;
+      bubbleEl.style.height = "488px";
+      stageEl.dataset.side = "above";
+      refreshIfOpen(next.snapshot);
+    }
+    function dismissShowing(e) {
+      if (e.payload !== id) return;
+      closed = true;
+      clearTimeout(timer);
+      bubbleEl.classList.remove("live", "pop", "closing");
+      hide(id);
+    }
+    await Promise.all([
+      listen("approval-changed", () => refreshIfOpen()),
+      listen("approval-anchor", (e) => {
+        const [showing, frame] = e.payload;
+        if (showing === id && anchor && !closed) layout(frame);
+      }),
+      listen("approval-close", (e) => { if (e.payload === id) close(); }),
+      listen("approval-inline", dismissShowing),
+      listen("approval-pointer-left", (e) => { if (e.payload === id) close(); }),
+      listen("approval-reopen", (e) => start(e.payload)),
+    ]);
+    if (window.__LUNA_APPROVAL_START) start(window.__LUNA_APPROVAL_START);
+    else {
+      // Warm the localized review page and its regular font weights, but never
+      // request cards or show anything until the host sends a real opening.
+      await Promise.allSettled([500, 600, 700].map(w => document.fonts.load(`${w} 14px Manrope`)));
+      await invoke("approval_ready");
+    }
+  }
+
   // ---------- helpers ----------
   // Deleting: what's deleted goes up in a little puff of Luna's pixel dust (the puff she
   // makes landing), and the space it took closes up. Resolves once it's gone. (The same in
@@ -322,8 +479,8 @@
   }
 
   // ---------- rendering messages ----------
-  function renderItem(item) {
-    const chat = chatId; // its buttons answer in the chat it's in
+  function renderItem(item, chat = chatId, agent = null) {
+    // Its buttons answer in the chat the card comes from, not the focused window.
     const el = document.createElement("div");
     el.dataset.id = item.id;
     itemByRow.set(el, item);
@@ -361,7 +518,8 @@
         el.className = "perm" + (status === "pending" ? "" : " done");
         const [first, ...rest] = item.text.split("\n");
         el.innerHTML = `<div class="perm-title"></div><div class="perm-detail"></div>`;
-        el.querySelector(".perm-title").textContent = meta.tool ? `${shortName(sel.agent)} wants to use ${meta.tool}${rest.length ? " — " + rest.join(" ") : ""}` : `${shortName(sel.agent)} asks before going ahead`;
+        const name = agent ?? shortName(sel.agent);
+        el.querySelector(".perm-title").textContent = meta.tool ? `${name} wants to use ${meta.tool}${rest.length ? " — " + rest.join(" ") : ""}` : `${name} asks before going ahead`;
         el.querySelector(".perm-detail").textContent = first;
         if (status === "pending") {
           const actions = document.createElement("div");
@@ -405,7 +563,7 @@
           m.textContent = meta.message;
           el.append(m);
         }
-        if (status === "pending") el.append(questionForm(meta));
+        if (status === "pending") el.append(questionForm(meta, chat));
         else {
           const r = document.createElement("div");
           r.className = `perm-result ${status === "answered" ? "allowed" : "expired"}`;
@@ -436,8 +594,7 @@
 
   // A question's fields, and your answer back to the agent. One choice and nothing more to
   // say: a tap is the answer. Otherwise choose and type, then Send (or Skip).
-  function questionForm(meta) {
-    const chat = chatId;
+  function questionForm(meta, chat) {
     const fields = meta.fields || [];
     const box = document.createElement("div");
     box.className = "q-form";
@@ -587,7 +744,7 @@
     // Only say something when there's something to know.
     let text = "";
     let cls = "";
-    if (waiting) { text = "Needs your OK"; cls = "ask"; }
+    if (waiting) { text = "Waiting for you"; cls = "ask"; }
     else if (busy) text = "Working";
     els.status.textContent = text;
     els.status.className = "status " + cls;
@@ -718,13 +875,36 @@
 
   // ---------- open chats ----------
   // Removal unlists a chat; if it was selected, a blank conversation takes its place.
-  function chatTitle(c) {
-    const s = c.selection || {};
-    const conv = s.agent === sel.agent && s.worktree === sel.worktree && conversations.find((x) => x.id === s.conversation);
-    return conv ? conv.title : c.title;
+  const openTitles = new Map();
+  const titleKey = ({ agent, worktree, conversation } = {}) => JSON.stringify([agent, worktree, conversation]);
+  const chatTitle = (chat) => openTitles.get(titleKey(chat.selection)) || chat.title;
+
+  let titleRequest = 0;
+  async function refreshOpenTitles() {
+    const request = ++titleRequest;
+    if (!openChats.some(({ selection: s }) => s?.conversation && (s.agent === "pi" || s.agent === "claude"))) return;
+    const titles = await invoke("open_chat_titles").catch(() => null);
+    if (request !== titleRequest || !Array.isArray(titles)) return;
+    const visible = new Set(openChats.map((chat) => titleKey(chat.selection)));
+    for (const { selection, title } of titles) {
+      const key = titleKey(selection);
+      if (title && visible.has(key)) openTitles.set(key, title);
+    }
+    // Don't rebuild the picker just because a title arrived: preserve row focus.
+    const byId = new Map(openChats.map((chat) => [String(chat.id), chat]));
+    for (const row of $("open-chats").children) {
+      const chat = byId.get(row.dataset.chat);
+      if (!chat) continue;
+      const title = chatTitle(chat);
+      const name = row.querySelector(".bubble-name > span");
+      if (name.textContent !== title) name.textContent = title;
+      row.querySelector(".icon-btn")?.setAttribute("aria-label", `Remove ${title} from Open chats`);
+    }
   }
   function renderOpenChats() {
     const ul = $("open-chats");
+    const openKeys = new Set(openChats.map((chat) => titleKey(chat.selection)));
+    for (const key of openTitles.keys()) if (!openKeys.has(key)) openTitles.delete(key);
     // something for you in a listed chat you're not in: a small dot on the chip
     els.summary.classList.toggle("attn", openChats.some((c) => c.id !== chatId && (c.unread || c.waitingForYou)));
     const rows = repliesOnly ? openChats.filter((c) => c.unread) : openChats;
@@ -735,6 +915,7 @@
     for (const c of rows) {
       const here = c.id === chatId;
       const li = document.createElement("li");
+      li.dataset.chat = c.id;
       li.className = "open-chat" + (here ? " current" : "");
       const pick = document.createElement("button");
       pick.className = "open-chat-pick";
@@ -780,11 +961,11 @@
       ul.append(li);
     }
   }
-  async function switchChat(id, notice = false, request = panelRequest) {
+  async function switchChat(id, notice = false, request = panelRequest, handoff = false) {
     try {
       const snap = await invoke("show_chat", notice ? { chat: id, notice, showing: showingNow } : { chat: id });
       if (request !== panelRequest) return false;
-      if (snap.chat !== chatId) await useSnapshot(snap);
+      if (snap.chat !== chatId) await useSnapshot(snap, handoff);
       if (request !== panelRequest) return false;
     } catch (e) {
       if (!notice) showNote(String(e), 4000);
@@ -802,7 +983,7 @@
   }
   const pendingIn = (list) => (list || []).some((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");
   // a chat put on screen (switched to, or started): its words, and where it is in the pickers
-  async function useSnapshot(snap) {
+  async function useSnapshot(snap, handoff = false) {
     const before = sel;
     if (chatId !== snap.chat) {
       keepDraft(chatId, { text: els.input.value, files: attached });
@@ -819,8 +1000,12 @@
     waiting = pendingIn(snap.items);
     renderAll(snap.items || []);
     renderStatus();
-    if (before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent) await showWhere();
-    else renderConversations();
+    if (before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent) {
+      const where = showWhere();
+      // Picker metadata is not needed to show or answer the inline card.
+      if (handoff) void where.catch(() => {});
+      else await where;
+    } else renderConversations();
     updateNote();
     reportChatView();
   }
@@ -895,6 +1080,16 @@
     const list = cwd ? await invoke("list_conversations", { agent, cwd }) : [];
     if (sel.agent !== agent || sel.worktree !== cwd) return;
     conversations = list;
+    // ACP titles come from the agent when its list is already requested. Remember
+    // them while the chats stay open; don't start other agents to look up names.
+    if (agent !== "pi" && agent !== "claude") {
+      const listed = new Map(list.map(({ id, title }) => [id, title]));
+      for (const { selection } of openChats) {
+        if (selection?.agent !== agent || selection.worktree !== cwd) continue;
+        const title = listed.get(selection.conversation);
+        if (title) openTitles.set(titleKey(selection), title);
+      }
+    }
     renderConversations();
   }
 
@@ -1011,6 +1206,7 @@
     $("open-chats").setAttribute("aria-label", repliesOnly ? title : "Open chats");
     els.summary.setAttribute("aria-expanded", String(open));
     renderOpenChats();
+    if (open) void refreshOpenTitles();
     if (open && !repliesOnly) loadConversations();
     if (!still) {
       retarget();
@@ -1346,11 +1542,10 @@
         scheduleRender(p.id);
       }
     }
-    if (!els.approve.hidden && (p.kind === "item" || p.kind === "reset")) queueMicrotask(renderApprove);
-    if (p.kind === "reset") useSnapshot({ chat: p.chat, ...p.snapshot });
+    if (p.kind === "reset") useSnapshot({ chat: p.chat, ...p.snapshot }, opening?.handoff && opening.mode === `working:${p.chat}`);
     if (p.kind === "status") {
       // a reply landed while you were looking elsewhere: a small nudge, not a pop-up
-      if (busy && !p.busy && !document.hasFocus()) nudge();
+      if (p.completedReply && !document.hasFocus()) nudge();
       busy = p.busy;
       waiting = p.waitingForYou;
       if (p.selection && p.selection.conversation !== sel.conversation) {
@@ -1376,13 +1571,14 @@
   const transcriptView = () => shown && !closing && !panelChanging && chatInFront()
     && !pickerOpen() ? (chatId ?? null) : null;
   const chatView = () => document.hasFocus() ? transcriptView() : null;
-  let reportedChat = null, reportedTranscript = null;
+  let reportedChat = null, reportedTranscript = null, reportedTucking = false;
   function reportChatView(force = false) {
-    const chat = chatView(), transcript = transcriptView();
-    if (!force && chat === reportedChat && transcript === reportedTranscript) return;
+    const chat = chatView(), transcript = transcriptView(), tucking = shown && closing;
+    if (!force && chat === reportedChat && transcript === reportedTranscript && tucking === reportedTucking) return;
     reportedChat = chat;
     reportedTranscript = transcript;
-    invoke("mark_read", { chat, transcript }).catch(() => {});
+    reportedTucking = tucking;
+    invoke("mark_read", { chat, transcript, tucking, showing: showingNow }).catch(() => {});
   }
   window.addEventListener("focus", () => reportChatView(chatView() != null));
 
@@ -1756,15 +1952,19 @@
   const menuDone = () => (nativeMenuOpen = false);
   for (const ev of ["focus", "input", "keydown", "pointerdown"]) window.addEventListener(ev, menuDone, true);
   listen("bubble-close", (e) => {
+    if (e.payload?.showing != null && e.payload.showing !== showingNow) return;
     if (e.payload?.outside && nativeMenuOpen) return menuDone();
     closeBubble();
   });
 
-  // Click anywhere outside the chat or Settings and it tucks back into Luna.
+  // The separate approval can take focus without tucking the transcript. The
+  // native outside-click watcher handles clicks outside both Luna windows.
+  let approvalActive = false;
+  listen("approval-active", (e) => { approvalActive = !!e.payload; });
   window.addEventListener("blur", () => {
     reportChatView();
     setTimeout(() => {
-      if (!document.hasFocus() && !nativeMenuOpen) closeBubble();
+      if (!document.hasFocus() && !nativeMenuOpen && !approvalActive) closeBubble();
     }, 120);
   });
   // a click on the clear space around the bubble (it can land there before the window
@@ -3192,7 +3392,7 @@
   // Esc is Back, everywhere: one step at a time toward Luna.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (!els.widget.hidden || !els.approve.hidden) return goBackToLuna();
+    if (!els.widget.hidden) return goBackToLuna();
     if (!els.settings.hidden) return closeSettings();
     if (pickerOpen()) return setPicker(false);
     goBackToLuna();
@@ -4285,21 +4485,7 @@
   $("btn-widget-open").addEventListener("click", openPage);
   $("btn-widget-back").addEventListener("click", () => goBackToLuna());
 
-  // ---------- "Needs OK": what the agent is waiting on, straight from Luna ----------
-  // Its approvals and questions, the same cards as in the chat. Answer them and the card
-  // tucks back into her; or open the whole chat.
-  const pendingAsks = () => [...items.values()].filter((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");
-  let approveDone = 0;
-  function renderApprove() {
-    const body = $("approve-body");
-    const asks = pendingAsks();
-    body.replaceChildren(...asks.map(renderItem));
-    clearTimeout(approveDone);
-    // all answered: a moment to see it went through, then back into Luna
-    if (!asks.length && !els.approve.hidden) approveDone = setTimeout(closeBubble, 500);
-  }
-  $("btn-approve-back").addEventListener("click", () => goBackToLuna());
-  $("btn-approve-chat").addEventListener("click", () => present("chat"));
+
 
   // ---------- back: one step at a time, ending at Luna's menu ----------
   let settingsFromMenu = window.__LUNA_MODE === "settings";
@@ -4349,37 +4535,19 @@
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
-  async function present(mode, toVersion = false, request = ++panelRequest, ready = null) {
+  async function present(mode, toVersion = false, request = ++panelRequest, ready = null, handoff = false) {
     panelChanging = true;
     closeBubbleMenu();
     reportChatView();
     sinking++; // (a close still on its way in is called off)
-    bubbleEl.classList.remove("live", "pop", "closing", "settle");
+    bubbleEl.classList.remove("live", "pop", "closing", "settle", "approval-handoff");
     bubbleEl.classList.add("instant");
     hideCommands();
     setPicker(false, { still: true });
     const openingChat = mode === "chat";
     const w = /^widget:(\d+)(:signed-in)?$/.exec(mode || "");
     if (!w) closeWidget();
-    // "Needs OK" for a chat you're not in: that chat
-    const asking = mode === "approve" && !pendingAsks().length && openChats.find((c) => c.waitingForYou && c.id !== chatId);
-    if (asking) {
-      try {
-        const snap = await invoke("show_chat", { chat: asking.id, showing: showingNow });
-        if (request !== panelRequest) return;
-        if (snap.chat !== chatId) await useSnapshot(snap);
-      } catch (_) {}
-    }
-    if (request !== panelRequest) return;
-    // "Needs OK" with nothing waiting any more (it was answered meanwhile): the chat
-    if (mode === "approve" && !pendingAsks().length) mode = "chat";
-    els.approve.hidden = mode !== "approve";
-    if (mode === "approve") {
-      settingsFromMenu = false;
-      bubbleEl.classList.add("solo");
-      els.settings.hidden = true;
-      renderApprove();
-    } else if (mode === "settings") {
+    if (mode === "settings") {
       settingsFromMenu = true;
       bubbleEl.classList.add("solo");
       await openSettings(toVersion, request, ready?.settings);
@@ -4402,7 +4570,7 @@
     }
     snapHeight();
     if (toVersion) showVersionSection();
-    if (!reduced.matches) {
+    if (!reduced.matches && !handoff) {
       await waitForVisibleFrames(request);
       if (request !== panelRequest) return;
     }
@@ -4412,6 +4580,7 @@
     if (!reduced.matches) {
       performance.clearMarks("luna-entrance-start");
       performance.mark("luna-entrance-start");
+      if (handoff) bubbleEl.classList.add("approval-handoff");
       bubbleEl.classList.add("pop");
     }
     lastRegion = "";
@@ -4425,7 +4594,7 @@
     if (e.target === bubbleEl && e.animationName === "bubble-in") {
       performance.clearMarks("luna-entrance-end");
       performance.mark("luna-entrance-end");
-      bubbleEl.classList.remove("pop");
+      bubbleEl.classList.remove("pop", "approval-handoff");
     }
   });
   let readyToShow = false;
@@ -4443,7 +4612,8 @@
     showingNow = showing;
     const request = ++panelRequest;
     const began = performance.now(), sent = p.at;
-    const attempt = { mode, showing };
+    const handoff = approvalActive && (mode === "chat" || /^working:\d+$/.test(mode));
+    const attempt = { mode, showing, handoff };
     opening = attempt;
     try {
       // Only an empty chat can show its picker while discovery runs. Restored or
@@ -4451,20 +4621,20 @@
       if (chatStartup && !/^(?:settings(?::update)?|widget:\d+(?::signed-in)?)$/.test(mode)) {
         if (mode !== "chat" || !(await emptyChat)) await chatStartup;
       }
-      if (request === panelRequest) await showMode(p, request, mode, began, sent);
+      if (request === panelRequest) await showMode(p, request, mode, began, sent, handoff);
     } finally {
       if (opening === attempt) opening = null;
     }
   }
-  async function showMode(p, request, mode, began, sent) {
+  async function showMode(p, request, mode, began, sent, handoff) {
     const toVersion = mode === "settings:update";
     if (toVersion) mode = "settings";
     const reply = /^reply(?::(\d+))?$/.exec(mode);
     const working = /^working:(\d+)$/.exec(mode);
     if (working) {
-      // Use the chat the dots pointed to when clicked, even if it has since finished.
+      // Use the exact chat the notice pointed to, even if its request finished meanwhile.
       // If it was removed, leave the current panel alone rather than opening another chat.
-      const available = await switchChat(Number(working[1]), true, request);
+      const available = await switchChat(Number(working[1]), true, request, handoff);
       if (request !== panelRequest) return;
       if (!available) {
         if (shown && bubbleEl.classList.contains("live")) showNote("That chat is no longer available.");
@@ -4484,7 +4654,7 @@
     }
     if (request !== panelRequest) return;
     // chosen from her menu while it's out already showing just that: nothing to change
-    const now = !els.approve.hidden ? "approve" : !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : repliesOnly ? "replies" : "chat";
+    const now = !els.settings.hidden ? "settings" : widget ? `widget:${widget.index}` : repliesOnly ? "replies" : "chat";
     if (shown && !closing && bubbleEl.classList.contains("live") && mode.replace(/:signed-in$/, "") === now) {
       if (now === "chat") {
         els.input.focus({ preventScroll: true });
@@ -4498,14 +4668,14 @@
     closing = false;
     shown = true;
     const before = performance.now();
-    await present(mode, toVersion, request, p.ready);
+    await present(mode, toVersion, request, p.ready, handoff);
     if (request !== panelRequest) return;
     // how long from her click to its first frame on screen: only slow ones are noted
     requestAnimationFrame(() => {
       const now = performance.now(), total = sent ? Date.now() - sent : now - began;
       if (total > SLOW_MS) {
         const steps = `to the page ${Math.max(0, Math.round(total - (now - began)))} ms, getting ready ${Math.round(before - began)} ms, laying out ${Math.round(now - before)} ms${p.ready ? "" : ", not prepared"}`;
-        invoke("note_slow_open", { mode, ms: Math.round(total), steps }).catch(() => {});
+        invoke("note_slow_open", { mode: handoff ? "approval handoff" : mode, ms: Math.round(total), steps }).catch(() => {});
       }
     });
     takeDropped();
@@ -4546,6 +4716,7 @@
     if (!els.settings.hidden) showAgentPaths();
     chatId = snap.chat;
     openChats = snap.chats || [];
+    void refreshOpenTitles();
     sel = snap.selection;
     busy = snap.busy;
     waiting = (snap.items || []).some((i) => (i.role === "permission" || i.role === "question") && i.meta && i.meta.status === "pending");

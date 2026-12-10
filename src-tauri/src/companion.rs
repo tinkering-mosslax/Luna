@@ -254,8 +254,8 @@ impl Companion {
                     if busy && !s.busy {
                         s.busy_since = Some(Instant::now());
                     }
-                    if s.busy && !busy && !waiting {
-                        // a task finished: count it, and notice if it was a long one
+                    if s.busy && !busy && !waiting && payload["completedReply"] == true {
+                        // A reply, not just a permission-only turn that went idle.
                         let (_, _, day) = now_local();
                         if s.done_day != day {
                             s.done_day = day;
@@ -284,6 +284,9 @@ impl Companion {
                     }
                     if !s.chat_open && waiting && !s.waiting {
                         to_say = Some(Moment::AgentNeedsYou);
+                    }
+                    if !busy {
+                        s.busy_since = None;
                     }
                     s.busy = busy;
                     s.waiting = waiting;

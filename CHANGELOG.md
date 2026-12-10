@@ -1,5 +1,11 @@
 # Luna changelog
 
+## Unreleased
+
+- **Review request** opens a separate approval with hover or click, without changing your selected chat. It closes when you move away or open the requesting chat, where the request remains available inline.
+- Waiting for permission or answering a request no longer creates a false **Reply**. A completed turn with assistant text still notifies you when unseen, and existing unread replies are preserved.
+- **Open chats** keeps resolved conversation titles across projects, worktrees and agent switches.
+
 ## 0.1.11
 
 - Luna uses WebView2 software rendering on Windows to avoid first-opening stalls seen on the hardware-accelerated path. This changes Luna only, not the system graphics settings.

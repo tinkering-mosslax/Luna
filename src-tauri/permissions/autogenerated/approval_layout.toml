@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approval-layout"
+description = "Enables the approval_layout command without any pre-configured scope."
+commands.allow = ["approval_layout"]
+
+[[permission]]
+identifier = "deny-approval-layout"
+description = "Denies the approval_layout command without any pre-configured scope."
+commands.deny = ["approval_layout"]

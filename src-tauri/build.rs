@@ -3,6 +3,11 @@
 /// gets only the two it uses to report what it's playing (capabilities/widgets.json).
 const COMMANDS: &[&str] = &[
     "bubble_region",
+    "approval_ready",
+    "approval_snapshot",
+    "approval_layout",
+    "approval_show",
+    "approval_hide",
     "list_commands",
     "open_link",
     "back_to_menu",
@@ -13,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "get_worktrees",
     "get_agents",
     "list_conversations",
+    "open_chat_titles",
     "search_conversations",
     "select",
     "show_chat",

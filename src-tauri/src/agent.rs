@@ -59,6 +59,7 @@ pub struct Snapshot {
     pub busy: bool,
     pub any_working: bool,
     pub working_elsewhere: bool,
+    pub waiting_elsewhere: bool,
     pub running: bool,
     pub unread: bool,
     /// What Luna calls the chosen agent (as in the chat's "Ask Claude").
@@ -77,6 +78,13 @@ pub struct ChatInfo {
     pub busy: bool,
     pub unread: bool,
     pub waiting_for_you: bool,
+}
+
+/// A title for a listed file-backed conversation, scoped independently of selection.
+#[derive(Serialize)]
+pub struct OpenChatTitle {
+    pub selection: Selection,
+    pub title: String,
 }
 
 /// How Luna talks to an agent.
@@ -168,6 +176,7 @@ pub struct Chat {
     proc: Option<Proc>,
     generation: u64,
     streaming: Option<u64>,
+    turn_reply: Option<u64>,
     tool_items: HashMap<String, u64>,
     /// Approvals waiting for you, by request: how to answer each (it differs per agent).
     pending_perms: HashMap<String, Value>,
@@ -203,6 +212,7 @@ impl Chat {
             proc: None,
             generation: 0,
             streaming: None,
+            turn_reply: None,
             tool_items: HashMap::new(),
             pending_perms: HashMap::new(),
             questions: HashMap::new(),
@@ -359,6 +369,14 @@ impl Inner {
 
     fn working_elsewhere(&self) -> bool {
         self.working_target().is_some()
+    }
+
+    /// Offer the desktop pill only for requests not already in the displayed transcript.
+    fn approval_target(&self) -> Option<u64> {
+        let waiting = |id: u64| Some(id) != self.transcript_chat
+            && self.chats.get(&id).is_some_and(|c| c.listed && c.waiting_for_you());
+        if waiting(self.shown) { Some(self.shown) }
+        else { self.chats.keys().copied().filter(|&id| waiting(id)).min() }
     }
 
     fn chat_list(&self) -> Vec<ChatInfo> {
@@ -536,6 +554,10 @@ impl Agent {
 
     /// How the current chat is doing, with every open chat (`chats`).
     pub fn emit_status(&self, g: &Inner) {
+        self.emit_status_with_reply(g, false);
+    }
+
+    fn emit_status_with_reply(&self, g: &Inner, completed_reply: bool) {
         self.tell_chat(json!({
             "kind": "status",
             "chat": g.cur,
@@ -543,8 +565,10 @@ impl Agent {
             "busy": g.busy,
             "anyWorking": g.any_working(),
             "workingElsewhere": g.working_elsewhere(),
+            "completedReply": completed_reply,
             "unread": g.unread,
             "waitingForYou": g.waiting_for_you(),
+            "waitingElsewhere": g.approval_target().is_some(),
             "selection": g.sel,
             "agentName": g.cfg.spoken_name(&g.sel.agent),
             "chats": g.chat_list(),
@@ -561,6 +585,9 @@ impl Agent {
     fn push(&self, g: &mut Inner, role: &str, text: String, meta: Value) -> u64 {
         let id = g.next_id;
         g.next_id += 1;
+        if role == "assistant" && !text.trim().is_empty() {
+            g.turn_reply = Some(id);
+        }
         let item = Item { id, role: role.into(), text, meta };
         self.emit_item(g.cur, &item);
         g.items.push(item);
@@ -589,6 +616,9 @@ impl Agent {
                 let chat = g.cur;
                 if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
                     item.text.push_str(delta);
+                    if !delta.trim().is_empty() {
+                        g.turn_reply = Some(id);
+                    }
                     self.queue_words(chat, id, delta);
                 }
             }
@@ -600,20 +630,20 @@ impl Agent {
     }
 
     fn finish_turn(&self, g: &mut Inner) {
-        let unseen = !g.seen();
-        let notify = g.busy && unseen;
+        let reply = g.turn_reply.take();
+        let completed_reply = g.busy && reply.is_some();
+        let notify = completed_reply && !g.seen();
         note_own_write(g);
         g.busy = false;
         g.streaming = None;
-        if unseen {
+        if notify {
             g.unread = true;
             g.save_chats(); // survive a quit or crash before you read it
         }
-        self.emit_status(g);
+        self.emit_status_with_reply(g, completed_reply);
         if notify {
             // Use this turn's own reply, not the last text seen across all open chats.
-            let preview = g.items.iter().rev().take_while(|item| item.role != "user")
-                .find(|item| item.role == "assistant")
+            let preview = g.items.iter().rev().find(|item| Some(item.id) == reply)
                 .and_then(|item| crate::companion::reply_preview(&item.text));
             self.tell_chat(json!({
                 "kind": "finished", "chat": g.cur,
@@ -627,6 +657,7 @@ impl Agent {
     fn load_selection_history(&self, g: &mut Inner) {
         g.items.clear();
         g.streaming = None;
+        g.turn_reply = None;
         g.tool_items.clear();
         g.pending_perms.clear();
         let sel = g.sel.clone();
@@ -835,14 +866,44 @@ impl Agent {
         snapshot(&lock(&self.inner))
     }
 
+    /// An approval window reads just the pending cards, without selecting or loading a chat.
+    pub fn approval_snapshot(&self, target: Option<u64>) -> Value {
+        let g = lock(&self.inner);
+        let id = target.or_else(|| g.approval_target()).filter(|id| Some(*id) != g.transcript_chat);
+        let Some((id, chat)) = id.and_then(|id| g.chats.get(&id).filter(|c| c.listed).map(|c| (id, c))) else {
+            return Value::Null;
+        };
+        let items: Vec<_> = chat.items.iter().filter(|i| i.meta["status"] == "pending" && match i.role.as_str() {
+            "permission" => i.meta["requestId"].as_str().is_some_and(|k| chat.pending_perms.contains_key(k)),
+            "question" => i.meta["questionId"].as_str().is_some_and(|k| chat.questions.contains_key(k)),
+            _ => false,
+        }).collect();
+        json!({
+            "chat": id, "items": items, "theme": g.cfg.theme,
+            "agent": if chat.sel.agent == "claude" { "Claude".into() } else { g.cfg.spoken_name(&chat.sel.agent) },
+        })
+    }
+
+    /// Called off the UI thread. Don't hold the chat registry while reading agent files.
+    pub fn open_chat_titles(&self) -> Vec<OpenChatTitle> {
+        let selections: Vec<_> = lock(&self.inner).chats.values()
+            .filter(|c| c.listed && !c.sel.conversation.is_empty() && matches!(c.sel.agent.as_str(), "pi" | "claude"))
+            .map(|c| c.sel.clone()).collect();
+        selections.into_iter().filter_map(|selection| {
+            let title = sessions::conversation_title(&selection.agent, &selection.worktree, &selection.conversation)?;
+            Some(OpenChatTitle { selection, title })
+        }).collect()
+    }
+
     /// Losing native focus must not change which transcript is showing.
     pub fn clear_read_focus(&self) {
         lock(&self.inner).visible_chat = None;
     }
 
-    pub fn mark_read(&self, chat: Option<u64>, transcript: Option<u64>) {
+    pub fn mark_read(&self, chat: Option<u64>, transcript: Option<u64>) -> Option<u64> {
         let mut g = lock(&self.inner);
         let had_dots = g.working_elsewhere();
+        let had_approval = g.approval_target().is_some();
         g.transcript_chat = transcript.filter(|id| *id == g.shown);
         g.visible_chat = chat.filter(|id| Some(*id) == g.transcript_chat);
         g.leave();
@@ -851,9 +912,10 @@ impl Agent {
             g.unread = false;
             g.save_chats();
         }
-        if read || had_dots != g.working_elsewhere() {
+        if read || had_dots != g.working_elsewhere() || had_approval != g.approval_target().is_some() {
             self.emit_status(&g);
         }
+        g.transcript_chat
     }
 
     /// Settings an agent starts with have changed: each chat's agent restarts with them on
@@ -896,7 +958,8 @@ impl Agent {
         }
         g.busy = false;
         g.streaming = None;
-        g.pending_perms.clear();
+        g.turn_reply = None;
+        self.expire_permissions(g);
     }
 
     /// Luna is quitting: every chat's agent is asked to stop (and made to, if it won't).
@@ -1098,8 +1161,12 @@ impl Agent {
     }
 
     fn send_here(self: &Arc<Self>, g: &mut Inner, text: String, files: Vec<Attachment>) -> Result<(), String> {
-        if !g.sent && g.sel.conversation.is_empty() {
+        if !g.sent && !g.listed {
             g.listed = true;
+            // Agent command discovery can assign a session ID before the first send.
+            if !g.sel.conversation.is_empty() {
+                g.save_chats();
+            }
         }
         g.sent = true;
         let proto = proto_of(&g.cfg, &g.sel.agent);
@@ -1122,6 +1189,9 @@ impl Agent {
 
     /// Hand a message to the agent (starting it if need be); an error is said in the chat.
     fn deliver(self: &Arc<Self>, g: &mut Inner, proto: Proto, text: &str, files: &[Attachment]) -> Result<(), String> {
+        if !g.busy {
+            g.turn_reply = None;
+        }
         let result = if proto == Proto::OneShot {
             self.run_custom(g, &with_paths(text, files, |_| false))
         } else if let Err(e) = if g.proc.is_none() { self.spawn(g) } else { Ok(()) } {
@@ -1418,11 +1488,12 @@ impl Agent {
     }
 
     fn answer_permission_here(&self, g: &mut Inner, request_id: &str, decision: &str) -> Result<(), String> {
-        let Some(how) = g.pending_perms.remove(request_id) else {
-            return Err("That request has already been answered or expired.".into());
-        };
-        if how["acp"] == true {
-            self.acp_answer(g, &how, decision)?;
+        if !matches!(decision, "allow" | "always" | "deny") {
+            return Err("Unknown permission decision.".into());
+        }
+        let how = g.pending_perms.get(request_id).ok_or("That request has already been answered or expired.")?;
+        let response = if how["acp"] == true {
+            Self::acp_permission_response(how, decision)?
         } else {
             let (input, suggestions) = (&how["input"], &how["suggestions"]);
             let response = if decision == "deny" {
@@ -1432,16 +1503,18 @@ impl Agent {
             } else {
                 json!({ "behavior": "allow", "updatedInput": input })
             };
-            write_line(g, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } }))?;
-        }
+            json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } })
+        };
+        g.pending_perms.remove(request_id);
+        let sent = write_line(g, &response);
         g.last_activity = Instant::now();
         let item_id = g.items.iter().rev().find(|i| i.role == "permission" && i.meta["requestId"] == request_id).map(|i| i.id);
         if let Some(id) = item_id {
-            let status = if decision == "deny" { "denied" } else { "allowed" };
+            let status = if sent.is_err() { "expired" } else if decision == "deny" { "denied" } else { "allowed" };
             self.update(g, id, |i| i.meta["status"] = json!(status));
         }
         self.emit_status(g);
-        Ok(())
+        sent
     }
 
     /// Run an agent you added yourself for one message, streaming what it prints.
@@ -1556,7 +1629,8 @@ impl Agent {
         let was_busy = g.busy;
         g.busy = false;
         g.streaming = None;
-        g.pending_perms.clear();
+        g.turn_reply = None;
+        self.expire_permissions(g);
         if was_busy || code.map(|c| c != 0).unwrap_or(false) {
             let detail = one_line(tail.trim(), 400);
             let msg = if detail.is_empty() {
@@ -1686,9 +1760,6 @@ impl Agent {
                         json!({ "requestId": request_id, "tool": tool, "status": "pending", "canAlways": suggestions.is_array() }),
                     );
                     g.streaming = None;
-                    if !g.seen() {
-                        g.unread = true;
-                    }
                     self.emit_status(g);
                 } else {
                     let rec = json!({
@@ -1703,8 +1774,12 @@ impl Agent {
                 g.claude_init = Some(v["response"]["response"].clone());
             }
             "control_cancel_request" => {
-                if let Some(id) = v["request_id"].as_str() {
-                    g.pending_perms.remove(id);
+                if let Some(id) = v["request_id"].as_str().filter(|id| g.pending_perms.remove(*id).is_some()) {
+                    let item = g.items.iter().rev().find(|i| i.role == "permission" && i.meta["requestId"] == id).map(|i| i.id);
+                    if let Some(item) = item {
+                        self.update(g, item, |i| i.meta["status"] = json!("expired"));
+                    }
+                    self.emit_status(g);
                 }
             }
             "result" => {
@@ -1982,6 +2057,7 @@ fn snapshot(g: &Inner) -> Snapshot {
         busy: g.busy,
         any_working: g.any_working(),
         working_elsewhere: g.working_elsewhere(),
+        waiting_elsewhere: g.approval_target().is_some(),
         running: g.proc.is_some(),
         unread: g.unread,
         agent_name: g.cfg.spoken_name(&g.sel.agent),
@@ -2086,17 +2162,22 @@ mod outbox_tests {
             a.push(&mut g, "user", "Can you check?".into(), Value::Null);
             a.append_assistant(&mut g, "**The check passed.** More details here.");
             a.finish_turn(&mut g);
+            assert!(g.unread);
+            g.unread = false;
             g.busy = true;
             a.push(&mut g, "user", "Next check".into(), Value::Null);
+            a.append_assistant(&mut g, "  ");
             a.finish_turn(&mut g);
+            assert!(!g.unread, "a silent turn must not mark an old reply unread again");
             g.cur
         };
         let events = got.lock().unwrap();
         let notices: Vec<_> = events.iter().filter(|v| v["kind"] == "finished").collect();
-        assert_eq!(notices.len(), 2);
+        assert_eq!(notices.len(), 1);
         assert_eq!(notices[0]["chat"], json!(chat));
         assert_eq!(notices[0]["preview"], "The check passed.");
-        assert!(notices[1]["preview"].is_null(), "an empty turn must not preview an older reply");
+        let completed: Vec<_> = events.iter().filter(|v| v["kind"] == "status").map(|v| v["completedReply"].as_bool()).collect();
+        assert_eq!(completed, [Some(true), Some(false)]);
     }
 
     #[test]
@@ -2115,11 +2196,13 @@ mod outbox_tests {
             g.visible_chat = Some(shown);
 
             g.busy = true;
+            a.append_assistant(&mut g, "Already visible.");
             a.finish_turn(&mut g);
             assert!(!g.unread);
 
             assert!(g.enter(Some(background)));
             g.busy = true;
+            a.append_assistant(&mut g, "A background reply.");
             a.finish_turn(&mut g);
             assert!(g.unread);
 
@@ -2127,6 +2210,7 @@ mod outbox_tests {
             // The shared bubble is still open, but it's showing Settings or a widget.
             g.visible_chat = None;
             g.busy = true;
+            a.append_assistant(&mut g, "A reply behind Settings.");
             a.finish_turn(&mut g);
             assert!(g.unread);
             (shown, background)
@@ -2136,6 +2220,124 @@ mod outbox_tests {
             .map(|event| event["chat"].as_u64().unwrap())
             .collect();
         assert_eq!(got, [background, shown]);
+    }
+
+    #[test]
+    fn claude_approval_cancellation_preserves_prior_unread() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let mut g = lock(&a.inner);
+        g.listed = true;
+        g.busy = true;
+        g.unread = true; // an independent reply already waiting
+        a.on_claude(&mut g, json!({
+            "type": "control_request", "request_id": "reused",
+            "request": { "subtype": "can_use_tool", "tool_name": "Read", "input": { "file_path": "README.md" } }
+        }));
+        assert!(g.waiting_for_you());
+        a.on_claude(&mut g, json!({"type": "control_cancel_request", "request_id": "reused"}));
+        assert!(!g.waiting_for_you());
+        assert_eq!(g.items.last().unwrap().meta["status"], "expired");
+        assert!(g.unread);
+    }
+
+    #[test]
+    fn waiting_for_an_answer_is_not_an_unread_reply() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let mut g = lock(&a.inner);
+        g.listed = true;
+        a.on_acp(&mut g, json!({ "id": 7, "method": "session/request_permission", "params": {
+            "toolCall": { "title": "Edit a file" },
+            "options": [{ "optionId": "yes", "kind": "allow_once" }]
+        } }));
+        assert!(g.waiting_for_you() && !g.unread);
+        a.expire_permissions(&mut g);
+        a.on_pi(&mut g, json!({ "type": "extension_ui_request", "id": "q", "method": "confirm", "title": "Continue?" }));
+        assert!(g.waiting_for_you() && !g.unread);
+    }
+
+    #[test]
+    fn unsupported_acp_answer_keeps_the_request_pending() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let mut g = lock(&a.inner);
+        g.listed = true;
+        a.on_acp(&mut g, json!({ "id": 7, "method": "session/request_permission", "params": {
+            "toolCall": { "title": "Edit a file" },
+            "options": [{ "optionId": "yes", "kind": "allow_once" }]
+        } }));
+        let item = g.items.last().unwrap();
+        let request = item.meta["requestId"].as_str().unwrap().to_owned();
+        assert_eq!(a.answer_permission_here(&mut g, &request, "deny").unwrap_err(), "It didn't offer that choice.");
+        assert!(g.waiting_for_you());
+        assert_eq!(g.items.last().unwrap().meta["status"], "pending");
+        assert_eq!(Agent::acp_permission_response(&g.pending_perms[&request], "allow").unwrap()["result"]["outcome"]["optionId"], "yes");
+    }
+
+    #[test]
+    fn approval_snapshot_reads_only_the_requesting_chat_without_selecting_it() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let shown = a.snapshot().chat;
+        let waiting = {
+            let mut g = lock(&a.inner);
+            let waiting = g.next_chat;
+            g.next_chat += 1;
+            g.chats.insert(waiting, Chat::new(Selection { agent: "pi".into(), ..Default::default() }));
+            assert!(g.enter(Some(waiting)));
+            g.listed = true;
+            a.push(&mut g, "assistant", "Other transcript".into(), Value::Null);
+            a.on_pi(&mut g, json!({ "type": "extension_ui_request", "id": "q", "method": "confirm", "title": "Continue?" }));
+            g.leave();
+            waiting
+        };
+
+        let approval = a.approval_snapshot(None);
+        assert_eq!(approval["chat"], waiting);
+        assert_eq!(approval["items"].as_array().unwrap().len(), 1);
+        assert_eq!(approval["items"][0]["text"], "Continue?");
+        assert_eq!(a.snapshot().chat, shown);
+        {
+            let mut g = lock(&a.inner);
+            assert!(g.enter(Some(waiting)));
+            a.expire_questions(&mut g);
+            g.leave();
+        }
+        assert_eq!(a.approval_snapshot(Some(waiting))["items"], json!([]));
+        assert!(a.approval_snapshot(None).is_null());
+    }
+
+    #[test]
+    fn desktop_approval_skips_the_displayed_chat_but_keeps_other_requests() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let shown = a.snapshot().chat;
+        let ask = |g: &mut Inner| {
+            g.listed = true;
+            a.on_pi(g, json!({ "type": "extension_ui_request", "id": "same", "method": "confirm", "title": "Continue?" }));
+        };
+        ask(&mut lock(&a.inner));
+        assert!(a.snapshot().waiting_elsewhere); // transcript tucked away
+        assert_eq!(a.mark_read(None, Some(shown)), Some(shown)); // visible even without focus
+        assert!(!a.snapshot().waiting_elsewhere);
+        assert!(a.approval_snapshot(None).is_null()); // stale clicks cannot open it
+        assert!(a.approval_snapshot(Some(shown)).is_null()); // an already-opening review must yield too
+
+        let other = {
+            let mut g = lock(&a.inner);
+            let id = g.next_chat;
+            g.next_chat += 1;
+            g.chats.insert(id, Chat::new(Selection { agent: "pi".into(), ..Default::default() }));
+            assert!(g.enter(Some(id)));
+            ask(&mut g);
+            g.leave();
+            id
+        };
+        assert!(a.snapshot().waiting_elsewhere);
+        assert_eq!(a.approval_snapshot(None)["chat"], other);
+        a.mark_read(None, None); // closing chat or showing Settings makes the inline card unavailable
+        assert_eq!(a.approval_snapshot(None)["chat"], shown);
     }
 
     // These tests save open chats; `isolate_config` keeps that out of the real settings.

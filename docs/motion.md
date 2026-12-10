@@ -64,6 +64,27 @@ the pointer, and sideways only if the pointer is beyond its side. The carried ch
 likewise kept to an even width centred on her. Windows' reduced-motion setting skips
 the changeover.
 
+**Review request** doesn't change its words on hover. Its shadow begins to deepen as the pointer lands, then after a 35 ms pause the pill sinks into
+Luna (90 ms,
+accelerating: it shrinks toward its tail and fades) as Luna opens the original
+approval panel in its own window. It measures the cards before the entrance,
+fits the compact window to the monitor's work area, and anchors the tail to Luna
+independently of WebView resizing. It grows out on its final side rather than
+crossing afterward. If the chat must
+tuck away to make room, the approval waits for the tuck to finish. A new pill waits
+until the chat has finished closing, but an already visible pill stays on its side
+through the tuck. Luna sends the initial cards with the approval window so its
+first layout does not wait for a separate snapshot call. At startup, after the
+Chat page is ready, Luna prepares one hidden review window and waits for its
+renderer to report ready. No pending cards are loaded until an actual request.
+The window stays loaded for later opens. Review request uses the same 700 ms entrance as
+the other bubbles, including the same glass and text reveal. Opening Chat
+while a review is up still uses a separate 100 ms
+entrance with no delayed text reveal; the floating review hides as soon as the
+requesting transcript is shown. Moving the pointer out of the review tucks it
+back into Luna with the normal close motion, with a short grace period to get
+from the pill into the panel. Reduced motion skips the entrance and tuck.
+
 When a panel reopens, it lays out on Luna's current side before it appears, even if
 an earlier close or side-crossing was still in progress. A panel that is already
 visible still fades across when Luna carries it to the other side. On every opening,

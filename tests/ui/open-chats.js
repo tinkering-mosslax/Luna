@@ -14,17 +14,30 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   const here = { project: 'F:/Tinkering/Mosslax', worktree: 'F:/Tinkering/Mosslax', agent: 'pi', fork: false };
   const setup = `
     const here = ${JSON.stringify(here)};
-    const A = { id: 1, selection: { ...here, conversation: 'a.jsonl' }, title: 'Tidy the logs', agentName: 'Pi', busy: true, unread: false, waitingForYou: false };
-    const B = { id: 2, selection: { ...here, conversation: 'b.jsonl' }, title: 'Write the README', agentName: 'Pi', busy: false, unread: true, waitingForYou: false };
+    const A = { id: 1, selection: { ...here, conversation: 'a.jsonl' }, title: 'please tidy the logs for me', agentName: 'Pi', busy: true, unread: false, waitingForYou: false };
+    const B = { id: 2, selection: { ...here, project: 'F:/Code/Notes', worktree: 'F:/Code/Notes', conversation: 'b.jsonl' }, title: 'how can we write some docs', agentName: 'Pi', busy: false, unread: true, waitingForYou: false };
     let nextChat = 3;
     let active = A.id;
     let hidden = [];
     window.__MOCK = {
       handle(cmd, args) {
-        if (cmd === 'list_conversations') return [
-          { id: 'a.jsonl', title: 'Tidy the logs', updatedMs: Date.now() },
-          { id: 'b.jsonl', title: 'Write the README', updatedMs: Date.now() },
-        ];
+        if (cmd === 'list_conversations') return args.agent === 'pi' ? [
+          args.cwd === here.worktree ? { id: 'a.jsonl', title: 'Tidy the logs', updatedMs: Date.now() }
+            : { id: 'b.jsonl', title: 'Write the README', updatedMs: Date.now() },
+        ] : [];
+        if (cmd === 'open_chat_titles') {
+          const titles = [
+            { selection: A.selection, title: 'Tidy the logs' },
+            { selection: B.selection, title: 'Write the README' },
+          ];
+          if (window.__delayTitleOnce) {
+            window.__delayTitleOnce = false;
+            return new Promise(resolve => {
+              window.__staleTitles = () => resolve(titles.map(t => ({ ...t, title: 'Stale name' })));
+            });
+          }
+          return titles;
+        }
         if (cmd === 'save_settings') hidden = args.settings.hiddenProjects || hidden;
         if (cmd === 'get_projects') return { projects: [
           { path: here.project, name: 'Mosslax' },
@@ -92,6 +105,19 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.waitForTimeout(500);
   check('picking a chat shows it', (await calls('show_chat')).some((a) => a.chat === 2) && (await texts()).includes('Here it is.'), await texts());
   check('and closes the picker', !(await p.$eval('#context', (e) => e.classList.contains('open'))), 'still open');
+  const titles = () => p.locator('#open-chats .bubble-name > span').allTextContents();
+  await p.evaluate(() => { window.__delayTitleOnce = true; });
+  await p.click('#context-summary');
+  await p.waitForFunction(() => typeof window.__staleTitles === 'function');
+  check('saved titles stay visible after switching worktrees, even before refresh',
+    JSON.stringify(await titles()) === JSON.stringify(['Tidy the logs', 'Write the README']), await titles());
+  await p.click('#btn-picker-close');
+  await p.click('#context-summary');
+  await p.evaluate(() => window.__staleTitles());
+  await p.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  check('a superseded metadata lookup cannot replace the titles',
+    JSON.stringify(await titles()) === JSON.stringify(['Tidy the logs', 'Write the README']), await titles());
+  await p.click('#btn-picker-close');
   // A's reply arrives late: not drawn in B
   await p.evaluate(() => window.__emit('chat', { kind: 'item', chat: 1, item: { id: 2, role: 'assistant', text: 'logs tidied', meta: {} } }));
   await p.waitForTimeout(100);
@@ -126,6 +152,10 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     (await calls('select')).at(-1)?.selection.conversation === '' && !(await texts()).length, await texts());
 
   await p.click(picker);
+  await p.click(projectButton);
+  await p.locator(`.select-list .opt[data-value="${here.project}"]`).click();
+  await p.waitForFunction(path => window.__calls.some(([cmd, args]) => cmd === 'select' && args.selection.project === path), here.project);
+  if (!(await p.locator('#context').evaluate(e => e.classList.contains('open')))) await p.click(picker);
   await p.click(conversationButton);
   await p.locator('.select-list .opt').filter({ hasText: 'Tidy the logs' }).click();
   await closed();
@@ -190,6 +220,8 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.waitForFunction(() => document.querySelector('[data-agent="claude"]').getAttribute('aria-checked') === 'true');
   check('an agent with no previous open chat shows a blank composer',
     (await calls('select')).at(-1)?.resume === true && !(await texts()).length, await texts());
+  check('changing agent keeps the other open chats’ saved titles',
+    JSON.stringify(await titles()) === JSON.stringify(['Tidy the logs', 'Write the README']), await titles());
   await p.locator('#sel-agent [data-agent="pi"]').click();
   await p.waitForFunction(() => document.querySelector('#messages').textContent.includes('tidy the logs'));
   check('switching back requests and displays the old chat', (await calls('select')).at(-1)?.resume === true, await texts());

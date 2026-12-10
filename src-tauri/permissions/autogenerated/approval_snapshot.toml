@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approval-snapshot"
+description = "Enables the approval_snapshot command without any pre-configured scope."
+commands.allow = ["approval_snapshot"]
+
+[[permission]]
+identifier = "deny-approval-snapshot"
+description = "Denies the approval_snapshot command without any pre-configured scope."
+commands.deny = ["approval_snapshot"]

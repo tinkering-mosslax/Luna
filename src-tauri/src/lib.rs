@@ -1,4 +1,5 @@
 mod agent;
+mod approval;
 mod bubble;
 mod companion;
 #[cfg(any(windows, test))]
@@ -95,6 +96,7 @@ fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
         working_elsewhere: false,
         unread: false,
         waiting: false,
+        waiting_elsewhere: false,
         due: false,
         chat_open: false,
         menu_open: false,
@@ -175,7 +177,7 @@ fn startup_state(app: &AppHandle) -> Value {
     json!({ "kind": "reset", "snapshot": app.state::<SharedAgent>().snapshot() })
 }
 
-/// Agent status → native cat (working dots, "Reply" and "Needs OK" bubbles).
+/// Agent status → native cat (working dots, "Reply" and "Review request" bubbles).
 #[cfg(windows)]
 fn sync_cat_status(n: &NativeCat, payload: &Value) {
     let state = match payload["kind"].as_str() {
@@ -191,6 +193,7 @@ fn sync_cat_status(n: &NativeCat, payload: &Value) {
         i.working_elsewhere = state["workingElsewhere"] == true;
         i.unread = state["unread"] == true;
         i.waiting = state["waitingForYou"] == true;
+        i.waiting_elsewhere = state["waitingElsewhere"] == true;
     });
 }
 
@@ -522,6 +525,13 @@ async fn list_conversations(state: State<'_, SharedAgent>, agent: String, cwd: S
     .map_err(|e| e.to_string())?
 }
 
+/// Exact titles for the Open chats list, not limited to the selected worktree.
+#[tauri::command]
+async fn open_chat_titles(state: State<'_, SharedAgent>) -> R<Vec<agent::OpenChatTitle>> {
+    let a = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || a.open_chat_titles()).await.map_err(|e| e.to_string())
+}
+
 /// Search every conversation, with every agent, in every folder: Pi's and Claude Code's by
 /// what was said, and the agents you added by their titles (each asked once in a while).
 #[tauri::command]
@@ -648,11 +658,21 @@ fn answer_question(agent: State<SharedAgent>, chat: Option<u64>, id: String, ans
 }
 
 #[tauri::command]
-fn mark_read(app: AppHandle, agent: State<SharedAgent>, chat: Option<u64>, transcript: Option<u64>) {
+fn mark_read(app: AppHandle, agent: State<SharedAgent>, chat: Option<u64>, transcript: Option<u64>, tucking: Option<bool>, showing: Option<u64>) {
+    // A report from a superseded panel cannot mark the newer chat read or
+    // dismiss its floating review. Empty reports may still clear display state.
+    if showing.is_some_and(|id| !bubble::is_current_showing(id)) { return; }
     let window = app.get_webview_window("chat").filter(|w| w.is_visible().unwrap_or(false));
+    #[cfg(windows)]
+    if let (Some(tucking), Some(n)) = (tucking, native_cat(&app)) {
+        n.set_chat_tucking(tucking && window.is_some());
+    }
+    #[cfg(not(windows))]
+    let _ = tucking;
     let transcript = transcript.filter(|_| window.is_some());
     let chat = chat.filter(|_| window.is_some_and(|w| w.is_focused().unwrap_or(false)));
-    agent.mark_read(chat, transcript);
+    let displayed = agent.mark_read(chat, transcript);
+    approval::transcript_shown(&app, displayed);
 }
 
 #[tauri::command]
@@ -950,7 +970,11 @@ pub fn run() {
                         }
                         voice.on_chat_event(&luna);
                     }
-                    // only the bubble listens: Luna's other pages (sites in widgets) never get the chat
+                    // The approval window receives a signal, not the transcript.
+                    if event == "chat" && payload["kind"] == "status" && approval::active_id().is_some() {
+                        let _ = emitter.emit_to("approval", "approval-changed", ());
+                    }
+                    // Luna's other pages (sites in widgets) never get the chat.
                     let _ = emitter.emit_to("chat", event, payload);
                 }),
                 cfg.clone(),
@@ -978,9 +1002,9 @@ pub fn run() {
                     on_menu: Box::new(move |i| menu_action(&h3, i)),
                     on_reorder: Box::new(move |order: Vec<usize>| save_menu_order(&h4, &order)),
                     // Each status bubble opens what it's about.
-                    on_status: Box::new(move |status| match status {
+                    on_status: Box::new(move |status, pill_up| match status {
                         cat_native::Status::Update => drop(open_bubble(&h5, "settings:update")),
-                        cat_native::Status::Ask => drop(open_bubble(&h5, "approve")),
+                        cat_native::Status::Ask => approval::request(&h5, pill_up),
                         cat_native::Status::Due => reminders::open_due(&h5),
                         cat_native::Status::Finished(chat) => drop(open_bubble(&h5, &format!("reply:{chat}"))),
                         cat_native::Status::Alert => drop(open_bubble(&h5, "reply")),
@@ -1059,6 +1083,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bubble_region,
+            approval::approval_ready,
+            approval::approval_snapshot,
+            approval::approval_layout,
+            approval::approval_show,
+            approval::approval_hide,
             list_commands,
             open_link,
             update_info,
@@ -1070,6 +1099,7 @@ pub fn run() {
             get_worktrees,
             get_agents,
             list_conversations,
+            open_chat_titles,
             search_conversations,
             select,
             show_chat,
@@ -1156,10 +1186,14 @@ mod permission_tests {
         let granted = include_str!("../capabilities/default.json");
         let remote = include_str!("../capabilities/widgets.json");
         let worker = include_str!("../capabilities/worker.json");
+        let approval = include_str!("../capabilities/approval.json");
         for c in &handled {
             assert!(build.contains(&format!("\"{c}\"")), "{c} is missing from build.rs");
             let perm = format!("\"allow-{}\"", c.replace('_', "-"));
-            assert!(granted.contains(&perm) || remote.contains(&perm) || worker.contains(&perm), "{c} isn't granted");
+            assert!(granted.contains(&perm) || remote.contains(&perm) || worker.contains(&perm) || approval.contains(&perm), "{c} isn't granted");
+            if c.starts_with("approval_") {
+                assert!(approval.contains(&perm) && !granted.contains(&perm) && !remote.contains(&perm) && !worker.contains(&perm));
+            }
             // background commands belong to the hidden worker window only
             assert_eq!(c.starts_with("background_"), worker.contains(&perm) && !granted.contains(&perm), "{c} is granted to the wrong window");
         }

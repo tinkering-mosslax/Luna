@@ -59,7 +59,7 @@ impl ReplyNotices {
 
     pub(super) fn advance(&mut self, now: Instant, waiting: bool, hovering: bool, pressed: bool) -> Option<&FinishedReply> {
         if waiting {
-            // Pause the notice rather than letting its time run behind Needs OK.
+            // Pause the notice rather than letting its time run behind Review request.
             if let Some((active, _)) = self.active.take() {
                 if !self.pending.iter().any(|r| r.chat == active.chat) {
                     self.pending.push_front(active);

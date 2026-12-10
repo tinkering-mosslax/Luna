@@ -124,6 +124,9 @@ pub struct Shared {
     bubble_size: Mutex<(i32, i32, i32)>,
     /// The window she carries is her chat (not a site's page).
     chat_attached: std::sync::atomic::AtomicBool,
+    approving: std::sync::atomic::AtomicBool,
+    chat_tucking: std::sync::atomic::AtomicBool,
+    approval_side: std::sync::atomic::AtomicI8,
     /// Light or dark as you chose in Settings: 0 as Windows is set, 1 light, 2 dark.
     theme: AtomicU8,
     /// Where her menu's bubbles are while it's out (centre and radius, screen px).
@@ -200,6 +203,9 @@ impl Shared {
     pub fn attach_bubble(&self, hwnd: isize, size: (i32, i32)) {
         self.attach_window(hwnd, size, 0);
         self.chat_attached.store(hwnd != 0, Ordering::SeqCst);
+        if hwnd == 0 {
+            self.set_chat_tucking(false);
+        }
     }
     /// The window she's carrying (0: none).
     pub fn attached(&self) -> isize {
@@ -220,6 +226,22 @@ impl Shared {
             replies.sync_unread(unread);
         }
         self.wake();
+    }
+    /// The approval panel is on screen (the "Review request" pill has gone into it meanwhile).
+    pub fn set_approving(&self, on: bool) {
+        if !on { self.approval_side.store(0, Ordering::SeqCst); }
+        if self.approving.swap(on, Ordering::SeqCst) != on {
+            self.wake();
+        }
+    }
+    pub fn set_approval_side(&self, up: bool) {
+        self.approval_side.store(if up { 1 } else { -1 }, Ordering::SeqCst);
+        self.wake();
+    }
+    pub fn set_chat_tucking(&self, on: bool) {
+        if self.chat_tucking.swap(on, Ordering::SeqCst) != on {
+            self.wake();
+        }
     }
     pub fn notify_finished(&self, chat: u64, agent: &str, preview: Option<&str>) {
         if let Ok(mut replies) = self.replies.lock() {
@@ -345,7 +367,7 @@ pub struct Handlers {
     /// The menu bubbles were rearranged: their new order, left to right.
     pub on_reorder: Box<dyn Fn(Vec<usize>) + Send + Sync>,
     /// Her status bubble was clicked (or her, while she's frantic about something due).
-    pub on_status: Box<dyn Fn(Status) + Send + Sync>,
+    pub on_status: Box<dyn Fn(Status, bool) + Send + Sync>,
     pub on_update_shown: Box<dyn Fn(String) + Send + Sync>,
     /// Files dropped on her: their paths.
     pub on_files: Box<dyn Fn(Vec<String>) + Send + Sync>,
@@ -542,7 +564,7 @@ struct State {
     menu: Option<Menu>,
     /// Menu buttons on screen: centre x, centre y, radius (physical px).
     menu_hits: Vec<(f64, f64, f64)>,
-    /// The status bubble over her (working dots, "Reply", "Needs OK"): x, y, w, h. A
+    /// The status bubble over her (working dots, "Reply", "Review request"): x, y, w, h. A
     /// click on it opens the chat.
     status_hit: Option<(f64, f64, f64, f64)>,
     status_target: Option<Status>,
@@ -574,7 +596,25 @@ struct State {
     /// Her bubbles already came out for this visit of the pointer (they don't pop
     /// back out until you leave her and come back).
     hover_menu_shown: bool,
+    /// Resting on "Review request" opens what's waiting: since when, and whether this visit of
+    /// the pointer already opened it (closing it doesn't reopen it until you come back).
+    ask_hover: Option<(Instant, bool)>,
+    /// "Review request" opened its panel (when, and whether the panel has come out yet). The
+    /// pill sinks into Luna as the panel grows out of her, and stays away until it closes.
+    ask_panel: Option<(Instant, bool)>,
+    /// The pill sinking into Luna: its last shape and words, and since when.
+    status_exit: Option<(BubbleShape, BubbleInk, Instant)>,
 }
+
+/// How long the pointer rests on "Review request" before the approval panel opens by itself:
+/// long enough that passing over it doesn't open anything.
+const ASK_HOVER_OPEN: Duration = Duration::from_millis(35);
+/// The pill lifts toward you over this long while the pointer rests on it.
+const ASK_HOVER_LIFT: f64 = 0.035;
+/// How long the pill takes to sink into Luna (exits accelerate and are quicker).
+const STATUS_EXIT_TIME: f64 = 0.09;
+/// A panel that was asked for but never came out gives the pill back after this long.
+const ASK_PANEL_WAIT: Duration = Duration::from_secs(5);
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -958,7 +998,12 @@ impl State {
         let room_below = (cy + ch) as f64 + 10.0 * ui + d + 20.0 * ui <= a.y + a.h;
         let room_above = cy as f64 - 8.0 * ui - d - 20.0 * ui >= a.y;
         let panel = self.carried_above.filter(|_| self.inputs.chat_open);
-        let (above, beside_her) = match (panel, dots.map(|p| p.0)) {
+        let approval = match self.shared.approval_side.load(Ordering::SeqCst) {
+            1 => Some(DotsSide::Above),
+            -1 => Some(DotsSide::Below),
+            _ => None,
+        };
+        let (above, beside_her) = match (panel, approval.or_else(|| dots.map(|p| p.0))) {
             // The panel and dots have already claimed the two vertical positions.
             (Some(_), Some(DotsSide::Above | DotsSide::Below)) => (false, true),
             (Some(true), _) | (None, Some(DotsSide::Above)) => (false, !room_below),
@@ -968,6 +1013,24 @@ impl State {
         let cat = Self::menu_span(cx as f64, cw as f64, dots);
         let beside = beside_her.then(|| menu_left_count(shown, cat, (a.x, a.w), d, 10.0 * ui));
         MenuSide { above, beside }
+    }
+
+    /// The side a reply or "Review request" pill takes (as last drawn): her menu row
+    /// keeps clear of it, as it does of the working dots.
+    fn notice_claim(&self) -> Option<(DotsSide, f64)> {
+        if !matches!(self.status_target, Some(Status::Ask | Status::Finished(_) | Status::Alert)) {
+            return None;
+        }
+        let (x, _, w, _) = self.status_hit?;
+        let (cx, _, cw, _) = self.cat_box;
+        let pad = w + 6.0 * self.ui();
+        Some(if x + w <= cx as f64 { (DotsSide::Left, pad) }
+            else if x >= (cx + cw) as f64 { (DotsSide::Right, pad) }
+            else { (if self.notice_above() { DotsSide::Above } else { DotsSide::Below }, 0.0) })
+    }
+
+    fn notice_above(&self) -> bool {
+        self.status_hit.is_none_or(|(_, by, _, bh)| by + bh <= self.cat_box.1 as f64 + self.ui())
     }
 
     fn menu_span(x: f64, w: f64, dots: Option<(DotsSide, f64)>) -> (f64, f64) {
@@ -1006,7 +1069,7 @@ impl State {
             let (shape, side) = working_dots_shape((x as f64, y as f64, w as f64, h as f64),
                 x as f64 + w as f64 / 2.0, self.area, dpi, self.carried_above);
             Some((side, shape.w + 6.0 * dpi))
-        } else { None };
+        } else { self.notice_claim() };
         let side = self.menu_side(order.len(), dots);
         self.menu = Some(Menu {
             since: now,
@@ -1148,6 +1211,77 @@ impl State {
     }
 
     /// One step of life; returns moments for Luna to talk about.
+    /// Rest the pointer on "Review request" and its panel opens, as a click on it would.
+    /// Not while she's carried, pressed or leaving, nor over a panel that's already open.
+    fn open_ask_on_hover(&mut self, now: Instant) {
+        // The panel "Review request" opened: the pill stays away until the page leaves its
+        // approval view (closed, or back to a chat), the request is answered, or the panel
+        // never came out.
+        let approving = self.shared.approving.load(Ordering::SeqCst);
+        if let Some((asked, seen)) = self.ask_panel {
+            let left = seen && !approving;
+            if !self.inputs.waiting || left || (!seen && now.duration_since(asked) >= ASK_PANEL_WAIT) {
+                self.ask_panel = None;
+                self.last_key = None;
+            } else if approving {
+                self.ask_panel = Some((asked, true));
+            }
+        }
+        if self.ask_panel.is_some() || approving {
+            // The pill coming back under a resting pointer must not open it all over again.
+            self.ask_hover = Some((now, true));
+            return;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut pt) };
+        if !(self.status_target == Some(Status::Ask) && self.on_status(pt.x, pt.y)) {
+            // Only a pointer that's really off a pill on screen lets it open again.
+            if self.status_hit.is_some() {
+                self.ask_hover = None;
+            }
+            return;
+        }
+        let resting = self.ask_resting();
+        let (since, opened) = self.ask_hover.get_or_insert((now, false));
+        if !resting {
+            *since = now; // the wait starts over once it's possible
+            return;
+        }
+        if !*opened && now.duration_since(*since) >= ASK_HOVER_OPEN {
+            *opened = true;
+            self.ask_panel = Some((now, false));
+            self.last_key = None;
+            let cb = self.cb.clone();
+            let pill_up = self.notice_above();
+            std::thread::spawn(move || (cb.on_status)(Status::Ask, pill_up));
+        }
+    }
+
+    /// The pointer rests on "Review request" and nothing else is going on with her.
+    fn ask_resting(&self) -> bool {
+        self.inputs.waiting_elsewhere && self.status_target == Some(Status::Ask)
+            && self.status_hover.is_some() && self.leaving.is_none()
+            && !self.dragging && self.pressed.is_none() && self.status_pressed.is_none()
+            && self.ask_panel.is_none() && !self.shared.approving.load(Ordering::SeqCst)
+            && !self.shared.chat_tucking.load(Ordering::SeqCst)
+    }
+
+    fn ask_hover_wait(&self, now: Instant) -> Option<Duration> {
+        let (since, opened) = self.ask_hover?;
+        (!opened && self.ask_resting())
+            .then(|| (since + ASK_HOVER_OPEN).saturating_duration_since(now).max(Duration::from_millis(1)))
+    }
+
+    /// 0..1: how far the resting pointer has lifted "Review request" toward you.
+    fn ask_lift(&self, now: Instant) -> f64 {
+        match self.ask_hover {
+            Some((since, false)) if self.ask_resting() => {
+                if self.reduced_motion { 1.0 } else { smoothstep(now.duration_since(since).as_secs_f64() / ASK_HOVER_LIFT) }
+            }
+            _ => 0.0,
+        }
+    }
+
     fn step(&mut self, now: Instant) -> Vec<Moment> {
         self.poll_environment(now, false);
         if self.hidden {
@@ -1174,6 +1308,7 @@ impl State {
         if self.reduced_motion {
             inputs.wander = false;
         }
+        self.open_ask_on_hover(now);
         // Rest the pointer on her and her bubbles come out (no click needed).
         if !self.brain.hovering {
             self.hover_menu_shown = false;
@@ -1270,6 +1405,9 @@ impl State {
             && (self.dragging
                 || self.brain.animating(now)
                 || self.status_visual.as_ref().is_some_and(|v| v.morph.is_some())
+                || self.status_exit.is_some()
+                || self.ask_hover.is_some_and(|(since, opened)| !opened && self.ask_resting()
+                    && now.duration_since(since).as_secs_f64() < ASK_HOVER_LIFT + 0.05)
                 || self.update_notice.animating(now)
                 || self.bubble.as_ref().is_some_and(|b| {
                     now < b.speech_at(self.reduced_motion) + Duration::from_millis(700) || now > b.until
@@ -1284,6 +1422,9 @@ impl State {
             return Duration::from_millis(1000);
         }
         let mut d = self.brain.next_event(now, &self.inputs).min(Duration::from_millis(250));
+        if let Some(w) = self.ask_hover_wait(now) {
+            d = d.min(w);
+        }
         if let Some(b) = &self.bubble {
             d = d.min(b.until.saturating_duration_since(now).max(Duration::from_millis(15)));
         }
@@ -1504,11 +1645,23 @@ impl State {
         }).unwrap_or_default();
         let reply = reply.as_ref();
         let show_status = self.leaving.is_none() && !self.brain.is_held();
-        let priority = show_status && self.inputs.waiting;
-        let status = if priority { Some(Status::Ask) } else {
+        // While the panel "Review request" opened is out, the pill has gone into it.
+        let ask_tucked = self.ask_panel.is_some() || self.shared.approving.load(Ordering::SeqCst);
+        let priority = show_status && self.inputs.waiting_elsewhere && !ask_tucked;
+        let chat_tucking = self.shared.chat_tucking.load(Ordering::SeqCst);
+        let had_ask = self.status_target == Some(Status::Ask);
+        let previous_ask_side = had_ask.then(|| {
+            self.status_visual.as_ref().map(|v| {
+                let sh = &v.shape;
+                if sh.tail_w == 0.0 {
+                    if sh.x < base_x as f64 { DotsSide::Left } else { DotsSide::Right }
+                } else if sh.tip.1 < sh.y { DotsSide::Below } else { DotsSide::Above }
+            })
+        }).flatten();
+        let status = if approval_pill_visible(priority, chat_tucking, had_ask) { Some(Status::Ask) } else if ask_tucked || (self.inputs.waiting && chat_tucking) { None } else {
             reply.map(|r| Status::Finished(r.chat))
                 .or_else(|| (grouped && show_status).then_some(Status::Alert))
-                .or_else(|| view.status.map(|(st, _)| st))
+                .or_else(|| view.status.map(|(st, _)| st).filter(|st| *st != Status::Ask))
         };
         // Use the same visible status for every painting branch, including the
         // animation before the score appears. Agent work itself is untouched.
@@ -1558,14 +1711,15 @@ impl State {
             let e = if now > b.until { smoothstep((now - b.until).as_secs_f64() / 0.22) } else { 0.0 };
             let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
             Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
-        } else if hover_ok || (on_status && (notification || self.menu.is_none())) {
+        // Resting on "Review request" opens its panel; it keeps its own words meanwhile.
+        } else if status != Some(Status::Ask) && (hover_ok || (on_status && (notification || self.menu.is_none()))) {
             let text = match status {
                 Some(Status::Dots | Status::Update) => unreachable!("dots and updates have their own presentation"),
                 // what it said, so you know whether to open it now
                 Some(Status::Alert) if unread > 1 => format!("{unread} unread chats — choose a reply"),
                 Some(Status::Alert) => "Open the unread reply".into(),
                 Some(Status::Finished(_)) => reply.map(|r| r.teaser.clone()).unwrap_or_else(|| reply_teaser(&agent, None)),
-                Some(Status::Ask) => "A chat needs your OK".into(),
+                Some(Status::Ask) => "Review request".into(),
                 Some(Status::Due) => self.shared.due.lock().ok().and_then(|d| d.clone()).unwrap_or_else(|| "Something's due".into()),
                 None => {
                     // something of her own, picked once per visit of the pointer
@@ -1601,7 +1755,7 @@ impl State {
                 Some(Status::Dots | Status::Update) => unreachable!("dots and updates have their own presentation"),
                 Some(Status::Alert) => Some(Over::Pill { status: Status::Alert, text: reply_label }),
                 Some(status @ Status::Finished(_)) => Some(Over::Pill { status, text: "Reply".into() }),
-                Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Needs OK".into() }),
+                Some(Status::Ask) => Some(Over::Pill { status: Status::Ask, text: "Review request".into() }),
                 Some(Status::Due) => Some(Over::Pill { status: Status::Due, text: "Due".into() }),
                 None => None,
             }
@@ -1626,7 +1780,7 @@ impl State {
         };
         // the row's side follows her chat opening or closing: it turns round her to it
         if let Some(shown) = self.menu.as_ref().filter(|m| m.closing.is_none() && m.drag.is_none()).map(|m| m.order.len()) {
-            let want = self.menu_side(shown, dots);
+            let want = self.menu_side(shown, dots.or_else(|| self.notice_claim()));
             if let Some(m) = self.menu.as_mut().filter(|m| m.side != want) {
                 m.turning = Some((m.side, now));
                 m.side = want;
@@ -1645,7 +1799,9 @@ impl State {
         });
         // a status pill fading in changes every frame for a moment
         let status_fade = self.status_since.map(|(_, t)| ((now - t).as_secs_f64() * 60.0).min(30.0) as i32).unwrap_or(30);
-        let key = (view.clone(), format!("{sig}|{target:?}|{status_fade}|{}|{:?}|{menu_sig:?}|{clip_frame:?}|{panel:?}", self.dark, self.status_pressed), cx, cy);
+        let ask_lift = if on_status && status == Some(Status::Ask) { self.ask_lift(now) } else { 0.0 };
+        let exit_age = self.status_exit.as_ref().map(|(.., since)| ((now - *since).as_secs_f64() * 120.0) as i32);
+        let key = (view.clone(), format!("{sig}|{target:?}|{status_fade}|{}|{:?}|{menu_sig:?}|{clip_frame:?}|{panel:?}|{}|{exit_age:?}|{ask_tucked}", self.dark, self.status_pressed, (ask_lift * 40.0) as i32), cx, cy);
         let moving_status = self.status_visual.as_ref().is_some_and(|v| v.morph.is_some());
         if !moving_status && self.last_key.as_ref() == Some(&key) {
             return;
@@ -1657,6 +1813,28 @@ impl State {
             Over::Words { text, .. } => BubbleInk::Words(text.clone()),
             Over::Pill { text, .. } => BubbleInk::Pill(text.clone()),
         });
+        // The pill "Review request" sinks into Luna (smaller, fading, toward her head) as its
+        // panel grows out of her: only if it was on screen in the last frame.
+        if ink.is_some() {
+            self.status_exit = None;
+        } else if ask_tucked && self.status_exit.is_none() && !self.reduced_motion
+            && self.status_hit.is_some() && self.status_target == Some(Status::Ask)
+        {
+            if let Some(previous) = self.status_visual.take().filter(|v| matches!(v.ink, BubbleInk::Pill(_))) {
+                self.status_exit = Some((previous.shape, previous.ink, now));
+            }
+        }
+        let exit = self.status_exit.as_ref().and_then(|(sh, ink, since)| {
+            let t = (now - *since).as_secs_f64() / STATUS_EXIT_TIME;
+            (t < 1.0).then(|| {
+                let e = t * t;
+                (BubbleShape { opacity: sh.opacity * (1.0 - e), scale: 1.0 - 0.35 * e, lift: sh.lift * (1.0 - e), ..*sh }, ink.clone())
+            })
+        });
+        if exit.is_none() {
+            self.status_exit = None;
+        }
+        let exit_mask = exit.as_ref().and_then(|(_, ink)| ink.text().map(str::to_owned)).and_then(|t| self.glyphs(&t, 13.0, 400));
         let mut morph = None;
         let transitionable = target.is_some() && !is_spoken;
         if let (Some(next), Some(previous)) = (ink.as_ref(), self.status_visual.take()) {
@@ -1702,6 +1880,9 @@ impl State {
                 if let (Some(panel), Some(above)) = (panel, self.carried_above) {
                     sh = widget_notice_spot(sh, (base_x as f64, base_y as f64, cw as f64, ch as f64), self.area, panel, above);
                 }
+            } else if status == Some(Status::Ask) {
+                sh = approval_pill_spot(sh, (base_x as f64, base_y as f64, cw as f64, ch as f64),
+                    self.area, self.carried_above, previous_ask_side);
             } else if notification && self.carried_above == Some(true) {
                 let tip = (base_y as f64 + ch as f64 + 2.0 * dpi).round();
                 let below = tip + (6.0 * dpi).round();
@@ -1715,6 +1896,9 @@ impl State {
             sh.y += toward * (rise - press);
             sh.tip.1 += toward * (rise - press);
             if let Some(point) = hover_anchor { sh.keep_pointer_inside(point, self.area); }
+            if matches!(o, Over::Pill { status: Status::Ask, .. }) {
+                sh.lift = ask_lift;
+            }
             sh
         });
         let mut mix = 1.0;
@@ -1911,7 +2095,7 @@ impl State {
                 bottom = bottom.max((b.cy + r + m + label_room).ceil() as i32);
             }
         }
-        if let Some(sh) = &shape {
+        for sh in shape.iter().chain(exit.as_ref().map(|(sh, _)| sh)) {
             let m = 14.0 * dpi;
             left = left.min((sh.x - m).floor() as i32);
             right = right.max((sh.x + sh.w + m).ceil() as i32);
@@ -1999,6 +2183,14 @@ impl State {
             if transitionable {
                 self.status_visual = shape.map(|shape| StatusVisual { shape, ink, morph });
             }
+        }
+        if let Some((mut sh, ink)) = exit {
+            let (dx, dy) = (left as f64, top as f64);
+            sh.x -= dx;
+            sh.y -= dy;
+            sh.tip = (sh.tip.0 - dx, sh.tip.1 - dy);
+            sh.paint(&mut cv, &theme);
+            ink.paint(&mut cv, &sh, exit_mask.as_ref(), &theme, phase, false, !self.dark);
         }
 
         // the menu bubbles: glass circles with an icon, a badge on Chat when there's news, and
@@ -2282,8 +2474,11 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                             s.update_shown();
                             s.update_notice.dismiss();
                         }
+                        if target == Status::Ask {
+                            s.ask_panel = Some((now, false));
+                        }
                         if !s.inputs.waiting || !matches!(target, Status::Alert | Status::Finished(_)) {
-                            status_click = Some((target, s.cb.clone()));
+                            status_click = Some((target, s.notice_above(), s.cb.clone()));
                         }
                     }
                     return None;
@@ -2322,7 +2517,7 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                     if s.brain.is_frantic() && !Brain::working(&s.inputs) {
                         // frantic about something due: clicking her opens it (she pauses
                         // while it's open, and carries on if it's still not done)
-                        status_click = Some((Status::Due, s.cb.clone()));
+                        status_click = Some((Status::Due, true, s.cb.clone()));
                         None
                     } else if !Brain::working(&s.inputs) && s.brain.hop(now) {
                         // she was napping: this click wakes her (the next one opens her bubbles)
@@ -2357,8 +2552,8 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             if let Some((order, cb)) = reordered {
                 std::thread::spawn(move || (cb.on_reorder)(order));
             }
-            if let Some((status, cb)) = status_click {
-                std::thread::spawn(move || (cb.on_status)(status));
+            if let Some((status, pill_up, cb)) = status_click {
+                std::thread::spawn(move || (cb.on_status)(status, pill_up));
             }
             if let Some((clicked, p, cb)) = action {
                 std::thread::spawn(move || if clicked { (cb.on_focus_chat)() } else { (cb.on_dropped)(p.0, p.1) });
@@ -2440,6 +2635,9 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         bubble_hwnd: AtomicIsize::new(0),
         bubble_size: Mutex::new((0, 0, 0)),
         chat_attached: std::sync::atomic::AtomicBool::new(false),
+        approving: std::sync::atomic::AtomicBool::new(false),
+        chat_tucking: std::sync::atomic::AtomicBool::new(false),
+        approval_side: std::sync::atomic::AtomicI8::new(0),
         theme: AtomicU8::new(0),
         menu_spots: Mutex::new(vec![]),
         widget_sources: Mutex::new(None),
@@ -2602,6 +2800,9 @@ unsafe fn create_window(sh: &Arc<Shared>, cb: &Arc<Handlers>, hinst: windows_sys
         status_since: None,
         hover_line: None,
         hover_menu_shown: false,
+        ask_hover: None,
+        ask_panel: None,
+        status_exit: None,
     };
     state.refresh_metrics();
     let (screens, n) = all_screens();

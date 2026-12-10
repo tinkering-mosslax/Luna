@@ -14,6 +14,8 @@ pub struct Inputs {
     pub working_elsewhere: bool,
     pub unread: bool,
     pub waiting: bool,
+    /// A request is not already visible in the displayed transcript.
+    pub waiting_elsewhere: bool,
     /// Something on one of your lists is due (or nearly): see reminders.rs.
     pub due: bool,
     pub chat_open: bool,
@@ -1418,7 +1420,7 @@ mod tests {
     use super::*;
 
     fn inputs() -> Inputs {
-        Inputs { busy: false, working_elsewhere: false, unread: false, waiting: false, due: false, chat_open: false, menu_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
+        Inputs { busy: false, working_elsewhere: false, unread: false, waiting: false, waiting_elsewhere: false, due: false, chat_open: false, menu_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
     }
 
     fn world(fg: Option<Surface>, perch_now: Option<Surface>) -> World {

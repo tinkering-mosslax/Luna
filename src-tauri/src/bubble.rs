@@ -35,6 +35,10 @@ pub(crate) struct Anchor {
 }
 
 impl Anchor {
+    pub(crate) fn is_above(self) -> bool {
+        self.side == "above"
+    }
+
     /// What the page needs to hear about again (room in steps, not every pixel she moves).
     fn key(&self) -> (&'static str, i64, i64) {
         (self.side, (self.tail * 2.0).round() as i64, (self.room / 8.0).round() as i64)
@@ -221,8 +225,12 @@ pub(crate) fn watch_outside_clicks(app: &AppHandle) {
         let mut was_down = false;
         loop {
             let chat = app.get_webview_window("chat").filter(|w| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst) && w.is_visible().unwrap_or(false));
+            let approval_id = crate::approval::active_id();
+            let approval = approval_id.and_then(|_| app.get_webview_window("approval"))
+                .filter(|w| w.is_visible().unwrap_or(false));
+            crate::approval::follow(&app, approval.as_ref());
             let pages: Vec<tauri::Window> = app.windows().into_iter().filter(|(l, w)| l.starts_with("web-") && w.is_visible().unwrap_or(false)).map(|(_, w)| w).collect();
-            if chat.is_none() && pages.is_empty() {
+            if chat.is_none() && approval.is_none() && pages.is_empty() {
                 was_down = false;
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
@@ -233,8 +241,14 @@ pub(crate) fn watch_outside_clicks(app: &AppHandle) {
                     let within = |x: i32, y: i32, w: i32, h: i32| c.0 >= x && c.0 < x + w && c.1 >= y && c.1 < y + h;
                     // (her menu's bubbles are hers too: choosing one doesn't close the chat first)
                     let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1) || n.on_notification(c.0, c.1)).unwrap_or(false);
+                    let on_approval = approval.as_ref().is_some_and(|w| crate::approval::on_panel(w, c));
+                    let on_chat = chat.as_ref().and_then(|w| w.outer_position().ok())
+                        .and_then(|p| on_bubble((p.x, p.y), c)) == Some(true);
                     if !on_luna {
-                        if let Some(w) = &chat {
+                        if let (Some(id), Some(w)) = (approval_id, approval.as_ref().filter(|_| !on_approval && !on_chat)) {
+                            let _ = w.emit("approval-close", id);
+                        }
+                        if let Some(w) = chat.as_ref().filter(|_| !on_approval) {
                             let pos = w.outer_position().ok().map(|p| (p.x, p.y));
                             if pos.and_then(|p| on_bubble(p, c)) == Some(false) {
                                 // (`outside`: the page may know it was a click on its own
@@ -320,6 +334,11 @@ pub(crate) fn current_showing() -> u64 {
     panel().showing
 }
 
+/// A display report may clear a tucked bubble, but only for the newest showing.
+pub(crate) fn is_current_showing(showing: u64) -> bool {
+    current_showing() == showing
+}
+
 /// A notice may select a chat only for the live native showing that requested it.
 pub(crate) fn is_live_showing(showing: u64) -> bool {
     let p = panel();
@@ -381,7 +400,11 @@ pub(crate) fn warm_first_bubble(app: &AppHandle) {
     let handle = app.clone();
     app.listen("bubble-ready", move |_| {
         let app = handle.clone();
-        let _ = handle.run_on_main_thread(move || finish_first_warmup(&app));
+        let _ = handle.run_on_main_thread(move || {
+            let warming = matches!(&*first_bubble(), FirstBubble::Warming { .. });
+            finish_first_warmup(&app);
+            if warming { crate::approval::warm_at_startup(&app); }
+        });
     });
     if app.get_webview_window("chat").is_some() {
         return;
@@ -617,12 +640,15 @@ mod tests {
         // closing it, while the next click opens it again: that close is let go
         let Opening::Show { showing: second, was_tucked: false } = begin_opening("chat", t) else { panic!("second opening") };
         assert!(second > first);
+        assert!(!is_current_showing(first));
+        assert!(is_current_showing(second));
         assert!(!is_live_showing(first));
         assert!(is_live_showing(second));
         assert_eq!(end_showing(Some(first)), None, "a stale close is ignored");
         assert!(!PREWARMED.load(std::sync::atomic::Ordering::SeqCst), "the newer showing stays out");
         // the latest one's own close tucks it away
         assert_eq!(end_showing(Some(second)), Some(true));
+        assert!(is_current_showing(second)); // it can still report its transcript cleared
         assert!(!is_live_showing(second));
         assert!(PREWARMED.load(std::sync::atomic::Ordering::SeqCst));
         // and a close Luna asks for herself always counts (once)

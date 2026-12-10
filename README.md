@@ -68,10 +68,12 @@ can turn that off in the tray menu).
   recently visited chat that's still working elsewhere. If only the chat you're
   looking at is working, the dots stay hidden.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
-  **Reply** or **Needs OK** pill above her. A timed **Reply** opens the chat that just
+  **Reply** or **Review request** pill above her. A timed **Reply** opens the chat that just
   finished; point at it for a short preview. The bubble eases into the new size when
-  its status changes, unless Windows animations are off. **Needs OK** takes priority
-  until the waiting questions or approvals are handled. Replies stay unread while they wait.
+  its status changes, unless Windows animations are off. **Review request** takes priority
+  until the waiting questions or approvals are handled. Answering one doesn't count
+  as a reply. If the agent has nothing to say when it finishes, no Reply appears.
+  Existing unread replies stay unread while approvals wait.
   After the timed notice, **Reply** opens a single unread chat directly; **2 replies**
   (or more) opens an unread-chat list so you can choose. The dot on her ordinary
   **Chat** shortcut signals attention but doesn't change where Chat opens.
@@ -90,7 +92,9 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   across every agent and project. **Add a project** adds any folder. The trash icon in the
   **Project** dropdown removes it from Luna without deleting the folder or its chats.
   What Claude Code may do without asking is chosen here too.
-- **Open chats.** The list is always visible in the picker. Opening an existing
+- **Open chats.** The list is always visible in the picker. Pi and Claude Code chats
+  use the name saved with the conversation, even while another project or agent is
+  selected. If no saved title is available, Luna keeps a fallback label. Opening an existing
   conversation or sending the first message in a new one adds it; blank chats aren't
   listed. Switch chats while another works, and look for **Working**, **New reply** or
   **Needs you**. Send, Stop, approvals and answers affect only their own chat. Conversations
@@ -114,7 +118,14 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   they go with your next message.
 - **Questions and approvals.** When an agent asks you something, it's a card in the chat:
   tap a choice or type an answer. Claude Code's approvals are **Allow / Always allow /
-  Deny**. **Needs OK** on Luna opens just what's waiting.
+  Deny**. Rest the pointer on **Review request** on Luna (or click it) to open a separate
+  approval panel. The pill stays hidden if the only request is already shown in your
+  chat. It opens on the pill's side if there is room for the full panel,
+  or directly on the other side if needed. If the chat is in the way and there's
+  no other place to fit the approval, the chat closes first without changing your
+  selection. Hovering never approves anything. Move the pointer away or press Esc
+  to dismiss the review without answering. If you open the requesting chat from
+  Luna's chat controls, the floating review gives way to its inline card.
 - **Other agents.** Pi is the default and Claude Code is built in. Add any other in
   Settings → Your agents (Codex, Gemini CLI, OpenCode, Aider…). Agents that speak ACP (the
   Agent Client Protocol) bring their own commands, settings, approvals and conversations;

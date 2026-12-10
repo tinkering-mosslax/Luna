@@ -14,9 +14,6 @@ impl Agent {
         g.questions.insert(key.clone(), how);
         self.push(g, "question", title.to_string(), json!({ "questionId": key, "status": "pending", "message": message, "fields": fields }));
         g.streaming = None;
-        if !g.seen() {
-            g.unread = true;
-        }
         self.emit_status(g);
     }
 
