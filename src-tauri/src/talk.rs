@@ -19,7 +19,6 @@ pub enum Moment {
     /// First activity on a new day while Luna kept running overnight.
     NewDay,
     AgentDone,
-    AgentNeedsYou,
     AgentError,
     Stretch,
     Water,
@@ -111,11 +110,6 @@ fn lines(m: Moment, part: DayPart, weekday: u32) -> Vec<&'static str> {
             "Done! {agent} has an answer for you.",
             "{agent}'s reply is ready~",
             "All done! Come see.",
-        ],
-        (AgentNeedsYou, _) => vec![
-            "{agent} needs your OK.",
-            "Psst… {agent} is waiting for you.",
-            "{agent} wants to ask you something.",
         ],
         (AgentError, _) => vec!["Uh oh, {agent} hit a snag.", "Hmm, something went wrong.", "{agent} got stuck. Take a look?"],
         (Stretch, _) => vec![
@@ -243,7 +237,7 @@ mod tests {
     fn agent_name_is_filled_in() {
         let mut t = Talk::new(9);
         for k in 0..10 {
-            let l = t.line(Moment::AgentNeedsYou, 10, 0, "Claude", Instant::now() + Duration::from_secs(k)).unwrap();
+            let l = t.line(Moment::AgentDone, 10, 0, "Claude", Instant::now() + Duration::from_secs(k)).unwrap();
             assert!(!l.contains("{agent}"));
         }
     }

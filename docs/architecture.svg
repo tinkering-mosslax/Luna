@@ -55,7 +55,7 @@
 <rect x="30" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="131" font-size="14" font-weight="700" fill="#1c1c21">Luna on the desktop</text>
 <text x="44" y="146" font-size="12" fill="#626269">cat_native/: her sprite, menu, reply</text>
-<text x="44" y="161" font-size="12" fill="#626269">previews, widget animations; Win32</text>
+<text x="44" y="161" font-size="12" fill="#626269">previews, widget motion, speech gate</text>
 <rect x="30" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="243" font-size="14" font-weight="700" fill="#1c1c21">Chat, Settings and Review request</text>
 <text x="44" y="258" font-size="12" fill="#626269">ui/chat.js, chat.html, chat.css</text>

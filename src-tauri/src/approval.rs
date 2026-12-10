@@ -5,6 +5,16 @@ const LABEL: &str = "approval";
 const EDGE: f64 = 8.0; // room for the glass shadow
 const TAIL_GAP: f64 = 12.0; // the existing bubble CSS offsets the glass this far
 const INSET: f64 = EDGE + TAIL_GAP;
+#[cfg(any(windows, test))]
+const DEFAULT_WIDTH: f64 = 340.0;
+const MIN_WIDTH: f64 = 120.0;
+const MAX_WIDTH: f64 = CHAT_W - 40.0;
+
+#[cfg(any(windows, test))]
+fn review_width(saved: f64, work_width: f64) -> f64 {
+    let preferred = if saved.is_finite() && saved > 0.0 { saved } else { DEFAULT_WIDTH };
+    preferred.min(work_width - 2.0 * EDGE).clamp(MIN_WIDTH, MAX_WIDTH)
+}
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -158,7 +168,7 @@ pub(crate) fn warm_at_startup(app: &AppHandle) {
     // Request creation from a worker, not inside the Chat renderer's ready event.
     // Tauri marshals the actual Windows creation to its UI thread.
     std::thread::spawn(move || {
-        match build_window(&handle, "window.__LUNA_APPROVAL_WARM = true;".into(), 340.0) {
+        match build_window(&handle, "window.__LUNA_APPROVAL_WARM = true;".into(), DEFAULT_WIDTH) {
             Ok(w) => {
                 std::thread::sleep(Duration::from_secs(4));
                 if !matches!(*guard(&WARMUP), Warmup::Loading(_)) { return; }
@@ -209,11 +219,13 @@ fn open(app: &AppHandle, request: OpenRequest) -> R<()> {
     }
     if guard(&WARMUP).queue(request) { return Ok(()); }
     let OpenRequest { pill_up, opened_at, trigger } = request;
-    let data = app.state::<SharedAgent>().approval_snapshot(None);
+    let agent = app.state::<SharedAgent>();
+    let data = agent.approval_snapshot(None);
     let Some(chat) = data["chat"].as_u64().filter(|_| has_cards(&data)) else { return Ok(()) };
     let s = util::system_scale();
     let work_width = cat_geometry(app).map(|g| g.4.2 as f64 / s).unwrap_or(CHAT_W);
-    let width = 340.0_f64.min(work_width - 2.0 * EDGE).max(120.0);
+    // Match the old inline review's width without opening or resizing Chat.
+    let width = review_width(lock(&agent.inner).cfg.chat_width, work_width);
     // The panel needs only these pending cards. Include them at startup instead of
     // dispatching a second request before the first layout. Layout still revalidates.
     let id = NEXT.fetch_add(1, SeqCst);
@@ -370,7 +382,7 @@ pub(crate) async fn approval_layout(app: AppHandle, window: WebviewWindow, id: u
     if window.label() != LABEL || !width.is_finite() || !height.is_finite() {
         return Err("Invalid approval layout.".into());
     }
-    let width = width.clamp(120.0, CHAT_W - 40.0);
+    let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
     let height = height.clamp(46.0, 488.0);
     tauri::async_runtime::spawn_blocking(move || {
         let (pill_up, existing) = guard(&PANEL).as_ref().filter(|p| p.id == id && !p.hiding)
@@ -536,7 +548,7 @@ pub(crate) fn follow(app: &AppHandle, w: Option<&WebviewWindow>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_side, geometry, HoverExit, Layout, OpenRequest, Warmup, EDGE, INSET};
+    use super::{choose_side, geometry, review_width, HoverExit, Layout, OpenRequest, Warmup, EDGE, INSET};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -587,6 +599,14 @@ mod tests {
         assert_eq!(choose_side(false, (320.0, 320.0), 200.0, None), Some(false));
         assert_eq!(choose_side(true, (80.0, 320.0), 200.0, None), Some(false));
         assert_eq!(choose_side(true, (320.0, 80.0), 200.0, None), Some(true));
+    }
+
+    #[test]
+    fn review_matches_saved_chat_width_within_the_work_area() {
+        assert_eq!(review_width(0.0, 1920.0), 340.0);
+        assert_eq!(review_width(640.0, 1920.0), 640.0);
+        assert_eq!(review_width(640.0, 480.0), 464.0);
+        assert_eq!(review_width(900.0, 1920.0), 640.0);
     }
 
     #[test]

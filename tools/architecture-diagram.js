@@ -23,7 +23,7 @@ const groups = [
 ];
 
 const boxes = {
-  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget animations; Win32'] },
+  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget motion, speech gate'] },
   panel: { col: 'screen', row: 1, title: 'Chat, Settings and Review request', lines: ['ui/chat.js, chat.html, chat.css', 'approval uses a separate WebView'] },
   page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
   worker: { col: 'screen', row: 3, title: 'Background pages', lines: ['hidden ui/worker.html: allowed', 'widgets\' pages in sealed iframes'] },

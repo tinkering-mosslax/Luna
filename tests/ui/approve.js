@@ -17,7 +17,7 @@ const setup = `
   ];
   if (flags.has('handoff')) window.__LUNA_PREWARM = true;
   window.__LUNA_ANCHOR = { side: 'below', tail: 340, room: 700 };
-  const firstReview = { id: 1, width: 340, snapshot: { chat: 2, agent: 'Claude', items: cards.slice() } };
+  const firstReview = { id: 1, width: flags.has('wide') ? 640 : 340, snapshot: { chat: 2, agent: 'Claude', items: cards.slice() } };
   if (approval && flags.has('warm')) {
     window.__LUNA_APPROVAL_WARM = true;
     window.__firstReview = firstReview;
@@ -134,6 +134,16 @@ const setup = `
     assert.deepEqual((await calls(chat, 'show_chat')).map(a => a.chat), [3]);
     assert.deepEqual(await calls(chat, 'tuck_away'), []);
     console.log('PASS answers target the requester; approval auto-close cannot close the transcript or a Reply');
+
+    await approval.setViewportSize({ width: 656, height: 508 });
+    await open('&wide');
+    assert.equal((await calls(approval, 'approval_layout'))[0].width, 640);
+    assert.equal(Math.round((await approval.locator('#bubble').boundingBox()).width), 640);
+    assert.ok(await approval.locator('.perm:not(.question) > .perm-actions').evaluate(row =>
+      Math.abs(row.getBoundingClientRect().right - row.lastElementChild.getBoundingClientRect().right) <= 1));
+    assert.deepEqual(await approval.locator('.perm:not(.question) > .perm-actions button').allTextContents(), ['Allow', 'Always allow this', 'Deny']);
+    console.log('PASS wide review uses the requested width and right-aligns the unchanged approval choices');
+    await approval.setViewportSize({ width: 356, height: 508 });
 
     await open('&short');
     // The native window can resize after layout arrives. An absolute, panel-local

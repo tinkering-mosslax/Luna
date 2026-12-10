@@ -3,6 +3,7 @@
 
 use super::menu::*;
 use super::replies::{FinishedReply, ReplyNotices};
+use super::speech::ReviewSpeech;
 use super::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
@@ -94,7 +95,7 @@ pub struct Shared {
     hwnd: AtomicIsize,
     rect: Mutex<CatRect>,
     home: Mutex<bool>,
-    speech: Mutex<Option<Speech>>,
+    speech: Mutex<ReviewSpeech<Speech>>,
     update_request: Mutex<Option<String>>,
     /// The selected agent's name, a fallback for status words.
     agent: Mutex<String>,
@@ -139,6 +140,9 @@ impl Shared {
     pub fn update(&self, f: impl FnOnce(&mut Inputs)) {
         if let Ok(mut i) = self.inputs.lock() {
             f(&mut i);
+            if let Ok(mut speech) = self.speech.lock() {
+                speech.set_waiting(i.waiting);
+            }
         }
         self.wake();
     }
@@ -154,7 +158,7 @@ impl Shared {
     }
 
     /// A widget's notice: its optional animation plays on Luna herself, then its words
-    /// (if any) appear. Unlike ordinary speech, it can appear beside an open panel.
+    /// (if any) appear. It can appear beside Chat, but never beside Review request.
     pub fn say_widget_notice(&self, text: String, dur: Duration, clip: Option<crate::kind_animation::Clip>, source: WidgetSource) {
         self.queue_speech(text, dur, Some(source), clip);
     }
@@ -162,9 +166,7 @@ impl Shared {
     /// Only these widget bubbles remain: drop and stop notices from any other.
     pub fn keep_widget_sources(&self, active: Vec<WidgetSource>) {
         if let Ok(mut pending) = self.speech.lock() {
-            if pending.as_ref().and_then(|s| s.source.as_ref()).is_some_and(|s| !active.contains(s)) {
-                *pending = None;
-            }
+            pending.discard_if(|notice| notice.source.as_ref().is_some_and(|s| !active.contains(s)));
         }
         if let Ok(mut keep) = self.widget_sources.lock() {
             *keep = Some(active);
@@ -175,10 +177,10 @@ impl Shared {
     fn queue_speech(&self, text: String, dur: Duration, source: Option<WidgetSource>, clip: Option<crate::kind_animation::Clip>) {
         if let Ok(mut pending) = self.speech.lock() {
             // Don't lose a widget's notice and its clip to ordinary speech before the UI reads them.
-            if source.is_none() && pending.as_ref().is_some_and(|s| s.source.is_some()) {
+            let widget = source.is_some();
+            if !pending.offer(Speech { text, dur, source, clip }, |old| widget || old.source.is_none()) {
                 return;
             }
-            *pending = Some(Speech { text, dur, source, clip });
         }
         self.wake();
     }
@@ -230,9 +232,13 @@ impl Shared {
     /// The approval panel is on screen (the "Review request" pill has gone into it meanwhile).
     pub fn set_approving(&self, on: bool) {
         if !on { self.approval_side.store(0, Ordering::SeqCst); }
-        if self.approving.swap(on, Ordering::SeqCst) != on {
-            self.wake();
-        }
+        let changed = if let Ok(mut speech) = self.speech.lock() {
+            speech.set_panel_open(on);
+            self.approving.swap(on, Ordering::SeqCst) != on
+        } else {
+            self.approving.swap(on, Ordering::SeqCst) != on
+        };
+        if changed { self.wake(); }
     }
     pub fn set_approval_side(&self, up: bool) {
         self.approval_side.store(if up { 1 } else { -1 }, Ordering::SeqCst);
@@ -533,6 +539,7 @@ struct State {
     frames: Frames,
     surface: Option<Surface32>,
     bubble: Option<Bubble>,
+    speech_epoch: u64,
     /// Rendered text (coverage mask) cache: (text, dpi) → (mask, w, h)
     glyph_cache: Vec<CachedGlyphs>,
     update_notice: crate::updates::Notice,
@@ -1135,7 +1142,26 @@ impl State {
         }
     }
 
+    // Run at paint time too: the agent can signal a request between the input
+    // tick and painting the layered window, and some speech is made by paint.
+    fn silence_for_review(&mut self) -> bool {
+        let (muted, epoch) = self.shared.speech.lock().map(|speech| speech.state()).unwrap_or((true, self.speech_epoch));
+        if epoch != self.speech_epoch {
+            self.speech_epoch = epoch;
+            self.bubble = None;
+            self.label = None;
+            self.hover_line = None;
+            // A previous hover teaser must not blend into the Review request pill.
+            if self.status_visual.as_ref().is_some_and(|visual| matches!(visual.ink, BubbleInk::Words(_))) {
+                self.status_visual = None;
+            }
+            self.last_key = None;
+        }
+        muted
+    }
+
     fn take_inputs(&mut self, now: Instant) {
+        let review_silent = self.silence_for_review();
         if self.leaving.is_some() {
             return;
         }
@@ -1153,7 +1179,7 @@ impl State {
                 replies.clear_timed();
             }
             self.brain.begin_farewell(now, !self.reduced_motion);
-            self.bubble = Some(Bubble { text, since: now, until: now + Duration::from_millis(2600), source: None, clip: None });
+            self.bubble = (!review_silent).then(|| Bubble { text, since: now, until: now + Duration::from_millis(2600), source: None, clip: None });
             self.last_key = None;
             return;
         }
@@ -1607,6 +1633,7 @@ impl State {
 
     /// Lay out Luna, effects and bubble; draw only when something changed.
     fn draw(&mut self, now: Instant) {
+        let review_silent = self.silence_for_review();
         let w = self.world();
         let mut view = self.brain.view(now, &self.inputs, &w);
         if self.reduced_motion && view.laptop.is_some() {
@@ -1639,7 +1666,7 @@ impl State {
         let (reply, unread, grouped) = self.shared.replies.lock().map(|mut replies| {
             let count = replies.unread_count();
             let reply = if self.leaving.is_none() {
-                replies.advance(now, self.inputs.waiting, self.status_hover.is_some(), self.status_pressed.is_some()).cloned()
+                replies.advance(now, review_silent, self.status_hover.is_some(), self.status_pressed.is_some()).cloned()
             } else { None };
             (reply, count, replies.grouped())
         }).unwrap_or_default();
@@ -1674,10 +1701,10 @@ impl State {
             (base_x as f64, base_y as f64, cw as f64, ch as f64), head_x, self.area, dpi, self.carried_above));
         let dots = dots_shape.map(|(shape, side)| (side, shape.w + 6.0 * dpi));
         let reply_label = if unread > 1 { format!("{unread} replies") } else { "Reply".into() };
-        let update_age = self.update_notice.advance(now, show_status && !self.hidden
+        let update_age = self.update_notice.advance(now, !review_silent && show_status && !self.hidden
             && !self.inputs.chat_open && !Brain::working(&self.inputs)
             && status.is_none() && !widget_notice_active && self.menu.is_none() && !self.dragging);
-        let spoken = self.bubble.as_ref().filter(|b| !b.text.is_empty() && !working_dots && !notification && now >= b.speech_at(self.reduced_motion));
+        let spoken = self.bubble.as_ref().filter(|b| !review_silent && !b.text.is_empty() && !working_dots && !notification && now >= b.speech_at(self.reduced_motion));
         let is_spoken = update_age.is_some() || spoken.is_some();
         let widget_notice_spoken = spoken.is_some_and(Bubble::widget_notice);
         let target = if update_age.is_some() { Some(Status::Update) } else { status };
@@ -1712,7 +1739,7 @@ impl State {
             let (rise, fade_in) = if self.reduced_motion { (0.0, 1.0) } else { ((1.0 - settle(t, 0.3)) * 6.0 * dpi + e * 3.0 * dpi, smoothstep(t / 0.16)) };
             Some(Over::Words { text: b.text.clone(), rise: rise.round(), opacity: fade_in * (1.0 - e) })
         // Resting on "Review request" opens its panel; it keeps its own words meanwhile.
-        } else if status != Some(Status::Ask) && (hover_ok || (on_status && (notification || self.menu.is_none()))) {
+        } else if !review_silent && status != Some(Status::Ask) && (hover_ok || (on_status && (notification || self.menu.is_none()))) {
             let text = match status {
                 Some(Status::Dots | Status::Update) => unreachable!("dots and updates have their own presentation"),
                 // what it said, so you know whether to open it now
@@ -1836,7 +1863,7 @@ impl State {
         }
         let exit_mask = exit.as_ref().and_then(|(_, ink)| ink.text().map(str::to_owned)).and_then(|t| self.glyphs(&t, 13.0, 400));
         let mut morph = None;
-        let transitionable = target.is_some() && !is_spoken;
+        let transitionable = !review_silent && target.is_some() && !is_spoken;
         if let (Some(next), Some(previous)) = (ink.as_ref(), self.status_visual.take()) {
             if transitionable && !self.reduced_motion && previous.shape.dpi == dpi {
                 morph = if next == &previous.ink {
@@ -2617,7 +2644,7 @@ pub fn start(start_pos: Option<(i32, i32)>, inputs: Inputs, handlers: Handlers) 
         hwnd: AtomicIsize::new(0),
         rect: Mutex::new(CatRect::default()),
         home: Mutex::new(false),
-        speech: Mutex::new(None),
+        speech: Mutex::new(ReviewSpeech::default()),
         update_request: Mutex::new(None),
         agent: Mutex::new(String::new()),
         hover_lines: Mutex::new(Vec::new()),
@@ -2760,6 +2787,7 @@ unsafe fn create_window(sh: &Arc<Shared>, cb: &Arc<Handlers>, hinst: windows_sys
         frames,
         surface: None,
         bubble: None,
+        speech_epoch: 0,
         glyph_cache: Vec::new(),
         update_notice: crate::updates::Notice::default(),
         last_key: None,

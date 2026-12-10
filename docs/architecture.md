@@ -120,7 +120,8 @@ draws.
   answering never selects a transcript. The review has no navigation controls;
   whenever the pinned transcript becomes visible through the regular chat
   controls, the floating review yields to the inline card. The approval window has its own
-  placement and capability; it does not change `ChatPlace`. It measures its cards
+  placement and capability; it reads the saved Chat width without changing
+  `ChatPlace`, and clamps that width to the monitor's work area. It measures its cards
   while hidden, then prefers the pill's side and tries the other unoccupied side
   if needed. If neither side fits with Chat open, it waits for that showing to
   finish closing before placing. It scrolls on a very short screen. The menu makes
@@ -135,8 +136,14 @@ draws.
   marks the chat unread and emits a `finished` event with its chat ID and this turn's
   teaser, if available. Permission-only and other silent completions don't re-mark a
   chat unread or trigger a reply nudge or completion speech.
+- **Speech during review.** [The native speech gate](../src-tauri/src/cat_native/speech.rs)
+  is muted while any listed chat has a pending request or the review window is
+  active, including its exit. It drops queued speech and clears the current
+  line. The Win32 painter shares that state: it suppresses hover commentary
+  and teaser text and defers update speech. The actionable review pill stays
+  visible when eligible.
 - **Notifications.** The [reply queue](../src-tauri/src/cat_native/replies.rs) pauses
-  timed replies behind **Review request**. Reading or removing a chat also removes its
+  timed replies while a review is pending or active. Reading or removing a chat also removes its
   queued notice. After the last request is handled, multiple remaining replies can be
   shown together instead of replaying the backlog. A timed click carries an exact ID
   through the open request and `show_chat`. Reply and working-dots navigation carry

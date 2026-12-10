@@ -1076,6 +1076,7 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 #approve .perm-detail { font-family: inherit; }
 .approve-body { flex: 0 1 auto; min-height: 0; padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .approve-body .perm { animation: none; }
+.approve-body .perm:not(.question) > .perm-actions { justify-content: flex-end; }
 .widget-body { flex: 0 1 auto; min-height: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .widget-empty { color: var(--muted); font-size: var(--fs-ui); padding: 6px 2px 2px; }
 /* a kind of bubble: its page, filling the bubble (the page has the padding) */

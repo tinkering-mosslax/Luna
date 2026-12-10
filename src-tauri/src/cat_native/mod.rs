@@ -16,6 +16,8 @@ mod menu;
 mod paint;
 #[cfg(any(windows, test))]
 mod replies;
+#[cfg(any(windows, test))]
+mod speech;
 #[cfg(windows)]
 mod win;
 
