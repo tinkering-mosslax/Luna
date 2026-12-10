@@ -1,6 +1,6 @@
 # Luna changelog
 
-## Unreleased
+## 0.1.12
 
 - **Review request** opens a separate approval with hover or click, without changing your selected chat. It closes when you move away or open the requesting chat, where the request remains available inline.
 - Review request matches the saved Chat width, and approval choices sit on the right. Luna stays quiet until the request is handled and the review is closed.
