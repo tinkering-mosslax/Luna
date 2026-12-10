@@ -10,21 +10,21 @@
 <text x="470" y="754" font-size="11" fill="#626269">lib.rs routes every command and event to these modules.</text>
 <rect x="936" y="74" width="328" height="692" rx="14" fill="#fafafc" stroke="#d8d8de"/>
 <text x="950" y="96" font-size="12" font-weight="700" letter-spacing="0.06em" fill="#626269">OUTSIDE LUNA</text>
-<polyline points="330,140 470,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="356.8" y="131" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="400" y="144" font-size="11" text-anchor="middle" fill="#626269">menu, status</text>
-<polyline points="330,252 470,155" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="325.8" y="194.5" width="148.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="400" y="207.5" font-size="11" text-anchor="middle" fill="#626269">show, tuck, transcript</text>
+<polyline points="330,140 470,147.5" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="356.8" y="134.75" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="147.75" font-size="11" text-anchor="middle" fill="#626269">menu, status</text>
+<polyline points="330,252 470,166.25" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="325.8" y="200.125" width="148.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="213.125" font-size="11" text-anchor="middle" fill="#626269">show, tuck, transcript</text>
 <polyline points="180,334 180,282" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
 <rect x="133.7" y="299" width="92.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="180" y="312" font-size="11" text-anchor="middle" fill="#626269">luna.* bridge</text>
 <polyline points="330,476 470,382" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
 <rect x="338.2" y="420" width="123.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="400" y="433" font-size="11" text-anchor="middle" fill="#626269">tick, fetch, cache</text>
-<polyline points="770,140 950,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="823" y="131" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="860" y="144" font-size="11" text-anchor="middle" fill="#626269">save, load</text>
+<polyline points="770,147.5 950,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="823" y="134.75" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="147.75" font-size="11" text-anchor="middle" fill="#626269">save, load</text>
 <polyline points="770,252 950,252" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
 <rect x="804.4" y="243" width="111.2" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="860" y="256" font-size="11" text-anchor="middle" fill="#626269">prompts, replies</text>
@@ -59,7 +59,7 @@
 <rect x="30" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="243" font-size="14" font-weight="700" fill="#1c1c21">Chat and Settings</text>
 <text x="44" y="258" font-size="12" fill="#626269">ui/chat.js, chat.html, chat.css</text>
-<text x="44" y="273" font-size="12" fill="#626269">one WebView; sampled media clock</text>
+<text x="44" y="273" font-size="12" fill="#626269">one software-rendered WebView</text>
 <rect x="30" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="355" font-size="14" font-weight="700" fill="#1c1c21">Widget page</text>
 <text x="44" y="370" font-size="12" fill="#626269">a kind's view.html in a sealed</text>
@@ -68,10 +68,11 @@
 <text x="44" y="467" font-size="14" font-weight="700" fill="#1c1c21">Background pages</text>
 <text x="44" y="482" font-size="12" fill="#626269">hidden ui/worker.html: allowed</text>
 <text x="44" y="497" font-size="12" fill="#626269">widgets' pages in sealed iframes</text>
-<rect x="470" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<rect x="470" y="110" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="131" font-size="14" font-weight="700" fill="#1c1c21">lib.rs + bubble.rs + config.rs</text>
 <text x="484" y="146" font-size="12" fill="#626269">startup, settings and shortcuts;</text>
-<text x="484" y="161" font-size="12" fill="#626269">warms the panel; numbers showings</text>
+<text x="484" y="161" font-size="12" fill="#626269">warms and fits the panel; numbers showings;</text>
+<text x="484" y="176" font-size="12" fill="#626269">agent discovery off the UI thread</text>
 <rect x="470" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs</text>
 <text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals, Open chats;</text>

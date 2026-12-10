@@ -53,7 +53,7 @@ pub(crate) fn bubble_placement(app: &AppHandle) -> Option<(i32, i32, Anchor)> {
 pub(crate) fn chat_placement(app: &AppHandle, want: bool) -> Option<(i32, i32, Anchor)> {
     let (cx, cy, cw, ch, work, _) = cat_geometry(app)?;
     let cat = (cx, cy, cw, ch);
-    // the page's pixels are the main display's (see fit_bubble_scale)
+    // the page's pixels are the main display's (see fit_if_rescaled)
     let s = util::system_scale();
     let place = util::chat_place();
     let up = match (want, place.up) {
@@ -69,30 +69,44 @@ pub(crate) fn place_chat_afresh() {
     util::CHAT_PLACE.lock().unwrap_or_else(|e| e.into_inner()).up = None;
 }
 
-/// Keep the chat bubble the same size on every screen, like Luna: Windows rescales a
-/// window for each screen's display scaling, so counter-zoom its page and hold its size in
-/// real pixels to what your main display's scaling gives.
-pub(crate) fn fit_bubble_scale(w: &WebviewWindow) {
-    let sys = util::system_scale();
-    let s = w.scale_factor().unwrap_or(sys);
-    let _ = w.set_zoom(sys / s);
-    let _ = w.set_size(tauri::Size::Physical(PhysicalSize::new((CHAT_W * sys).round() as u32, (CHAT_H * sys).round() as u32)));
-}
+/// The scaling the bubble was last fitted to, in thousandths.
+static FITTED_SCALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The bubble's own rectangle inside its window (logical pixels), reported by the page.
 pub(crate) static BUBBLE_HIT: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 
-/// The scaling the bubble was last fitted to (see `fit_bubble_scale`), in thousandths.
-static FITTED_SCALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Fit the bubble again if the screen it's on now has other scaling. True if it did.
+/// Keep the same physical size on each monitor by counter-zooming the page. Windows
+/// can change the window size independently, even when the cached zoom already matches.
 fn fit_if_rescaled(w: &WebviewWindow) -> bool {
-    let s = (w.scale_factor().unwrap_or(1.0) * 1000.0).round() as u64;
-    if FITTED_SCALE.swap(s, std::sync::atomic::Ordering::SeqCst) == s {
+    let sys = util::system_scale();
+    let scale = w.scale_factor().unwrap_or(sys);
+    let key = (scale * 1000.0).round() as u64;
+    if FITTED_SCALE.swap(key, std::sync::atomic::Ordering::SeqCst) != key {
+        let _ = w.set_zoom(sys / scale);
+    }
+    let size = PhysicalSize::new((CHAT_W * sys).round() as u32, (CHAT_H * sys).round() as u32);
+    if w.inner_size().ok() == Some(size) {
         return false;
     }
-    fit_bubble_scale(w);
+    let _ = w.set_size(tauri::Size::Physical(size));
     true
+}
+
+/// Move first: the builder's logical position may have put the window on a monitor
+/// with different scaling. Apply that actual monitor's zoom before the page is shown.
+fn place_and_fit(w: &WebviewWindow, place: Option<(i32, i32, Anchor)>) {
+    let position = || {
+        if let Some((x, y, _)) = place {
+            let target = PhysicalPosition::new(x, y);
+            if w.outer_position().ok() != Some(target) {
+                let _ = w.set_position(Position::Physical(target));
+            }
+        }
+    };
+    position();
+    if fit_if_rescaled(w) {
+        position(); // a Windows DPI resize can also change the position
+    }
 }
 
 /// Keep the bubble with Luna when she moves (carried, flicked, or riding a window).
@@ -189,7 +203,7 @@ fn start_follower(app: &AppHandle) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn on_bubble(pos: (i32, i32), c: (i32, i32)) -> Option<bool> {
     let (rx, ry, rw, rh) = (*BUBBLE_HIT.lock().unwrap_or_else(|e| e.into_inner()))?;
-    // the page's pixels are the main display's scale (see fit_bubble_scale)
+    // the page's pixels are the main display's scale (see fit_if_rescaled)
     let s = util::system_scale();
     let (lx, ly) = ((c.0 - pos.0) as f64 / s, (c.1 - pos.1) as f64 / s);
     Some(lx >= rx && lx <= rx + rw && ly >= ry && ly <= ry + rh)
@@ -344,6 +358,14 @@ fn first_bubble() -> std::sync::MutexGuard<'static, FirstBubble> {
 }
 
 fn finish_first_warmup(app: &AppHandle) {
+    // Finalize the hidden window after DPI notifications from its initial move,
+    // and before releasing a queued click. The renderer is listening by now.
+    let warming = matches!(&*first_bubble(), FirstBubble::Warming { .. });
+    if warming {
+        if let Some(w) = app.get_webview_window("chat") {
+            place_and_fit(&w, bubble_placement(app));
+        }
+    }
     let state = std::mem::take(&mut *first_bubble());
     if let FirstBubble::Warming { requested: Some((mode, at)) } = state {
         if let Err(e) = open_bubble_at(app, &mode, at) {
@@ -399,12 +421,7 @@ fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
             // so it never appears at the wrong size), then let the page pop it in
             place_chat_afresh();
             let place = bubble_placement(app);
-            if let Some((x, y, _)) = place {
-                let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                if fit_if_rescaled(&w) {
-                    let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                }
-            }
+            place_and_fit(&w, place);
             let anchor = place.map(|(.., a)| {
                 *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
                 a
@@ -494,10 +511,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
     }
     let win = b.build().map_err(|e| e.to_string())?;
     FITTED_SCALE.store(0, std::sync::atomic::Ordering::SeqCst);
-    fit_if_rescaled(&win);
-    if let Some((x, y, _)) = place {
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-    }
+    place_and_fit(&win, place);
     let app2 = app.clone();
     win.on_window_event(move |e| {
         if let WindowEvent::Focused(false) = e {

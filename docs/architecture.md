@@ -18,12 +18,19 @@ draws.
   [`lib.rs`](../src-tauri/src/lib.rs) dispatches menu actions into Tauri. There is one Chat
   WebView window, not one window per conversation, shared by Chat, Settings and widgets.
 - **First open.** So the first click doesn't wait for WebView2 to start, [`bubble.rs`](../src-tauri/src/bubble.rs)
-  builds the Chat window hidden at startup (`window.__LUNA_PREWARM` in its initialization
-  script). After applying its saved appearance and registering the `bubble-show` listener,
-  the page emits `bubble-ready`. Settings and widgets can then open without waiting for
-  Chat's project, worktree and agent discovery. Chat, replies and approvals still wait
-  for the restored chat state; the saved worktree query overlaps project discovery, and
-  its result is used only if the saved project is still available. A newer open request
+  builds the Chat window hidden at startup. The host positions it in physical pixels
+  before fitting its size and zoom to the actual monitor. The page applies its appearance
+  and registers `bubble-show`, then emits `bubble-ready`. At that point the host checks
+  the hidden window's geometry again before releasing any queued click, so the first
+  reveal doesn't pay for a resize from the startup monitor change.
+  Settings and widgets can then open without waiting for
+  Chat's project, worktree and agent discovery. With an empty snapshot and no saved
+  selection or open chats, Chat can open directly to the picker while discovery runs.
+  The picker shows a status in place of its controls until the initial selection is
+  ready. Agent executable discovery runs on a blocking worker, off the window thread.
+  Restored chats, replies and approvals still wait for the validated session; the saved
+  worktree query overlaps project discovery and is used only if the project is still
+  available. A newer open request
   supersedes a Chat request that is still waiting. A click before the shell is ready is
   queued (`FirstBubble::Warming`). The shell keeps the original click time for diagnostics
   and falls back to a visible build if the shell has not responded after 5 seconds.
@@ -55,6 +62,11 @@ draws.
   moved onto a screen with other scaling is refitted before it's shown. An opening that
   takes more than 120 ms from the click to its first frame is noted in `luna.log` with
   its steps (`note_slow_open`), as is a close that was let go.
+- **Shared rendering.** Chat, embedded sites and allowed background pages use the same
+  Windows WebView2 process and browser arguments. Luna uses software rendering there:
+  fresh-profile tests on Windows found that the accelerated path could stall during the
+  first visible entrance. This is an app-local choice, not a change to Windows graphics
+  settings. Rendering-heavy pages may use more CPU.
 - **Drawing while unfocused.** A click elsewhere moves the focus to another app before
   the closing motion plays. `BROWSER_ARGS` in `lib.rs` turns off WebView2's occlusion
   tracking and renderer backgrounding so the see-through, always-on-top window keeps

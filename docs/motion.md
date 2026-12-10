@@ -68,13 +68,15 @@ When a panel reopens, it lays out on Luna's current side before it appears, even
 an earlier close or side-crossing was still in progress. A panel that is already
 visible still fades across when Luna carries it to the other side. On every opening,
 the WebView waits for visibility and a transparent frame before starting the entrance.
-It can wait one more frame when the renderer resumes with a long gap.
-The entrance uses the same keyframes, but advances by at most 34 ms per
-frame. After a missed frame, the entrance can recover a small amount of time gradually
-on subsequent frames. A long stall can still delay the opening, but it cannot consume the
-rest of the motion at once. Reduced motion still reveals
-the panel without the entrance. A press inside the glass footprint during the entrance
-is not an outside click, even if the animation clip routes it to the host.
+It can wait one more frame when the renderer resumes with a long gap. The hidden
+startup window is sized and zoomed on its actual monitor before the first reveal.
+The glass grows from the tail using a transform; the unscaled contents fade in after the
+glass has reached its full size. Only transforms and opacity animate on opening, so the
+browser can composite the entrance without a new outline to paint on each frame.
+The animation no longer waits for JavaScript to advance after a missed frame. The
+nominal entrance is still 700 ms; this cannot guarantee frames if the system compositor
+itself stalls. Closing still uses the clip animation. Reduced motion skips the entrance.
+A press inside the final glass footprint during the entrance is not an outside click.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
 where they are on screen. During a drag, the held row follows the pointer vertically

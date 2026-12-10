@@ -121,12 +121,18 @@ The suite reports a pass only if the script exits successfully and ends with
 - `first-open.js` holds project discovery open while the shared WebView announces readiness.
   It checks that Settings and a prepared widget show without it, the saved worktree query
   starts in parallel, and a waiting Chat neither replaces the newer panel nor marks it read.
+- `fresh-first-open.js` holds project, agent and worktree discovery open with an empty
+  snapshot. It checks that Chat appears on both the hidden-prewarm and visible fallback
+  paths, offers no premature controls, and fills the picker once discovery completes.
+  A file dropped on Luna during discovery goes to the resulting chat, not the empty
+  placeholder. The test does not time WebView2 startup on a fresh Windows profile.
 - `first-motion.js` simulates delayed window visibility on repeated fresh loads. It checks
   that Chat, Settings and widgets start exactly one entrance after visibility, even with
   a duplicate open request, and that reduced motion skips opening and closing animations.
-  A simulated 550 ms renderer stall checks that motion resumes instead of jumping to
-  the end on both first open and reopen. Reopening also waits for visibility and uses the
-  same nominal 700 ms entrance. This does not measure native Windows paint timing.
+  A simulated 325 ms main-thread stall checks that the transform/opacity animations
+  advance without a JavaScript frame clock on both first open and reopen. Reopening
+  still waits for visibility, and both use the nominal 700 ms entrance. This does not
+  measure native Windows paint timing.
 - `opening.js` checks opening: a reopen after Luna moved lays out on her new side from
   its first frame (no fade across, no jump). Settings and widgets open from what Luna sends,
   without waiting. The same panel asked for twice at once is prepared and popped once.
