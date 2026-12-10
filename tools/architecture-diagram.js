@@ -24,11 +24,11 @@ const groups = [
 
 const boxes = {
   luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget animations; Win32'] },
-  panel: { col: 'screen', row: 1, title: 'Chat and Settings', lines: ['ui/chat.js, chat.html, chat.css', 'one WebView; sampled media clock'] },
+  panel: { col: 'screen', row: 1, title: 'Chat and Settings', lines: ['ui/chat.js, chat.html, chat.css', 'one software-rendered WebView'] },
   page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
   worker: { col: 'screen', row: 3, title: 'Background pages', lines: ['hidden ui/worker.html: allowed', 'widgets\' pages in sealed iframes'] },
 
-  lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + config.rs', lines: ['startup, settings and shortcuts;', 'warms the panel; numbers showings'] },
+  lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + config.rs', lines: ['startup, settings and shortcuts;', 'warms and fits the panel; numbers showings;', 'agent discovery off the UI thread'] },
   agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals, Open chats;', 'checks showing on panel chat switch'] },
   host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'background.rs: allowed pages, cache'] },
   kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages; reads', 'their animations; recycles deleted'] },

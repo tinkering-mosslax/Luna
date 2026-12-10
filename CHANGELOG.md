@@ -1,5 +1,12 @@
 # Luna changelog
 
+## 0.1.11
+
+- Luna uses WebView2 software rendering on Windows to avoid first-opening stalls seen on the hardware-accelerated path. This changes Luna only, not the system graphics settings.
+- On Windows with mixed display scaling, Luna adjusts the hidden startup window to its monitor before the first opening.
+- The bubble entrance no longer stretches into slow motion when WebView2 drops frames. The glass grows separately from the unscaled content.
+- A fresh Chat bubble can open before Luna finishes finding projects and agents. It shows progress in the picker without delaying the entrance.
+
 ## 0.1.10
 
 - Widgets can ask to refresh in the background while Luna is running, even with their bubble closed. Downloading a widget does not start it. Background work starts only after approval and stops if you remove the bubble or revoke access.

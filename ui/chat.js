@@ -45,6 +45,7 @@
   let repliesOnly = false;
   let panelChanging = false;
   let panelRequest = 0; // Only the latest navigation may show a panel.
+  let freshChatDiscovering = false;
   // Which showing of the bubble this is (Luna numbers each one): closing says which showing
   // it closes, so a close already on its way when you opened it again is let go.
   let showingNow = window.__LUNA_SHOWING ?? null;
@@ -1194,6 +1195,7 @@
   async function send() {
     const text = els.input.value;
     if (!somethingToSend()) return;
+    if (freshChatDiscovering) return setPicker(true);
     if (!sel.worktree) {
       setPicker(true);
       showNote("Pick a project first");
@@ -1285,13 +1287,15 @@
   const chatInFront = () => els.widget.hidden && els.settings.hidden && els.approve.hidden;
   listen("tauri://drag-enter", () => chatInFront() && bubbleEl.classList.add("drop-ready"));
   listen("tauri://drag-leave", () => bubbleEl.classList.remove("drop-ready"));
-  listen("tauri://drag-drop", (e) => {
+  listen("tauri://drag-drop", async (e) => {
     bubbleEl.classList.remove("drop-ready");
     if (!chatInFront()) return showNote("Drop files on the chat");
+    if (freshChatDiscovering) await chatStartup;
     attachPaths((e.payload || {}).paths);
   });
-  // files dropped on Luna herself, waiting for the chat to open
-  const takeDropped = () => {
+  // Files dropped on Luna belong to the selected chat, not the empty startup placeholder.
+  const takeDropped = async () => {
+    if (chatStartup && await emptyChat) await chatStartup;
     const owner = chatId;
     return invoke("take_dropped").then((paths) => attachPaths(paths, owner), () => {});
   };
@@ -1767,10 +1771,10 @@
   // starts letting clicks through) is a click outside it too
   document.addEventListener("pointerdown", (e) => {
     if (bubbleEl.contains(e.target) || (openList && openList.list.contains(e.target))) return;
-    // The opening clip can route a click on the panel's final footprint to
-    // the host instead of its control. That's not an outside click.
+    // Use the final glass bounds, not the small, transformed glass during the entrance.
     if (bubbleEl.classList.contains("pop")) {
-      const { left, right, top, bottom } = glassEl.getBoundingClientRect();
+      const left = bubbleEl.offsetLeft + glassEl.offsetLeft, top = bubbleEl.offsetTop + glassEl.offsetTop;
+      const right = left + glassEl.offsetWidth, bottom = top + glassEl.offsetHeight;
       if (e.clientX >= left && e.clientX < right && e.clientY >= top && e.clientY < bottom) return;
     }
     closeBubble();
@@ -4342,37 +4346,6 @@
       else requestAnimationFrame(sample);
     });
   }
-  // A paused renderer can spend most of the CSS entrance on a frame nobody sees.
-  // Use the same keyframes but cap the advance after a missed frame, including on
-  // reopen after idle. Normal frames still use their actual elapsed time.
-  function playEntrance() {
-    const names = new Set(["morph-in", "fade-in", "contents-in"]);
-    const motion = bubbleEl.getAnimations({ subtree: true }).filter((a) => names.has(a.animationName));
-    const morph = motion.find((a) => a.animationName === "morph-in");
-    if (!morph) return;
-    const duration = morph.effect.getComputedTiming().endTime;
-    for (const a of motion) {
-      a.pause();
-      a.currentTime = 0;
-    }
-    let previous = null, elapsed = 0, lag = 0;
-    const step = (now) => {
-      if (morph.playState === "idle" || !bubbleEl.classList.contains("pop")) return;
-      if (previous !== null) {
-        const delta = now - previous;
-        const frame = Math.min(delta, 34);
-        // Recover a small missed-frame delay over the following frames, not in a jump.
-        const recovery = Math.min(lag, frame * 0.15, 34 - frame);
-        lag = Math.min(100, lag - recovery + delta - frame);
-        elapsed = Math.min(duration, elapsed + frame + recovery);
-      }
-      previous = now;
-      for (const a of motion) a.currentTime = elapsed;
-      if (elapsed < duration) requestAnimationFrame(step);
-      else bubbleEl.classList.remove("pop");
-    };
-    requestAnimationFrame(step);
-  }
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
@@ -4385,6 +4358,7 @@
     bubbleEl.classList.add("instant");
     hideCommands();
     setPicker(false, { still: true });
+    const openingChat = mode === "chat";
     const w = /^widget:(\d+)(:signed-in)?$/.exec(mode || "");
     if (!w) closeWidget();
     // "Needs OK" for a chat you're not in: that chat
@@ -4423,6 +4397,8 @@
     if (mode === "replies" || mode === "reply-gone") {
       setPicker(true, { still: true, replies: true });
       if (mode === "reply-gone") showReplyError();
+    } else if (openingChat && (freshChatDiscovering || !sel.project)) {
+      setPicker(true, { still: true });
     }
     snapHeight();
     if (toVersion) showVersionSection();
@@ -4434,18 +4410,23 @@
     bubbleEl.classList.remove("instant");
     bubbleEl.classList.add("live");
     if (!reduced.matches) {
+      performance.clearMarks("luna-entrance-start");
+      performance.mark("luna-entrance-start");
       bubbleEl.classList.add("pop");
-      playEntrance();
     }
     lastRegion = "";
     scheduleRegion();
     panelChanging = false;
-    if (mode === "chat") els.input.focus({ preventScroll: true });
+    if (mode === "chat") (freshChatDiscovering ? $("btn-picker-close") : els.input).focus({ preventScroll: true });
     if (repliesOnly) $("open-chats").querySelector("button")?.focus({ preventScroll: true });
     reportChatView();
   }
   bubbleEl.addEventListener("animationend", (e) => {
-    if (e.target === bubbleEl && e.animationName === "morph-in") bubbleEl.classList.remove("pop");
+    if (e.target === bubbleEl && e.animationName === "bubble-in") {
+      performance.clearMarks("luna-entrance-end");
+      performance.mark("luna-entrance-end");
+      bubbleEl.classList.remove("pop");
+    }
   });
   let readyToShow = false;
   let earlyShow = null;
@@ -4465,8 +4446,11 @@
     const attempt = { mode, showing };
     opening = attempt;
     try {
-      // Chat, replies and approvals need the restored session. Settings and widgets don't.
-      if (chatStartup && !/^(?:settings(?::update)?|widget:\d+(?::signed-in)?)$/.test(mode)) await chatStartup;
+      // Only an empty chat can show its picker while discovery runs. Restored or
+      // targeted chats still wait for their validated selection and transcript.
+      if (chatStartup && !/^(?:settings(?::update)?|widget:\d+(?::signed-in)?)$/.test(mode)) {
+        if (mode !== "chat" || !(await emptyChat)) await chatStartup;
+      }
       if (request === panelRequest) await showMode(p, request, mode, began, sent);
     } finally {
       if (opening === attempt) opening = null;
@@ -4524,7 +4508,6 @@
         invoke("note_slow_open", { mode, ms: Math.round(total), steps }).catch(() => {});
       }
     });
-    if (mode === "chat" && !sel.project) setPicker(true);
     takeDropped();
   }
   const showListener = listen("bubble-show", (e) => {
@@ -4536,10 +4519,24 @@
 
   // ---------- start ----------
   const initialSettings = invoke("get_settings").catch(() => ({}));
+  const initialSnapshot = invoke("get_snapshot");
+  function showDiscovery(pending) {
+    freshChatDiscovering = pending;
+    $("chat-discovery").hidden = !pending;
+    $("picker").hidden = pending;
+    els.input.disabled = pending;
+  }
+  const emptyChat = initialSnapshot.then((snap) => {
+    if (!snap?.selection) return false;
+    const { project, worktree, conversation } = snap.selection;
+    if (project || worktree || conversation || snap.items?.length || snap.chats?.length || snap.busy) return false;
+    showDiscovery(true);
+    return true;
+  }, () => false);
   chatStartup = (async () => {
     const agentList = invoke("get_agents").catch(() => []);
     const projectList = loadProjects();
-    const snap = await invoke("get_snapshot");
+    const snap = await initialSnapshot;
     // Start the saved project's Git query while the project list is being discovered.
     // Only use that result if the saved project survives the usual validation below.
     const savedProject = snap.selection.project;
@@ -4588,7 +4585,10 @@
     renderAgentSetup();
     // The sidebar's history scan isn't needed to read or type in the current chat.
     loadConversations().catch((e) => showNote(String(e)));
-  })().catch((e) => showNote(String(e))).finally(() => { chatStartup = null; });
+  })().catch((e) => showNote(String(e))).finally(() => {
+    if (freshChatDiscovering) showDiscovery(false);
+    chatStartup = null;
+  });
   (async () => {
     settings = await initialSettings;
     applyTheme(settings.theme);

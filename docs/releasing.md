@@ -27,7 +27,16 @@ an installer. Publishing is separate from merging; keep previous releases availa
    [browser suite](../tests/ui/README.md) on the release commit. Passing PR checks
    don't replace release-package checks. Use Windows desktop verification for the
    behavior affected by the release. Check fresh and upgraded profiles (including
-   previously hidden Chat), removing all
+   previously hidden Chat). For first-open changes, compare the public build and preview
+   with separate fresh Luna and WebView2 profiles on isolated Windows. Open Chat as soon
+   as the cat appears, then close and reopen it. Record the click-to-visible delay and
+   the entrance duration and smoothness separately. The `slow opening` entries in
+   `luna.log` only cover the delay before the entrance. On mixed-scale monitors, also
+   check that the initial WebView zoom and viewport settle while hidden, and that browsing
+   or moving Luna across monitors preserves the panel's size and position. For changes
+   to the shared WebView2 flags, verify the release binary with no browser-argument
+   override. Check transparency and an embedded site as well as Chat and Settings. Testing
+   only a new extraction folder does not reset either profile. Also check removing all
    optional bubbles, missing-kind recovery, native reply hover near a
    screen edge, and ordinary app shortcut launching. With a disposable widget, check
    that a browser download appears in **Add a bubble** (including with Downloads moved),

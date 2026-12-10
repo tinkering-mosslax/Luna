@@ -51,9 +51,11 @@ use tauri::{
 /// services a local UI doesn't need: updates, sync, extensions, telemetry pings.
 /// Her see-through, always-on-top bubble must keep drawing after a click elsewhere takes
 /// the focus (its closing motion plays then): so no occlusion tracking or backgrounding.
+/// In fresh Windows profiles the GPU path stalled on the first visible entrance.
+/// Software rendering keeps that entrance moving on the tested desktop.
 /// (Every disabled feature goes in the one `--disable-features` list: a second one would
 /// replace the first.)
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+const BROWSER_ARGS: &str = "--disable-gpu --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
 --disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
 --disable-background-networking --disable-component-update --disable-sync --disable-extensions \
 --disable-default-apps --no-first-run --no-pings --disable-domain-reliability \
@@ -459,7 +461,14 @@ struct AgentInfo {
 }
 
 #[tauri::command]
-fn get_agents(agent: State<SharedAgent>) -> Vec<AgentInfo> {
+async fn get_agents(agent: State<'_, SharedAgent>) -> R<Vec<AgentInfo>> {
+    let agent = agent.inner().clone();
+    // Resolving executables can touch slow PATH entries. Don't hold up the WebView's
+    // settings/snapshot requests or its native window while those probes run.
+    tauri::async_runtime::spawn_blocking(move || discover_agents(&agent)).await.map_err(|e| e.to_string())
+}
+
+fn discover_agents(agent: &SharedAgent) -> Vec<AgentInfo> {
     let cfg = lock(&agent.inner).cfg.clone();
     let mut list: Vec<AgentInfo> = [("pi", &cfg.pi_path), ("claude", &cfg.claude_path)]
         .into_iter()

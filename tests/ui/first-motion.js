@@ -27,7 +27,7 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
           window.__starts = [];
           const bubble = document.getElementById('bubble');
           bubble.addEventListener('animationstart', e => {
-            if (e.target === bubble && e.animationName === 'morph-in') window.__starts.push(document.visibilityState);
+            if (e.target === bubble && e.animationName === 'bubble-in') window.__starts.push(document.visibilityState);
           });
           const ready = { settings: { maxShortcuts: 6, shortcuts: [], customAgents: [] },
             widget: { name: 'Notes', widget: { kind: 'folder', path: 'C:/Notes' } } };
@@ -48,8 +48,8 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
         assert.deepEqual(await p.evaluate(() => window.__starts), ['visible'], `${mode}: one visible entrance`);
       } finally { await p.close(); }
     }
-    // Simulate a dropped frame longer than the whole entrance. The next frame
-    // must still be mid-motion, not already at the final clip.
+    // The entrance runs on the browser timeline. A blocked JS frame must not
+    // put its animations into slow motion or require a new animation from JS.
     const stalled = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'no-preference' });
     try {
       await stalled.goto(pathToFileURL(file).href);
@@ -72,18 +72,25 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
           if (showing === 1) window.__emit('bubble-show', { mode: 'chat', showing });
           const bubble = document.getElementById('bubble');
           const sample = () => {
-            const before = bubble.getAnimations().find(a => a.animationName === 'morph-in');
-            if (!(before?.currentTime >= 65)) return requestAnimationFrame(sample);
-            const until = performance.now() + 550;
+            const names = ['bubble-in', 'glass-in', 'fade-in', 'contents-in'];
+            const animations = bubble.getAnimations({ subtree: true }).filter(a => names.includes(a.animationName));
+            const entrance = animations.find(a => a.animationName === 'bubble-in');
+            if (!(entrance?.currentTime >= 50)) return requestAnimationFrame(sample);
+            const before = entrance.currentTime;
+            const states = animations.map(a => a.playState);
+            const properties = [...new Set(animations.flatMap(a => a.effect.getKeyframes().flatMap(Object.keys)))];
+            const until = performance.now() + 325;
             while (performance.now() < until) {}
-            requestAnimationFrame(() => {
-              const morph = bubble.getAnimations().find(a => a.animationName === 'morph-in');
-              resolve({ opening: bubble.classList.contains('pop'), time: morph?.currentTime, duration: morph?.effect.getComputedTiming().endTime });
-            });
+            requestAnimationFrame(() => resolve({ states, properties, before, time: entrance.currentTime,
+              finished: !bubble.classList.contains('pop'), duration: entrance.effect.getComputedTiming().endTime }));
           };
           requestAnimationFrame(sample);
         }), showing);
-        assert(after.opening && after.time >= 0 && after.time < 200, JSON.stringify({ showing, ...after }));
+        assert.equal(after.states.length, 4, 'glass, contents, movement and fade are animated');
+        assert(after.states.every(s => s !== 'paused'), 'no JS-driven paused animations');
+        assert(after.properties.every(p => ['transform', 'opacity', 'offset', 'computedOffset', 'easing', 'composite'].includes(p)),
+          'the entrance only animates compositor-friendly properties');
+        assert(after.finished || after.time - after.before >= 290, JSON.stringify({ showing, ...after }));
         assert.equal(after.duration, 700, 'same nominal entrance duration on first open and reopen');
         await stalled.waitForFunction(() => document.querySelector('#bubble.live:not(.pop)'));
       }
@@ -99,7 +106,7 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
         window.__emit('bubble-show', { mode: 'chat', showing: 1 });
       });
       await reduced.locator('#bubble.live').waitFor();
-      assert.deepEqual(await reduced.evaluate(() => window.__starts.filter(n => n === 'morph-in')), []);
+      assert.deepEqual(await reduced.evaluate(() => window.__starts.filter(n => n === 'bubble-in')), []);
       await reduced.evaluate(() => window.__emit('bubble-close', {}));
       await reduced.waitForFunction(() => window.__calls.some(([cmd]) => cmd === 'tuck_away'));
       assert.equal(await reduced.locator('#bubble.closing, #bubble.pop').count(), 0);

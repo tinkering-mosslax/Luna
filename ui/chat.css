@@ -196,12 +196,15 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .content > .cmd-list { flex: 0 1 auto; min-height: 0; }
 [data-side="below"] .content { bottom: auto; top: 0; }
 
-/* Opening and closing, like an app opening from its icon: the panel's outline grows out of
-   Luna (from a small rounded shape at the tail) to its full size, and shrinks back into her.
-   The outline is animated, not the content, so the text inside is never resized. */
-@keyframes morph-in {
-  from { clip-path: inset(var(--morph-from) round 16px); transform: translateY(var(--enter-y, 6px)); }
-  to { clip-path: inset(-40px round 24px); transform: none; }
+/* Grow only the glass from the tail, then fade in the unscaled content. Transform and
+   opacity let the compositor advance the entrance without repainting a changing outline. */
+@keyframes bubble-in {
+  from { transform: translateY(var(--enter-y, 6px)); }
+  to { transform: none; }
+}
+@keyframes glass-in {
+  from { transform: scale(.16, .14); }
+  to { transform: none; }
 }
 @keyframes morph-out {
   from { clip-path: inset(-40px round 24px); transform: none; }
@@ -209,15 +212,20 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes fade-out { to { opacity: 0; } }
-/* the small shape it grows from: a 40 px-wide rounded tab at the tail, on Luna's side */
+/* the small shape it closes into: a 40 px-wide rounded tab at the tail, on Luna's side */
 .bubble { --morph-from: calc(100% - 26px) calc(100% - var(--tail-x) - 20px) -11px calc(var(--tail-x) - 20px); }
 [data-side="below"] .bubble { --morph-from: -11px calc(100% - var(--tail-x) - 20px) calc(100% - 26px) calc(var(--tail-x) - 20px); }
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop {
   /* one opening for every panel (chat, Settings, widgets); closing (0.42 s) stays quicker */
   --bubble-open-time: 0.7s;
-  animation: morph-in var(--bubble-open-time) var(--apple) both, fade-in 0.14s var(--enter) both;
+  animation: bubble-in var(--bubble-open-time) var(--apple) both, fade-in 0.14s var(--enter) both;
 }
+.bubble.pop .glass {
+  transform-origin: var(--tail-x) bottom;
+  animation: glass-in 0.32s var(--apple) both;
+}
+[data-side="below"] .bubble.pop .glass { transform-origin: var(--tail-x) top; }
 /* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */
 /* (the chat only while no panel is over it, and never held on afterwards: a panel that opens
    mid-pop hides it at once) */
@@ -225,7 +233,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in var(--bubble-open-time) var(--move) backwards; }
 /* the words leave first (0.08 s); the empty glass follows them into her */
 .bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.08s var(--move) both; }
-@keyframes contents-in { 0%, 28% { opacity: 0; } 70%, 100% { opacity: 1; } }
+@keyframes contents-in { 0%, 46% { opacity: 0; } 80%, 100% { opacity: 1; } }
 @keyframes contents-out { to { opacity: 0; } }
 /* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker than it
    came out. It eases in and out (no sudden start, no crawl at the end), and dissolves over
