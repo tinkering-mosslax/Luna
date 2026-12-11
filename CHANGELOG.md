@@ -1,6 +1,6 @@
 # Luna changelog
 
-## Unreleased
+## 0.1.13
 
 - Conversations resumed from a compaction summary are titled by what you said, not by the summary text. One naming rule now serves Pi, Claude Code and agents you add.
 - New conversations get a short 3–6 word title within a few seconds of the first message, for every agent that keeps conversations. The agent you chat with writes it on its current default model (or the one you chose), with Claude Code or Pi as a fallback if it can't. A name you give always wins; if no title can be made, your first message is shown.
