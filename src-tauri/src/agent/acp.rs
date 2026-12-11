@@ -608,22 +608,21 @@ pub fn list_everywhere(def: &CustomAgent) -> Result<Vec<Value>, String> {
 /// Ask an agent you added one question in a throwaway conversation of its own, so a chat with
 /// it is never disturbed, and give back what it answered. Afterwards that conversation is
 /// deleted: by asking the agent, or the way Luna deletes that agent's conversations
-/// (`setup::delete_conversation`). With neither, it is refused, because the conversation would
-/// stay in the agent's history. Whatever the agent's current default model is answers.
+/// (`setup::delete_conversation`, as for Codex). With neither, it is refused before anything is
+/// created, because the conversation would stay in the agent's history. Whatever the agent's
+/// current default model is answers.
 pub fn side_session_text(def: &CustomAgent, question: &str, secs: u64) -> Result<String, String> {
-    if crate::setup::steps_for(def).delete.is_empty() && !can_delete_over_acp(def, secs)? {
-        return Err("it can't delete a conversation, so it would be left in its history".into());
-    }
     let exe = find_program(def)?;
     let mut cmd = Command::new(exe);
     cmd.env("NO_COLOR", "1");
     let temp = std::env::temp_dir().to_string_lossy().to_string();
+    let own_way = !crate::setup::steps_for(def).delete.is_empty();
     let mut child = start_piped(cmd, &crate::util::split_args(&def.args), &temp).map_err(|e| e.to_string())?;
-    let result = side_session(&mut child, question, Instant::now() + Duration::from_secs(secs), &temp);
+    let result = side_session(&mut child, question, Instant::now() + Duration::from_secs(secs), &temp, own_way);
     kill_tree(&mut child); // lets go of the conversation's file, if it keeps one
     let (said, leftover) = result.map_err(|e| format!("{}: {e}", def.name))?;
     if let Some(session) = leftover {
-        // its own way of deleting; a file may take a moment to be free on Windows
+        // a file may take a moment to be free on Windows
         let mut gone = Err(String::new());
         for _ in 0..5 {
             gone = crate::setup::delete_conversation(def, &temp, &session);
@@ -639,21 +638,8 @@ pub fn side_session_text(def: &CustomAgent, question: &str, secs: u64) -> Result
     Ok(said)
 }
 
-/// Does the agent say it can delete a conversation when asked? (A short run of its own.)
-fn can_delete_over_acp(def: &CustomAgent, secs: u64) -> Result<bool, String> {
-    let exe = find_program(def)?;
-    let mut cmd = Command::new(exe);
-    cmd.env("NO_COLOR", "1");
-    let temp = std::env::temp_dir().to_string_lossy().to_string();
-    let mut child = start_piped(cmd, &crate::util::split_args(&def.args), &temp).map_err(|e| e.to_string())?;
-    let init = side_connection(&mut child, Instant::now() + Duration::from_secs(secs.min(10)), |call| {
-        call(1, "initialize", init_params(), &mut |_| {})
-    });
-    kill_tree(&mut child);
-    Ok(!init?["agentCapabilities"]["sessionCapabilities"]["delete"].is_null())
-}
-
-fn side_session(child: &mut Child, question: &str, until: Instant, cwd: &str) -> Result<String, String> {
+/// What the agent said, and the conversation still to delete Luna's own way (None: already deleted).
+fn side_session(child: &mut Child, question: &str, until: Instant, cwd: &str, own_way: bool) -> Result<(String, Option<String>), String> {
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     if let Some(e) = child.stderr.take() {
@@ -700,7 +686,8 @@ fn side_session(child: &mut Child, question: &str, until: Instant, cwd: &str) ->
     };
     let ignore = &mut |_: &Value| {};
     let init = call(1, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": { "name": "luna", "version": env!("CARGO_PKG_VERSION") } }), ignore)?;
-    if init["agentCapabilities"]["sessionCapabilities"]["delete"].is_null() {
+    let asks_to_delete = !init["agentCapabilities"]["sessionCapabilities"]["delete"].is_null();
+    if !asks_to_delete && !own_way {
         return Err("it can't delete a conversation, so it would be left in its history".into());
     }
     let session = call(2, "session/new", json!({ "cwd": cwd, "mcpServers": [] }), ignore)?["sessionId"].as_str().unwrap_or("").to_string();
@@ -714,8 +701,13 @@ fn side_session(child: &mut Child, question: &str, until: Instant, cwd: &str) ->
         }
     });
     // leave nothing behind, even when the question failed
-    let _ = call(4, "session/delete", json!({ "sessionId": session }), ignore);
-    asked.map(|_| said)
+    let leftover = if asks_to_delete {
+        let _ = call(4, "session/delete", json!({ "sessionId": session }), ignore);
+        None
+    } else {
+        Some(session)
+    };
+    asked.map(|_| (said, leftover))
 }
 
 #[cfg(test)]
@@ -793,5 +785,17 @@ for line in sys.stdin:
         let err = side_session_text(&def, "Write a title", 20).unwrap_err();
         assert!(err.contains("can't delete"), "{err}");
         assert!(!std::fs::read_to_string(log).unwrap().contains("session/new"), "no conversation may be left in its history");
+    }
+
+    #[test]
+    fn an_added_agent_that_cannot_delete_is_cleaned_up_luna_s_own_way_when_that_exists() {
+        let Some((def, log)) = fake_agent("own-way", false) else { return };
+        let mut child = start_piped(Command::new("python3"), &[def.args.clone()], &std::env::temp_dir().to_string_lossy()).unwrap();
+        let temp = std::env::temp_dir().to_string_lossy().to_string();
+        let (said, leftover) = side_session(&mut child, "Write a title", Instant::now() + Duration::from_secs(20), &temp, true).unwrap();
+        kill_tree(&mut child);
+        assert_eq!(said, "Fix the login bug");
+        assert_eq!(leftover.as_deref(), Some("s1"), "Luna deletes it the way she deletes that agent's conversations");
+        assert!(!std::fs::read_to_string(log).unwrap().contains("session/delete"));
     }
 }
