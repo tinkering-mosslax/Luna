@@ -655,8 +655,7 @@ fn side_session(child: &mut Child, question: &str, until: Instant, cwd: &str, ow
             }
         }
     });
-    let mut send = |v: Value| stdin.write_all((v.to_string() + "
-").as_bytes()).map_err(|e| e.to_string());
+    let mut send = |v: Value| stdin.write_all((v.to_string() + "\n").as_bytes()).map_err(|e| e.to_string());
     // one request and its answer; what the agent says meanwhile is handed to `on_say`
     let mut call = |id: u64, method: &str, params: Value, on_say: &mut dyn FnMut(&Value)| -> Result<Value, String> {
         send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
