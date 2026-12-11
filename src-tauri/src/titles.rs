@@ -14,6 +14,7 @@
 //! here only means a conversation keeps its first message as its title.
 
 use crate::config::CustomAgent;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -34,7 +35,18 @@ const MAX_WORDS: usize = 8;
 /// A writer that answers with something unusable gets this many tries.
 const TRIES: usize = 2;
 
-static STORE: Mutex<Option<BTreeMap<String, String>>> = Mutex::new(None);
+/// A saved title, with the words it was made from (to tell, later, an agent's own automatic title
+/// from a name you gave). Older files hold just the title.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Plain(String),
+    Full { title: String, first: String },
+}
+
+type Store = BTreeMap<String, Entry>;
+
+static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static VERSION: AtomicU64 = AtomicU64::new(0);
 static TRIED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
@@ -50,7 +62,7 @@ fn key(agent: &str, id: &str) -> String {
     format!("{agent}|{stem}")
 }
 
-fn with_store<T>(f: impl FnOnce(&mut BTreeMap<String, String>) -> T) -> T {
+fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     let mut g = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let map = g.get_or_insert_with(|| std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default());
     f(map)
@@ -58,7 +70,17 @@ fn with_store<T>(f: impl FnOnce(&mut BTreeMap<String, String>) -> T) -> T {
 
 /// The title Luna wrote for a conversation, if any.
 pub fn get(agent: &str, id: &str) -> Option<String> {
-    with_store(|m| m.get(&key(agent, id)).cloned())
+    with_store(|m| m.get(&key(agent, id)).map(|e| match e {
+        Entry::Plain(title) | Entry::Full { title, .. } => title.clone(),
+    }))
+}
+
+/// The words the conversation began with, when Luna kept them.
+pub fn first_said(agent: &str, id: &str) -> Option<String> {
+    with_store(|m| match m.get(&key(agent, id)) {
+        Some(Entry::Full { first, .. }) => Some(first.clone()),
+        _ => None,
+    })
 }
 
 /// Changes whenever a title is saved, so cached listings know to look again.
@@ -67,7 +89,7 @@ pub fn version() -> u64 {
 }
 
 /// Add a title, making room first if the file is full: the smallest names go, one at a time.
-fn insert_capped(map: &mut BTreeMap<String, String>, key: String, title: String) {
+fn insert_capped(map: &mut Store, key: String, title: Entry) {
     while map.len() >= MAX_KEPT && !map.contains_key(&key) {
         let Some(first) = map.keys().next().cloned() else { break };
         map.remove(&first);
@@ -85,9 +107,9 @@ fn save(json: Vec<u8>) {
     VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
-fn set(agent: &str, id: &str, title: &str) {
+fn set(agent: &str, id: &str, title: &str, first: &str) {
     let json = with_store(|m| {
-        insert_capped(m, key(agent, id), title.to_string());
+        insert_capped(m, key(agent, id), Entry::Full { title: title.to_string(), first: first.to_string() });
         serde_json::to_vec_pretty(m).unwrap_or_default()
     });
     save(json);
@@ -130,6 +152,15 @@ pub fn clean_title(raw: &str) -> Option<String> {
     // languages written without spaces have no word count to check: allow a short run
     let unspaced = words == 1 && (3..=20).contains(&letters) && title.chars().all(|c| !c.is_ascii() && c.is_alphanumeric());
     ((3..=MAX_WORDS).contains(&words) || unspaced).then(|| title.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Is a title an agent reports just your first words (what most agents use until you rename a
+/// chat)? Then it isn't a name you gave. Compared without case, spacing or a trailing "...".
+pub fn is_automatic(reported: &str, first_said: &str) -> bool {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let cut = |s: String| s.trim_end_matches(['…', '.']).trim_end().to_string();
+    let (reported, first) = (cut(flat(reported)), flat(first_said));
+    !reported.is_empty() && (first.starts_with(&reported) || reported.starts_with(&first))
 }
 
 /// What the title is made from: the first message without attached file or skill bodies.
@@ -299,7 +330,7 @@ pub fn start(job: Job) {
                         Ok(out) => match title_from_output(&out) {
                             Some(title) => {
                                 crate::util::log(&format!("Title for {} written by {}: {title}", job.agent, writer.kind()));
-                                return set(&job.agent, &job.id, &title);
+                                return set(&job.agent, &job.id, &title, &request);
                             }
                             // a model's answer varies: asking once more often gives a usable one
                             None => crate::util::log(&format!("Title from {} wasn't usable: {}", writer.kind(), out.trim().chars().take(80).collect::<String>())),
@@ -347,14 +378,30 @@ mod tests {
 
     #[test]
     fn a_full_file_drops_one_title_at_a_time_not_all_of_them() {
-        let mut m: BTreeMap<String, String> = (0..MAX_KEPT).map(|i| (format!("k{i:05}"), "t".to_string())).collect();
-        insert_capped(&mut m, "new".into(), "Fresh title here".into());
+        let mut m: Store = (0..MAX_KEPT).map(|i| (format!("k{i:05}"), Entry::Plain("t".into()))).collect();
+        insert_capped(&mut m, "new".into(), Entry::Plain("Fresh title here".into()));
         assert_eq!(m.len(), MAX_KEPT, "one made room for one");
         assert!(m.contains_key("new") && !m.contains_key("k00000"));
         // changing a title already kept never pushes another out
-        insert_capped(&mut m, "new".into(), "Changed title here".into());
+        insert_capped(&mut m, "new".into(), Entry::Plain("Changed title here".into()));
         assert_eq!(m.len(), MAX_KEPT);
-        assert_eq!(m["new"], "Changed title here");
+        assert!(matches!(&m["new"], Entry::Plain(t) if t == "Changed title here"));
+    }
+
+    #[test]
+    fn an_agents_own_title_is_automatic_only_when_it_is_your_first_words() {
+        let first = "Could you help me check whether the way pi agent saves a conversation is the same";
+        assert!(is_automatic("Could you help me check whether the way pi agent saves a conv…", first));
+        assert!(is_automatic("could you help me CHECK whether the way pi agent saves a conversation is the same", first));
+        assert!(!is_automatic("Pi versus Claude saving", first), "a name you gave");
+        assert!(!is_automatic("", first));
+    }
+
+    #[test]
+    fn older_title_files_still_load() {
+        let old: Store = serde_json::from_str(r#"{"a|1": "Old title here now", "a|2": {"title": "New one here now", "first": "hello"}}"#).unwrap();
+        assert!(matches!(&old["a|1"], Entry::Plain(t) if t == "Old title here now"));
+        assert!(matches!(&old["a|2"], Entry::Full { first, .. } if first == "hello"));
     }
 
     #[test]

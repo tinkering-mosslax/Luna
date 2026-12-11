@@ -177,12 +177,22 @@ pub fn conversation_name(given: Option<&str>, written: Option<&str>, first_said:
         .map(|t| one_line(&readable(t), 140))
 }
 
-/// An agent you added lists its own conversations with its own titles (often just your first
-/// words). Luna's short title, when it wrote one, goes first; it has no way to tell a name you
-/// gave inside that agent apart from an automatic one.
+/// An agent you added lists its own conversations with its own titles. As for Claude Code and
+/// Pi, a name you gave wins; otherwise the short title Luna wrote; otherwise what the agent
+/// reports. A reported title counts as a name you gave unless it is just your first words (what
+/// agents use until a chat is renamed): Luna can't be sure, so it goes by that.
 pub fn acp_title(agent: &str, id: &str, reported: Option<&str>) -> String {
     let written = crate::titles::get(agent, id);
-    conversation_name(written.as_deref(), reported, None).unwrap_or_else(|| "Untitled conversation".into())
+    let first = crate::titles::first_said(agent, id);
+    pick_acp_title(written.as_deref(), first.as_deref(), reported)
+}
+
+fn pick_acp_title(written: Option<&str>, first: Option<&str>, reported: Option<&str>) -> String {
+    let given = reported.filter(|r| match (written, first) {
+        (Some(_), Some(first)) => !crate::titles::is_automatic(r, first),
+        _ => false, // no title of Luna's to compare with: the agent's own is what there is
+    });
+    conversation_name(given, written, reported).unwrap_or_else(|| "Untitled conversation".into())
 }
 
 /// What you actually typed, for a conversation's title. A skill or command you ran is stored
@@ -771,8 +781,16 @@ mod compaction_title_tests {
         assert_eq!(conversation_name(None, Some("Fix login flow"), Some("hello")).as_deref(), Some("Fix login flow"));
         assert_eq!(conversation_name(Some(summary), None, Some("hello")).as_deref(), Some("hello"));
         assert_eq!(conversation_name(Some("  "), None, None), None);
-        // an added agent: Luna's short title first, then what the agent reports
+        // an added agent: the name you gave, then Luna's short title, then what the agent reports
         assert_eq!(acp_title("custom:none", "no-such-session", Some("Reported title")), "Reported title");
+        let first = Some("Could you help me check whether pi is running");
+        // just your first words: Luna's title shows
+        assert_eq!(pick_acp_title(Some("Checking Pi status"), first, Some("Could you help me check whe…")), "Checking Pi status");
+        // a name you gave inside the agent wins
+        assert_eq!(pick_acp_title(Some("Checking Pi status"), first, Some("My Pi notes")), "My Pi notes");
+        // nothing of Luna's yet (or an older entry): what the agent reports
+        assert_eq!(pick_acp_title(None, None, Some("Whatever it says")), "Whatever it says");
+        assert_eq!(pick_acp_title(Some("Checking Pi status"), None, Some("Whatever it says")), "Checking Pi status");
         assert_eq!(acp_title("custom:none", "no-such-session", None), "Untitled conversation");
     }
 }
