@@ -21,10 +21,12 @@
 
 mod acp;
 pub use acp::list_everywhere as acp_list_everywhere;
+pub use acp::side_session_text as acp_side_session_text;
 mod questions;
 
 use crate::config::{self, Config, CustomAgent, SavedOpenChat, Selection};
 use crate::sessions;
+use crate::titles;
 use crate::util::{find_executable, hide_console, now_ms, one_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -229,7 +231,9 @@ impl Chat {
     }
 
     fn title(&self) -> String {
-        self.saved_title.clone().or_else(|| {
+        // the short title Luna wrote for it, once there is one
+        let written = (!self.sel.conversation.is_empty()).then(|| crate::titles::get(&self.sel.agent, &self.sel.conversation)).flatten();
+        written.or_else(|| self.saved_title.clone()).or_else(|| {
             self.items.iter().find(|i| i.role == "user" && !i.text.trim().is_empty())
                 .map(|i| one_line(&i.text, 80))
         }).unwrap_or_else(|| {
@@ -641,6 +645,9 @@ impl Agent {
             g.save_chats(); // survive a quit or crash before you read it
         }
         self.emit_status_with_reply(g, completed_reply);
+        if completed_reply {
+            self.title_new_conversation(g);
+        }
         if notify {
             // Use this turn's own reply, not the last text seen across all open chats.
             let preview = g.items.iter().rev().find(|item| Some(item.id) == reply)
@@ -650,6 +657,30 @@ impl Agent {
                 "replyAgent": g.cfg.spoken_name(&g.sel.agent), "preview": preview,
             }));
         }
+    }
+
+    /// As soon as a new conversation's first message is on its way (or, failing that, once it is
+    /// answered), hand Luna's title writer the job (see `titles`). Whichever agent it is, it asks
+    /// that agent first. This only describes the job: it waits for nothing and can't change the chat.
+    fn title_new_conversation(&self, g: &Inner) {
+        let chosen = |agent: &str| g.cfg.options(agent).get("model").cloned().unwrap_or_default();
+        let own = match proto_of(&g.cfg, &g.sel.agent) {
+            Proto::Claude => titles::Writer::Claude { path: g.cfg.claude_path.clone(), model: chosen(&g.sel.agent) },
+            Proto::Pi => titles::Writer::Pi { path: g.cfg.pi_path.clone(), model: chosen(&g.sel.agent) },
+            Proto::Acp => match self.custom_def(g) {
+                Ok(def) => titles::Writer::Acp(def),
+                Err(_) => return,
+            },
+            Proto::OneShot => return, // keeps no conversation to reopen
+        };
+        let mut said = g.items.iter().filter(|i| i.role == "user" && !i.text.trim().is_empty());
+        let (Some(first), None) = (said.next(), said.next()) else { return }; // only the first turn
+        titles::start(titles::Job {
+            agent: g.sel.agent.clone(),
+            id: g.sel.conversation.clone(),
+            first_said: first.text.clone(),
+            writers: titles::chain(own, &g.cfg.claude_path, &g.cfg.pi_path),
+        });
     }
 
     // ---------- selection ----------
@@ -1675,6 +1706,8 @@ impl Agent {
         g.sel.conversation = id;
         g.save_chats();
         self.emit_status(g);
+        // a new conversation just got its id, while its first message is still being answered
+        self.title_new_conversation(g);
     }
 
     fn on_claude(&self, g: &mut Inner, v: Value) {
@@ -2106,7 +2139,7 @@ fn write_line(g: &mut Inner, v: &Value) -> Result<(), String> {
 /// If Luna was started from an Orca terminal it inherited that pane's ORCA_* identity.
 /// Orca's Claude hooks and Pi extension would then report our agent as that Orca tab
 /// (and Claude's hook could even weigh in on approvals). Start agents as plain processes.
-fn as_plain_process(cmd: &mut Command) {
+pub(crate) fn as_plain_process(cmd: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let k = key.to_string_lossy().to_ascii_uppercase();
         if k.starts_with("ORCA_") || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" {
@@ -2116,7 +2149,7 @@ fn as_plain_process(cmd: &mut Command) {
 }
 
 /// Kill the agent and anything it started (on Windows `claude.cmd`/`pi.cmd` run through cmd.exe).
-fn kill_tree(child: &mut Child) {
+pub(crate) fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("taskkill");

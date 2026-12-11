@@ -81,7 +81,9 @@ draws.
   the history picker. It doesn't load transcripts, start agents, or depend on the
   selected worktree. The renderer matches titles by agent, worktree and conversation
   ID, keeps the registry's fallback for unknown names, and ignores superseded
-  lookups. ACP names are remembered in the panel after the agent has listed them.
+  lookups. Every title comes from `sessions::conversation_name`: a name you gave, else the short
+  title Luna wrote ([`titles.rs`](../src-tauri/src/titles.rs)), else your first words, never a
+  compaction summary. ACP agents' listed titles go through `sessions::acp_title`, which puts Luna's title ahead of the one the agent reports. ACP names are remembered in the panel after the agent has listed them.
 - [`agent.rs`](../src-tauri/src/agent.rs) owns the registry of runtime chats. Each has its
   own agent process, transcript, outgoing queue, pending requests and status. The
   selected chat and the chat being processed can be different. A process run has a
@@ -174,6 +176,7 @@ the edit is rejected. A backup failure after the primary commits is logged separ
 | State | Owner | Persistence |
 | --- | --- | --- |
 | Selected conversation and **Open chats** entries | [`config.rs`](../src-tauri/src/config.rs), `Config.last` and `Config.open_chats` | `%APPDATA%\luna\config.json`. An entry stores its selection (including agent, worktree and provider conversation ID), display title, and whether it has an unread reply. At startup that unread state goes to the cat too, so the dot on her **Chat** bubble returns without waiting for a chat event. |
+| Short AI titles | [`titles.rs`](../src-tauri/src/titles.rs) | `%APPDATA%\luna\titles.json`, keyed by agent and conversation. `Agent::title_new_conversation` runs as soon as a new conversation has its first message and an id (otherwise after the first reply). It only builds a `titles::Job`: the agent itself first, then Claude Code, then Pi as fallbacks. `titles::start` runs the job on its own thread and tries each writer until a title passes the checks. Nothing is fixed: no model is named, so the agent's current default (or the model chosen in the chat) answers. Claude Code and Pi run once with nothing saved (`claude -p --no-session-persistence --tools "" --setting-sources project --strict-mcp-config`; `pi -p --no-session --no-tools`, with Pi's extensions left on because the model can come from one), the request on standard input. An agent added through ACP is asked on its own temporary connection (`acp::side_session_text`): a new conversation, one question, then `session/delete`; it is refused if the agent can't delete, so nothing is left in its history. Each writer has 25 s. A title of 3–8 words (3–6 are asked for) with no links, paths or odd characters is kept; an unusable answer is asked for once more before the next writer is tried. The job never reads or changes a chat's state, never blocks it, and logs a failure or panic instead of raising it; the conversation then keeps your first message. A one-shot tool keeps no conversation to reopen, so it gets no title. |
 | Saved conversation history | The agent; Luna reads it through [`sessions.rs`](../src-tauri/src/sessions.rs) or ACP | Agent-owned history, not a second transcript stored in Luna's settings. |
 | Live agent, queued messages, pending approvals and questions | In-memory runtime chat | Not restarted or replayed by the Open chats list after Luna quits. |
 | Unsent text and attachments | In-memory composer, keyed by chat ID in `chat.js` | Kept while switching chats in the loaded bubble. Not saved across Luna restarts. |
