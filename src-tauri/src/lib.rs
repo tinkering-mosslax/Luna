@@ -606,6 +606,9 @@ fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str
         std::thread::sleep(Duration::from_millis(150));
         result = delete();
     }
+    if result.is_ok() {
+        titles::forget(agent, id); // its short title goes with it
+    }
     result
 }
 

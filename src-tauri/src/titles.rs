@@ -66,14 +66,16 @@ pub fn version() -> u64 {
     VERSION.load(Ordering::Relaxed)
 }
 
-fn set(agent: &str, id: &str, title: &str) {
-    let json = with_store(|m| {
-        if m.len() >= MAX_KEPT {
-            m.clear();
-        }
-        m.insert(key(agent, id), title.to_string());
-        serde_json::to_vec_pretty(m).unwrap_or_default()
-    });
+/// Add a title, making room first if the file is full: the smallest names go, one at a time.
+fn insert_capped(map: &mut BTreeMap<String, String>, key: String, title: String) {
+    while map.len() >= MAX_KEPT && !map.contains_key(&key) {
+        let Some(first) = map.keys().next().cloned() else { break };
+        map.remove(&first);
+    }
+    map.insert(key, title);
+}
+
+fn save(json: Vec<u8>) {
     if let Some(dir) = path().parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -81,6 +83,22 @@ fn set(agent: &str, id: &str, title: &str) {
         crate::util::log(&format!("Titles not saved: {e}"));
     }
     VERSION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn set(agent: &str, id: &str, title: &str) {
+    let json = with_store(|m| {
+        insert_capped(m, key(agent, id), title.to_string());
+        serde_json::to_vec_pretty(m).unwrap_or_default()
+    });
+    save(json);
+}
+
+/// A conversation was deleted: its title goes too.
+pub fn forget(agent: &str, id: &str) {
+    let json = with_store(|m| m.remove(&key(agent, id)).map(|_| serde_json::to_vec_pretty(m).unwrap_or_default()));
+    if let Some(json) = json {
+        save(json);
+    }
 }
 
 // ---------- what counts as a title ----------
@@ -325,6 +343,18 @@ mod tests {
         assert_eq!(clean_title("Tab\there is odd"), None);
         assert_eq!(clean_title(&"word ".repeat(20)), None);
         assert_eq!(clean_title("修复对话标题").as_deref(), Some("修复对话标题"));
+    }
+
+    #[test]
+    fn a_full_file_drops_one_title_at_a_time_not_all_of_them() {
+        let mut m: BTreeMap<String, String> = (0..MAX_KEPT).map(|i| (format!("k{i:05}"), "t".to_string())).collect();
+        insert_capped(&mut m, "new".into(), "Fresh title here".into());
+        assert_eq!(m.len(), MAX_KEPT, "one made room for one");
+        assert!(m.contains_key("new") && !m.contains_key("k00000"));
+        // changing a title already kept never pushes another out
+        insert_capped(&mut m, "new".into(), "Changed title here".into());
+        assert_eq!(m.len(), MAX_KEPT);
+        assert_eq!(m["new"], "Changed title here");
     }
 
     #[test]
