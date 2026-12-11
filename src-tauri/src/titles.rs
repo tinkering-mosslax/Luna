@@ -279,7 +279,10 @@ pub fn start(job: Job) {
                 for _ in 0..TRIES {
                     match ask(writer, &request) {
                         Ok(out) => match title_from_output(&out) {
-                            Some(title) => return set(&job.agent, &job.id, &title),
+                            Some(title) => {
+                                crate::util::log(&format!("Title for {} written by {}: {title}", job.agent, writer.kind()));
+                                return set(&job.agent, &job.id, &title);
+                            }
                             // a model's answer varies: asking once more often gives a usable one
                             None => crate::util::log(&format!("Title from {} wasn't usable: {}", writer.kind(), out.trim().chars().take(80).collect::<String>())),
                         },
