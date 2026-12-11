@@ -268,11 +268,12 @@ impl Agent {
             self.acp_call(&mut g, "session/list", json!({ "cwd": cwd }), Call::List)?;
         }
         let list = self.wait_for(20, |g| g.acp.listed.take()).ok_or("It didn't list its conversations in time.")?;
+        let agent = lock(&self.inner).sel.agent.clone();
         let mut out: Vec<sessions::Conversation> = list
             .iter()
             .map(|s| sessions::Conversation {
                 id: s["sessionId"].as_str().unwrap_or("").to_string(),
-                title: s["title"].as_str().filter(|t| !t.trim().is_empty()).map(|t| one_line(t, 140)).unwrap_or_else(|| "Untitled conversation".into()),
+                title: sessions::acp_title(&agent, s["sessionId"].as_str().unwrap_or(""), s["title"].as_str()),
                 updated_ms: s["updatedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or(0),
                 recent: false,
             })
@@ -604,6 +605,110 @@ pub fn list_everywhere(def: &CustomAgent) -> Result<Vec<Value>, String> {
     init.map(|_| all).ok_or_else(|| format!("{} didn't answer.", def.name))
 }
 
+/// Ask an agent you added one question in a throwaway conversation of its own, so a chat with
+/// it is never disturbed, and give back what it answered. Afterwards that conversation is
+/// deleted: by asking the agent, or the way Luna deletes that agent's conversations
+/// (`setup::delete_conversation`, as for Codex). With neither, it is refused before anything is
+/// created, because the conversation would stay in the agent's history. Whatever the agent's
+/// current default model is answers.
+pub fn side_session_text(def: &CustomAgent, question: &str, secs: u64) -> Result<String, String> {
+    let exe = find_program(def)?;
+    let mut cmd = Command::new(exe);
+    cmd.env("NO_COLOR", "1");
+    let temp = std::env::temp_dir().to_string_lossy().to_string();
+    let own_way = !crate::setup::steps_for(def).delete.is_empty();
+    let mut child = start_piped(cmd, &crate::util::split_args(&def.args), &temp).map_err(|e| e.to_string())?;
+    let result = side_session(&mut child, question, Instant::now() + Duration::from_secs(secs), &temp, own_way);
+    kill_tree(&mut child); // lets go of the conversation's file, if it keeps one
+    let (said, leftover) = result.map_err(|e| format!("{}: {e}", def.name))?;
+    if let Some(session) = leftover {
+        // a file may take a moment to be free on Windows
+        let mut gone = Err(String::new());
+        for _ in 0..5 {
+            gone = crate::setup::delete_conversation(def, &temp, &session);
+            if gone.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if let Err(e) = gone {
+            crate::util::log(&format!("{}: the title conversation was left behind: {e}", def.name));
+        }
+    }
+    Ok(said)
+}
+
+/// What the agent said, and the conversation still to delete Luna's own way (None: already deleted).
+fn side_session(child: &mut Child, question: &str, until: Instant, cwd: &str, own_way: bool) -> Result<(String, Option<String>), String> {
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    if let Some(e) = child.stderr.take() {
+        keep_tail(e);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut send = |v: Value| stdin.write_all((v.to_string() + "\n").as_bytes()).map_err(|e| e.to_string());
+    // one request and its answer; what the agent says meanwhile is handed to `on_say`
+    let mut call = |id: u64, method: &str, params: Value, on_say: &mut dyn FnMut(&Value)| -> Result<Value, String> {
+        send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        loop {
+            let v = rx.recv_timeout(until.saturating_duration_since(Instant::now())).map_err(|_| "it didn't answer in time".to_string())?;
+            let is_request = v.get("method").is_some();
+            match (is_request, v["id"].is_null()) {
+                (false, false) if v["id"] == id => {
+                    return match v.get("error") {
+                        Some(e) => Err(e["message"].as_str().unwrap_or("it refused").to_string()),
+                        None => Ok(v["result"].clone()),
+                    };
+                }
+                (true, true) => on_say(&v["params"]["update"]),
+                // it asks something of us (a permission, a file): the answer is no
+                (true, false) => {
+                    let reply = if v["method"] == "session/request_permission" {
+                        json!({ "jsonrpc": "2.0", "id": v["id"], "result": { "outcome": { "outcome": "cancelled" } } })
+                    } else {
+                        json!({ "jsonrpc": "2.0", "id": v["id"], "error": { "code": -32601, "message": "not available" } })
+                    };
+                    send(reply)?;
+                }
+                _ => {}
+            }
+        }
+    };
+    let ignore = &mut |_: &Value| {};
+    let init = call(1, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": { "name": "luna", "version": env!("CARGO_PKG_VERSION") } }), ignore)?;
+    let asks_to_delete = !init["agentCapabilities"]["sessionCapabilities"]["delete"].is_null();
+    if !asks_to_delete && !own_way {
+        return Err("it can't delete a conversation, so it would be left in its history".into());
+    }
+    let session = call(2, "session/new", json!({ "cwd": cwd, "mcpServers": [] }), ignore)?["sessionId"].as_str().unwrap_or("").to_string();
+    if session.is_empty() {
+        return Err("it didn't open a conversation".into());
+    }
+    let mut said = String::new();
+    let asked = call(3, "session/prompt", json!({ "sessionId": session, "prompt": [{ "type": "text", "text": question }] }), &mut |u: &Value| {
+        if u["sessionUpdate"] == "agent_message_chunk" && u["content"]["type"] == "text" {
+            said.push_str(u["content"]["text"].as_str().unwrap_or(""));
+        }
+    });
+    // leave nothing behind, even when the question failed
+    let leftover = if asks_to_delete {
+        let _ = call(4, "session/delete", json!({ "sessionId": session }), ignore);
+        None
+    } else {
+        Some(session)
+    };
+    asked.map(|_| (said, leftover))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +733,68 @@ mod tests {
         assert_eq!(s[2].current, "on");
         assert!(s[3].is_mode);
         assert!(setting(&acp, "thinking").is_some() && setting(&acp, "compact").is_none());
+    }
+
+    /// A stand-in ACP agent (a Python script), to check the side conversation end to end.
+    fn fake_agent(name: &str, can_delete: bool) -> Option<(CustomAgent, std::path::PathBuf)> {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return None; // nothing to run the stand-in with here
+        }
+        let dir = std::env::temp_dir().join(format!("luna-fake-acp-{}-{name}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let log = dir.join("calls.log");
+        let script = dir.join("agent.py");
+        std::fs::write(&script, format!(r#"
+import sys, json
+log = open({log:?}, "a")
+def send(o): sys.stdout.write(json.dumps(o) + chr(10)); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line); method = m.get("method")
+    if method is None: continue
+    log.write(method + chr(10)); log.flush()
+    if method == "initialize":
+        caps = {{"sessionCapabilities": {{"delete": {{}}}}}} if {can_delete} else {{}}
+        send({{"jsonrpc": "2.0", "id": m["id"], "result": {{"protocolVersion": 1, "agentCapabilities": caps}}}})
+    elif method == "session/new":
+        send({{"jsonrpc": "2.0", "id": m["id"], "result": {{"sessionId": "s1"}}}})
+    elif method == "session/prompt":
+        send({{"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {{}}}})
+        send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "Fix the "}}}}}}}})
+        send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "login bug"}}}}}}}})
+        send({{"jsonrpc": "2.0", "id": m["id"], "result": {{"stopReason": "end_turn"}}}})
+    elif method == "session/delete":
+        send({{"jsonrpc": "2.0", "id": m["id"], "result": {{}}}})
+"#, log = log.to_string_lossy(), can_delete = if can_delete { "True" }  else { "False" })).ok()?;
+        let def = CustomAgent { id: name.into(), name: name.into(), command: "python3".into(), args: script.to_string_lossy().to_string() };
+        Some((def, log))
+    }
+
+    #[test]
+    fn an_added_agent_answers_in_a_conversation_that_is_deleted_afterwards() {
+        let Some((def, log)) = fake_agent("deletes", true) else { return };
+        let said = side_session_text(&def, "Write a title", 20).unwrap();
+        assert_eq!(said, "Fix the login bug");
+        let calls = std::fs::read_to_string(log).unwrap();
+        assert!(calls.contains("session/new") && calls.trim_end().ends_with("session/delete"), "{calls}");
+    }
+
+    #[test]
+    fn an_added_agent_that_cannot_delete_is_not_asked() {
+        let Some((def, log)) = fake_agent("keeps", false) else { return };
+        let err = side_session_text(&def, "Write a title", 20).unwrap_err();
+        assert!(err.contains("can't delete"), "{err}");
+        assert!(!std::fs::read_to_string(log).unwrap().contains("session/new"), "no conversation may be left in its history");
+    }
+
+    #[test]
+    fn an_added_agent_that_cannot_delete_is_cleaned_up_luna_s_own_way_when_that_exists() {
+        let Some((def, log)) = fake_agent("own-way", false) else { return };
+        let mut child = start_piped(Command::new("python3"), &[def.args.clone()], &std::env::temp_dir().to_string_lossy()).unwrap();
+        let temp = std::env::temp_dir().to_string_lossy().to_string();
+        let (said, leftover) = side_session(&mut child, "Write a title", Instant::now() + Duration::from_secs(20), &temp, true).unwrap();
+        kill_tree(&mut child);
+        assert_eq!(said, "Fix the login bug");
+        assert_eq!(leftover.as_deref(), Some("s1"), "Luna deletes it the way she deletes that agent's conversations");
+        assert!(!std::fs::read_to_string(log).unwrap().contains("session/delete"));
     }
 }

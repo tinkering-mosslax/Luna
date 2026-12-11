@@ -157,6 +157,44 @@ fn human_text(content: &Value) -> Option<String> {
     Some(t.to_string())
 }
 
+/// Text an agent writes into the conversation when it compacts the history (Pi, and Claude Code
+/// after `/compact` or an automatic compaction). You didn't type it, so it never names a conversation.
+pub fn is_compaction_summary(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("The conversation history before this point was compacted")
+        || t.starts_with("This session is being continued from a previous conversation")
+}
+
+/// The one rule that names every conversation, whatever the agent (Pi and Claude Code from their
+/// files, an agent you added as it lists them): the name you gave it, else the short title Luna
+/// wrote (see `titles`), else what you first said. Never a compaction summary.
+pub fn conversation_name(given: Option<&str>, written: Option<&str>, first_said: Option<&str>) -> Option<String> {
+    [given, written, first_said]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|t| !t.is_empty() && !is_compaction_summary(t))
+        .map(|t| one_line(&readable(t), 140))
+}
+
+/// An agent you added lists its own conversations with its own titles. As for Claude Code and
+/// Pi, a name you gave wins; otherwise the short title Luna wrote; otherwise what the agent
+/// reports. A reported title counts as a name you gave unless it is just your first words (what
+/// agents use until a chat is renamed): Luna can't be sure, so it goes by that.
+pub fn acp_title(agent: &str, id: &str, reported: Option<&str>) -> String {
+    let written = crate::titles::get(agent, id);
+    let first = crate::titles::first_said(agent, id);
+    pick_acp_title(written.as_deref(), first.as_deref(), reported)
+}
+
+fn pick_acp_title(written: Option<&str>, first: Option<&str>, reported: Option<&str>) -> String {
+    let given = reported.filter(|r| match (written, first) {
+        (Some(_), Some(first)) => !crate::titles::is_automatic(r, first),
+        _ => false, // no title of Luna's to compare with: the agent's own is what there is
+    });
+    conversation_name(given, written, reported).unwrap_or_else(|| "Untitled conversation".into())
+}
+
 /// What you actually typed, for a conversation's title. A skill or command you ran is stored
 /// with its whole text wrapped in tags (Pi: `<skill name="review" ...>...</skill> your words`,
 /// Claude: `<command-name>/review</command-name><command-args>...`): it reads "/review your
@@ -233,13 +271,13 @@ fn head_tail_lines(path: &Path) -> Option<(Vec<String>, bool)> {
 fn cached_title(path: &Path, compute: fn(&Path) -> Option<String>) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    type Cache = HashMap<PathBuf, (u64, u64, Option<String>)>;
+    type Cache = HashMap<PathBuf, (u64, u64, u64, Option<String>)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let len = std::fs::metadata(path).ok()?.len();
-    let key = (len, mtime_ms(path));
+    let key = (len, mtime_ms(path), crate::titles::version());
     if let Ok(mut c) = CACHE.lock() {
-        if let Some((l, m, t)) = c.get_or_insert_with(HashMap::new).get(path) {
-            if (*l, *m) == key {
+        if let Some((l, m, v, t)) = c.get_or_insert_with(HashMap::new).get(path) {
+            if (*l, *m, *v) == key {
                 return t.clone();
             }
         }
@@ -250,7 +288,7 @@ fn cached_title(path: &Path, compute: fn(&Path) -> Option<String>) -> Option<Str
         if map.len() > 3000 {
             map.clear();
         }
-        map.insert(path.to_path_buf(), (key.0, key.1, title.clone()));
+        map.insert(path.to_path_buf(), (key.0, key.1, key.2, title.clone()));
     }
     title
 }
@@ -287,6 +325,7 @@ fn list_claude(cwd: &str) -> Vec<Conversation> {
 fn claude_title(path: &Path) -> Option<String> {
     let (lines, whole) = head_tail_lines(path)?;
     let mut first_user: Option<String> = None;
+    let mut custom: Option<String> = None;
     let mut named: Option<String> = None;
     let mut summary: Option<String> = None;
     for line in lines {
@@ -302,8 +341,12 @@ fn claude_title(path: &Path) -> Option<String> {
             "custom-title" | "ai-title" => {
                 for k in ["customTitle", "aiTitle", "title"] {
                     if let Some(s) = v.get(k).and_then(|s| s.as_str()) {
-                        if !s.trim().is_empty() && (ty == "custom-title" || named.is_none()) {
-                            named = Some(s.to_string());
+                        if !s.trim().is_empty() {
+                            if ty == "custom-title" {
+                                custom = Some(s.to_string());
+                            } else if named.is_none() {
+                                named = Some(s.to_string());
+                            }
                         }
                     }
                 }
@@ -319,17 +362,16 @@ fn claude_title(path: &Path) -> Option<String> {
                 {
                     continue;
                 }
-                if let Some(t) = v.get("message").and_then(|m| m.get("content")).and_then(human_text) {
+                if let Some(t) = v.get("message").and_then(|m| m.get("content")).and_then(human_text).filter(|t| !is_compaction_summary(t)) {
                     first_user = Some(t);
                 }
             }
             _ => {}
         }
     }
-    named
-        .or(summary)
-        .or(first_user)
-        .map(|t| one_line(&t, 140))
+    let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let written = crate::titles::get("claude", &id).or(named).or(summary);
+    conversation_name(custom.as_deref(), written.as_deref(), first_user.as_deref())
         // A big file whose first message we couldn't see still deserves a row.
         .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
@@ -374,7 +416,7 @@ fn pi_title(path: &Path) -> Option<String> {
                 if m.and_then(|m| m.get("role")).and_then(|r| r.as_str()) == Some("user") {
                     if let Some(t) = m.and_then(|m| m.get("content")).and_then(text_of_content) {
                         let t = readable(&t);
-                        if !t.trim().is_empty() {
+                        if !t.trim().is_empty() && !is_compaction_summary(&t) {
                             first_user = Some(t);
                         }
                     }
@@ -383,8 +425,8 @@ fn pi_title(path: &Path) -> Option<String> {
             _ => {}
         }
     }
-    name.or(first_user)
-        .map(|t| one_line(&t, 140))
+    let written = crate::titles::get("pi", &path.to_string_lossy());
+    conversation_name(name.as_deref(), written.as_deref(), first_user.as_deref())
         .or_else(|| (!whole).then(|| "Untitled conversation".to_string()))
 }
 
@@ -701,6 +743,55 @@ mod title_tests {
         let claude = "<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>src/lib.rs</command-args>";
         assert_eq!(readable(claude), "/review src/lib.rs");
         assert_eq!(readable("  Fix the flaky test  "), "Fix the flaky test");
+    }
+}
+
+#[cfg(test)]
+mod compaction_title_tests {
+    use super::*;
+
+    fn titled(dir: &str, lines: &[&str]) -> Option<String> {
+        let path = std::env::temp_dir().join(format!("luna-title-{}-{dir}.jsonl", std::process::id()));
+        std::fs::write(&path, lines.join("
+")).unwrap();
+        let t = if dir == "pi" { pi_title(&path) } else { claude_title(&path) };
+        let _ = std::fs::remove_file(&path);
+        t
+    }
+
+    #[test]
+    fn a_compaction_summary_never_names_a_conversation() {
+        let summary = "The conversation history before this point was compacted into the following summary:
+
+<summary>## Goal</summary>";
+        let claude = [
+            format!(r#"{{"type":"user","message":{{"content":[{{"type":"text","text":{}}}]}}}}"#, serde_json::json!(summary)),
+            r#"{"type":"user","message":{"content":"please carry on"}}"#.to_string(),
+        ];
+        let refs: Vec<&str> = claude.iter().map(String::as_str).collect();
+        assert_eq!(titled("claude", &refs).as_deref(), Some("please carry on"));
+        let pi = [
+            format!(r#"{{"type":"message","message":{{"role":"user","content":{}}}}}"#, serde_json::json!(summary)),
+            r#"{"type":"message","message":{"role":"user","content":"please carry on"}}"#.to_string(),
+        ];
+        let refs: Vec<&str> = pi.iter().map(String::as_str).collect();
+        assert_eq!(titled("pi", &refs).as_deref(), Some("please carry on"));
+        // the shared rule: a given name wins, a summary is skipped, else what was first said
+        assert_eq!(conversation_name(Some("Mine"), Some("Fix login flow"), Some("hello")).as_deref(), Some("Mine"));
+        assert_eq!(conversation_name(None, Some("Fix login flow"), Some("hello")).as_deref(), Some("Fix login flow"));
+        assert_eq!(conversation_name(Some(summary), None, Some("hello")).as_deref(), Some("hello"));
+        assert_eq!(conversation_name(Some("  "), None, None), None);
+        // an added agent: the name you gave, then Luna's short title, then what the agent reports
+        assert_eq!(acp_title("custom:none", "no-such-session", Some("Reported title")), "Reported title");
+        let first = Some("Could you help me check whether pi is running");
+        // just your first words: Luna's title shows
+        assert_eq!(pick_acp_title(Some("Checking Pi status"), first, Some("Could you help me check whe…")), "Checking Pi status");
+        // a name you gave inside the agent wins
+        assert_eq!(pick_acp_title(Some("Checking Pi status"), first, Some("My Pi notes")), "My Pi notes");
+        // nothing of Luna's yet (or an older entry): what the agent reports
+        assert_eq!(pick_acp_title(None, None, Some("Whatever it says")), "Whatever it says");
+        assert_eq!(pick_acp_title(Some("Checking Pi status"), None, Some("Whatever it says")), "Checking Pi status");
+        assert_eq!(acp_title("custom:none", "no-such-session", None), "Untitled conversation");
     }
 }
 

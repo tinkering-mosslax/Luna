@@ -20,6 +20,7 @@ mod sessions;
 mod talk;
 #[cfg(any(windows, test))]
 mod text;
+mod titles;
 #[cfg(any(windows, test))]
 mod sprites;
 mod updates;
@@ -544,7 +545,8 @@ async fn search_conversations(state: State<'_, SharedAgent>, query: String) -> R
         let mut found = sessions::search(&query);
         for (list, id) in asked.into_iter().filter_map(|t| t.join().ok()) {
             for c in list {
-                let title = c["title"].as_str().unwrap_or("").to_string();
+                let session = c["sessionId"].as_str().unwrap_or("");
+                let title = sessions::acp_title(&format!("custom:{id}"), session, c["title"].as_str());
                 if words.is_empty() || !sessions::matches(&title, &words) {
                     continue;
                 }
@@ -603,6 +605,9 @@ fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str
         }
         std::thread::sleep(Duration::from_millis(150));
         result = delete();
+    }
+    if result.is_ok() {
+        titles::forget(agent, id); // its short title goes with it
     }
     result
 }
