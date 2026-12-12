@@ -1,6 +1,6 @@
 [package]
 name = "luna"
-version = "0.1.13"
+version = "0.1.14"
 description = "A desktop cat that lets you chat with coding agents in your project folders"
 edition = "2021"
 
