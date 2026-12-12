@@ -81,7 +81,8 @@ The suite reports a pass only if the script exits successfully and ends with
   confirmation.
 - `widget-permissions.js` checks the permission and version summaries, consent and
   revocation, fresh consent when a widget newly requests background access, and last-error
-  cards with mocked Tauri commands.
+  cards with mocked Tauri commands. It also checks that a card's **Allow** and **Clear** are
+  buttons at the end of their line, in the same place, with **Allow** highlighted.
 - `background-worker.js` checks that the worker mounts only runnable jobs, scopes bridge
   calls to their own frames, rejects foreground actions, and detaches a revoked job.
 - `steady.js` checks that the chat stays centred on Luna at odd and even widths and

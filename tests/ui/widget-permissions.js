@@ -56,14 +56,27 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     assert(text.includes('Keeps its own file and settings · Contacts api.weather.com · Animations on Luna'), text);
     assert(text.includes('Wants to contact api.weather.com Allow'), text);
     assert(text.includes("Last error (12:03): Couldn't read Weather.md (file locked) Clear"), text);
+    // Allow and Clear are real buttons, not underlined words: Allow stands out, and both
+    // sit at the end of their line, in the same place.
+    const look = await p.evaluate(() => {
+      const content = document.querySelector('#bubble-card .card-content:not([inert])');
+      const of = (sel) => { const e = content.querySelector(sel); const r = e.getBoundingClientRect(); return { cls: e.className, right: Math.round(r.right), width: Math.round(r.width), bg: getComputedStyle(e).backgroundImage }; };
+      return { allow: of('.kind-allow > button'), clear: of('.kind-error > button'), line: Math.round(content.querySelector('.kind-allow').getBoundingClientRect().right) };
+    });
+    assert.match(look.allow.cls, /\bbtn\b.*\bprimary\b/, JSON.stringify(look));
+    assert.match(look.clear.cls, /\bbtn\b/, JSON.stringify(look));
+    assert(look.allow.bg.includes('gradient'), 'Allow has the accent fill');
+    assert.equal(look.allow.right, look.clear.right, `same place (${JSON.stringify(look)})`);
+    assert.equal(look.allow.right, look.line, 'at the end of the line');
+    console.log('PASS Allow and Clear are buttons at the end of their line, Allow highlighted');
     // an error noted while the card is on show appears at once
     await p.evaluate(() => { window.__st.errors = [{ kind: 'weather', target: 'C:\\Docs\\Weather.md', message: 'Reported just now', at: '12:04' }]; window.__emit('widget-errors-changed', null); });
     await p.locator('#bubble-card .kind-error').filter({ hasText: 'Reported just now' }).waitFor();
     console.log('PASS an error reported while its card is open shows without reopening');
-    await p.locator('#bubble-card .kind-error .link-btn').click();
+    await p.locator('#bubble-card .kind-error > button').click();
     assert(await p.locator('#bubble-card .kind-error').isHidden());
     assert.deepEqual((await st()).calls.at(-1), ['clear', 'weather', 'C:\\Docs\\Weather.md']);
-    await p.locator('#bubble-card .kind-allow .link-btn').click();
+    await p.locator('#bubble-card .kind-allow > button').click();
     await p.waitForFunction(() => !document.querySelector('#bubble-card .card-content:not([inert]) .kind-allow'));
     assert.deepEqual((await st()).calls.at(-1), ['grant', 'weather', ['api.weather.com'], false]);
     await p.getByRole('button', { name: 'Revoke internet access' }).click();
@@ -114,7 +127,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.locator('#bubble-card .card-content:not([inert]) .kind-allow').waitFor();
     text = await card();
     assert(text.includes('Wants to contact api.radar.com and keep working while Luna runs Allow'), text);
-    await p.locator('#bubble-card .card-content:not([inert]) .kind-allow .link-btn').click();
+    await p.locator('#bubble-card .card-content:not([inert]) .kind-allow > button').click();
     await p.waitForFunction(() => !document.querySelector('#bubble-card .card-content:not([inert]) .kind-allow'));
     assert.deepEqual((await st()).widgetBackground, ['radar']);
     console.log('PASS a widget newly asking to work in the background is allowed again first');

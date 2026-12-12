@@ -2288,8 +2288,10 @@
     const parts = [head, el("p", "kind-caps", capsWords(k.caps).join(" · "))];
     const pending = notAllowed(k);
     if (pending.length) {
-      const ask = el("p", "kind-allow", `Wants to contact ${pending.join(", ")}${k.caps.background ? " and keep working while Luna runs" : ""} `);
-      ask.append(button("Allow", "link-btn", async () => {
+      // (Allow and Clear are real buttons at the end of their line, in the same place)
+      const ask = el("p", "kind-allow");
+      ask.append(el("span", "", `Wants to contact ${pending.join(", ")}${k.caps.background ? " and keep working while Luna runs" : ""}`));
+      ask.append(button("Allow", "btn tiny primary", async () => {
         try { await allowSites(k.id, k.caps.network, k.caps.background === true); renderCard(true); } catch (e) { showNote(`Couldn't allow it: ${e}`); }
       }));
       parts.push(ask);
@@ -2316,8 +2318,8 @@
       if (!problem.isConnected) return;
       problem.hidden = !last;
       if (!last) return;
-      problem.textContent = `Last error (${last.at}): ${last.message} `;
-      problem.append(button("Clear", "link-btn", () => {
+      problem.replaceChildren(el("span", "", `Last error (${last.at}): ${last.message}`));
+      problem.append(button("Clear", "btn tiny", () => {
         invoke("clear_widget_error", { kind, target }).catch(() => {});
         problem.hidden = true;
       }));
