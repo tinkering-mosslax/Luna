@@ -895,7 +895,10 @@ select option { color: #1d1d22; }
 /* a widget: what it can do, sites waiting for your OK, the last thing that went wrong */
 .kind-caps, .kind-allow, .kind-error { margin: -3px 2px 0; font-size: var(--fs-small); color: var(--muted); }
 .kind-error { color: var(--danger); overflow-wrap: anywhere; }
-.kind-allow .link-btn, .kind-error .link-btn { font-size: inherit; }
+/* a site waiting for your OK, or the last error: its words, then its button at the line's end */
+.kind-allow, .kind-error { display: flex; align-items: center; gap: 10px; }
+.kind-allow > span, .kind-error > span { flex: 1; min-width: 0; }
+.kind-allow > .btn, .kind-error > .btn { flex: none; }
 .tile.needs-newer .tile-text small { color: var(--danger); }
 /* a widget that already has its one bubble: dim, and nothing happens on it */
 .tile.used { opacity: 0.42; cursor: default; }
