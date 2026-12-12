@@ -1,5 +1,9 @@
 # Luna changelog
 
+## 0.1.14
+
+- On a widget's Settings card, **Allow** (a site waiting for your OK) and **Clear** (its last error) are now buttons at the end of their line, in the same place, with **Allow** highlighted. They were easy-to-miss underlined words.
+
 ## 0.1.13
 
 - Conversations resumed from a compaction summary are titled by what you said, not by the summary text. One naming rule now serves Pi, Claude Code and agents you add.
