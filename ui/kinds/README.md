@@ -1,9 +1,9 @@
 # Kinds of bubble
 
-Every bubble in Luna's menu is either a link (a website or an app) or one of these
-kinds. Each kind is a folder here. Make a new folder, and the kind is in **Settings, Bubbles,
-Add a bubble** the next time you open it. Kinds other people share arrive as downloads
-instead (see [Sharing a kind](#sharing-a-kind)).
+A widget kind lives in its own folder. To test a manual widget in LunaV2, build a
+`.lunawidget` from a separate working copy, put it in Downloads, and choose **Settings
+→ Bubbles → Install widget file…**. See [Sharing a kind](#sharing-a-kind). The new
+in-app authoring UI is still a preview; it does not grant agents access to these folders.
 
 ```
 kinds/
@@ -16,22 +16,28 @@ kinds/
 
 The folder's name is the kind's id: lowercase letters, digits and dashes only.
 
-## Rules for agents making or changing a kind
+## Rules for making or updating a kind outside Customize
 
-You are adding or changing one bubble, not changing Luna. Follow these exactly:
+Luna's bounded Customize preview sends a single staged HTML page and a brief to
+its supported model, not this package-development directory. For the disposable
+editor test, use an unshared widget with an un-attributed label, e.g.
+`<p>Old label</p>`, before scripts and styles. Keep switches only the reviewed
+revision and doesn't rewrite its saved file.
+
+When developing or packing a widget separately, you are adding or changing one bubble, not changing Luna. Follow these exactly:
 
 1. **A new kind: one new folder.** Make a new folder here whose name isn't taken yet, and
    create files only inside it: `kind.json`, `view.html`, `icon.png`, any
    `animations/`, and any scripts, styles or pictures the page needs.
-2. **Changing a kind: only the folder you were asked to change.** Settings' **Edit
-   widget** names it. Keep its folder name (its id) and `file`, so existing bubbles and
-   their files keep working, and raise its `version`.
+2. **Changing a kind: use a separate working copy.** Keep its folder name (its id)
+   and `file`, so existing bubbles and their files keep working, and raise its
+   `version` before packing an update. Never use the installed folder as a draft.
 3. **Touch nothing else.** Don't change, move or delete any other kind's folder, this
    README, Luna's kit, her settings (`config.json` one folder up), the files bubbles keep
    in Documents\Luna, or Luna's own program or source code. If the kind seems to need
    something from Luna that the kit below doesn't offer, say so instead of changing Luna.
-4. **Check it.** The kind is listed in **Settings, Bubbles, Add a bubble** (Luna reads
-   this folder each time it opens). Tell the user its folder's name.
+4. **Check it.** Pack and test the widget against disposable data before using it
+   with a live file. Tell the user its folder name and package version.
 
 ## kind.json
 
@@ -42,12 +48,13 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
   "file": "Habits.md",
   "reminders": "checklist",
   "desktopNotices": false,
+  "bubble": false,
   "version": 1
 }
 ```
 
 - `name`: what it's called in Settings, and a new bubble's name.
-- `about`: one short line for the gallery.
+- `about`: one short line describing what this widget does.
 - `file`: the file a bubble of this kind keeps. A new bubble's file goes in Documents\Luna
   under this name, unless you choose another place. Plain text (Markdown, a list, JSON) is
   best: you, an editor and the agents can all read and change it. Each widget has one
@@ -56,7 +63,8 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
   have a time, written at their end: `(by 2026-12-05 17:00)`, `(by 2026-12-05)` or
   `(by 17:00)` (today). Luna minds those times even while the bubble is closed: she says
   so an hour before; from ten minutes before she leaps at your pointer and swats at it
-  until it's ticked off; and she shows "Due" over her head until it's done. Luna reads
+  until it's ticked off; and she shows "Due" over her head until it's done (your widget can
+  say that itself: see [Messages over Luna's head](#messages-over-lunas-head)). Luna reads
   only these written forms; a page that accepts times as people say them ("by friday
   5pm") turns them into these forms itself. A to-do can repeat, written before its time: `(every day)`, `(every weekday)`, `(every week)` or
   `(every month)`. Ticked, Luna notes the day (`(every day, done 2026-12-01)`) and brings
@@ -65,6 +73,8 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
 - `desktopNotices` (optional, Windows): `true` lets a separate program of yours tell Luna
   something for this kind's bubbles while they're closed (see [Notices while it's
   closed](#notices-while-its-closed)).
+- `bubble` (optional, Windows): `true` lets the widget put short messages of its own over
+  Luna's head (see [Messages over Luna's head](#messages-over-lunas-head)).
 - `preload` (optional): `true` to let Luna load the page out of sight before its bubble
   is chosen (when her bubble is first prepared and each time her menu comes out), so it
   opens with its content drawn. Its file is read while the page loads. The page must call
@@ -76,12 +86,13 @@ You are adding or changing one bubble, not changing Luna. Follow these exactly:
 - `network` (optional): up to eight exact HTTPS domain names, for example
   `["api.example.com"]`. Settings shows these before **Allow and add**. People can
   review or revoke access on the widget's card. Subdomains need separate entries.
-- `background` (optional, with `network`): a page in its folder, such as `"worker.html"`,
+- `background` (optional): a page in its folder, such as `"worker.html"`,
   that keeps working while Luna runs, even with the bubble closed (see [Working while
-  it's closed](#working-while-its-closed)). It's allowed together with the sites.
+  it's closed](#working-while-its-closed)). It's allowed together with any `network` sites.
+  (Older Lunas run it only if it names at least one site.)
 - `version`: a whole number, 1 or more. Raise it whenever you change the kind: a download
-  with a higher version shows **Update** in **Add a bubble**. Luna never changes kinds on her
-  own, and app updates never replace kind files.
+  with a higher version offers **Update** on the installed widget's card in Settings.
+  Luna never changes kinds on her own, and app updates never replace kind files.
 
 ## view.html
 
@@ -111,11 +122,13 @@ her kit:
 | `luna.desktopNotices` | `true` if Luna shows notices left for this bubble while it's closed (see [Notices while it's closed](#notices-while-its-closed)) |
 | `await luna.fetch(url)` | GET a text reply from an approved public HTTPS site while open. Returns `{ status, ok, contentType, url, text, json() }`. No credentials, custom ports, redirects, cookies, custom headers or request bodies. Max 4 MiB and 60 requests a minute per widget. Only while the bubble is open on screen. |
 | `luna.openLink(url)` | Open an HTTP(S) article in the default browser directly from a click. |
+| `luna.open()` | Open the original website or app attached to this widget. Requires a click in the live page; does nothing in Preview. |
 | `luna.reportError(message)` | Show a short diagnostic on this bubble's Settings card. Don't include secrets or full URLs. |
 | `luna.version` | Luna's host version, available after the initial host handshake. |
 | `luna.background(fn)` | a background page only: `fn()` each time Luna gives it a moment to work, every 10 seconds or so |
 | `luna.cache.write(name, text)`, `.read(name)`, `.list(folder)`, `.fetch(url, name)` | a background page only: its own files beside the widget (see [Working while it's closed](#working-while-its-closed)) |
 | `await luna.notify(notices)` | a background page only: replace its bubble's desktop notices (with `desktopNotices`) |
+| `await luna.bubble.set(message)`, `await luna.bubble.clear(id)` | show, change or clear a short message of this widget's own over Luna's head (with `bubble`: see [Messages over Luna's head](#messages-over-lunas-head)) |
 | `await luna.poof(el)` | deleting: `el` goes up in a puff of her pixel dust and its space closes up (then take it out) |
 | `luna.menu(at, items)` | a small menu at the pointer (`at`: a right-click's event) or under a button (`at`: the element); items `{ label, act, danger }`, a danger one (deleting) in red. Arrow keys move through actions; Esc closes the menu and returns focus to its opener. |
 
@@ -126,6 +139,41 @@ pictures) in the page or in its folder; refer to files beside it by name (`pic.p
 
 Keep it like the rest of Luna: few words, no emojis, her colours only, and calm motion that
 means something.
+
+## Working with a website
+
+A package can declare `"site": { "home": "https://example.com/", "script": "bridge.js" }`.
+Use an HTTPS origin with no credentials or custom port, and a UTF-8 script inside the
+package (at most 256 KiB). A site-only package can set `"file": ""`; its target is a URL,
+not a data file. The signed-in **site** grant is distinct from `network`, which may permit
+credential-free requests and image display. The package owns its view, controls and
+site-specific script; Luna owns consent, the website window and message delivery.
+The website signs the user in inside WebView2. Widgets using the same origin may
+share that website session, not each other's bridge or grant. This does not grant
+access to Google APIs or turn cookies into API credentials.
+
+After consent, Luna can warm a website window using its WebView2 profile. It injects the
+bridge only in the top-level page at the declared origin. The script defines
+`window.__luna.receive(message)` and can call the injected `luna.report(state)` and
+`luna.icon(png)`. Support `{action: "report", force: true}` to return a fresh state.
+The sandboxed widget page subscribes with `luna.site.state(fn)` and sends bounded JSON with
+`luna.site.send(message)` while it is open. `luna.open()` shows the full website from
+a click. `luna.site.signOut()` requires a click and tries only cookies applicable to
+the site's page; it does not clear unrelated browsing data. A bridge can act on the
+signed-in page, so only grant access to packages you trust.
+An allowed site widget can optionally register `luna.site.account(fn)` for the Account
+button beside Widget Settings. Pass `null` to hide it. Only the active widget body
+gets the button; its callback opens the widget's account UI and grants no new access.
+Keep sign-out as a separate, confirmed action.
+
+Declare `fitContent: true` for height to follow the page until the user resizes it.
+Declare boolean `options` as `{id, label, default}` entries. Read `luna.options` and
+subscribe with `luna.optionsChanged(fn)`; choices are stored on the bubble.
+
+Revoking the site grant closes the site window. Installing a replacement package requires
+site permission again. Customize cannot change the site declaration. Preview never runs
+the signed-in bridge, and keeping a package revision with signed-in access requires
+review and consent.
 
 ## Animations
 
@@ -163,10 +211,15 @@ The bubble's page runs only while it's open. A widget that must keep something c
 ```
 
 People allow it together with the sites: **Allow and add** says the widget keeps working
-while Luna runs. Luna then keeps that page running out of sight, with her kit, while she
-runs and the bubble is on her (not taken off). Revoking the sites, removing the bubble or
-deleting the widget stops it; an update restarts it, and an update that newly adds a
-background page asks again before it runs.
+while Luna runs. A page that contacts no sites can leave `network` out. Luna then keeps
+that page running out of sight, with her kit, while she
+runs and the bubble is on her (not taken off). Revoking the sites (or **Stop background
+work**, when there are none), removing the bubble or deleting the widget stops it; an update restarts it, and an update that newly adds a
+background page says so and asks with **Allow and update**.
+
+One press updates and allows: the button reads **Allow and update** when the new version
+needs a yes (its website again, since its script may have changed, or anything newly asked
+for, which the card lists first). Access someone turned off stays off after an update.
 
 The page may use `luna.read`, `luna.write`, `luna.preferences`, `luna.fetch` (the allowed
 sites; the same 60 requests a minute as the open page) and `luna.reportError`, and
@@ -185,8 +238,52 @@ these, which only a background page has:
   although the widget's own files of the same name come first.
 - `luna.notify(notices)`: with `desktopNotices`, replace the bubble's notices with this
   list, in the form below (without the `version` wrapper).
+- `luna.bubble`: with `bubble`, messages over Luna's head (next).
 
 It can't speak, hop, open links or show menus: nothing on it is seen.
+
+## Messages over Luna's head
+
+With `"bubble": true` in `kind.json`, a widget can keep a short message in the bubble
+above Luna: "Due", "3 new", "Rain at 5". It stays while the widget is closed. For news said
+once, use a notice instead (below).
+
+```js
+await luna.bubble.set({
+  id: "due",                 // yours: the same id changes the message
+  text: "Due",               // in the bubble
+  detail: "Renew passport was due at 5pm",  // said in its place with the pointer on it
+  stayOnHover: true,
+  clear: "widget",
+});
+await luna.bubble.clear("due");   // or clear() for all of this widget's
+```
+
+- `id`: lowercase letters, digits and dashes, at most 40, not beginning with `luna-`.
+- `text`: at most 24 characters. `detail` (optional): at most 120; without it, pointing at
+  the bubble says `text` again. Both are plain text on one line: markup shows as typed.
+- `stayOnHover` (`true` unless you say `false`): whether it stays with the pointer on Luna
+  and her menu out. If it stays, her menu keeps clear of it. If not, it comes back when the
+  pointer leaves.
+- `clear`, when it goes:
+  - `"widget"` (the default): only when the widget clears it. It's out of sight while the
+    widget is open, and back when it closes if you haven't cleared it.
+  - `"open"`: when the widget is opened.
+  - `{ after: 60 }`: after that many seconds, up to a day. Setting it again starts over.
+- Clicking the message opens the widget.
+- A widget has at most three at once, and at most 20 changes in 10 seconds. Luna shows one
+  at a time: the newest whose widget isn't open. A request for your OK, a reply and the
+  dots of a working chat come first, and it returns after them.
+- You can only change or clear your own. Luna knows which widget is asking.
+- They go when the bubble is archived or deleted, or its background page isn't allowed to
+  run. Luna forgets them when she quits: set them again from your background page's first
+  run. A call that's refused rejects with the reason, so `catch` it.
+- To support older Lunas too, check `luna.bubble` exists.
+
+The bubble's page can set messages while it's open; to do it while it's closed, use a
+[background page](#working-while-its-closed). A `reminders: "checklist"` widget with
+`bubble` and an allowed background page says "Due" itself, and Luna leaves that to it. She
+still says it for every other checklist, and still does the rest of `reminders`.
 
 ## Notices while it's closed
 
@@ -234,13 +331,11 @@ it needs `kind.json` with a `version` and `view.html`, at most 64 files and 4 MB
 Inside, the file is JSON: `{ "luna": 1, "id": "your-kind", "files": { "kind.json": "<base64>", ... } }`.
 `luna` is the format's version, the key Luna looks for.
 
-Whoever downloads it needs to know nothing about this folder. Their browser saves the file
-in Downloads; while **Settings, Bubbles, Add a bubble** is open, Luna lists it there, by name,
-marked **New** (the mark fades once hovered). **Add** installs it into this folder, adds the
-bubble, and moves the download to the Recycle Bin, so one copy remains. A later download
-with a higher `version` shows **Update** and replaces the kind's folder; the files its
-bubbles keep stay at their existing paths, including files saved inside the widget folder.
-If the package tries to supply a file at a saved file's path, Luna rejects the update.
-If a download changes after Luna shows it, Add or Update waits for you to choose again.
-A download Luna can't read, or one
-whose files would land outside its own folder, never appears.
+Put the `.lunawidget` directly in Downloads. Choose **+ → Install
+Widget File…** and select it. Picking only inspects the file; **Add** installs the
+widget and adds its bubble, then recycles the download. A later download with a
+higher `version` offers **Update** at the top of the Widget Library and in the widget's card. The files its
+bubbles keep stay at their existing paths, including saved files inside the widget
+folder. A package that conflicts with a saved file is rejected. If the download's
+fingerprint changes after selection, choose it again. Invalid packages cannot be
+installed.

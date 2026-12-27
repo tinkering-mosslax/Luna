@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grant-widget-site"
+description = "Enables the grant_widget_site command without any pre-configured scope."
+commands.allow = ["grant_widget_site"]
+
+[[permission]]
+identifier = "deny-grant-widget-site"
+description = "Denies the grant_widget_site command without any pre-configured scope."
+commands.deny = ["grant_widget_site"]

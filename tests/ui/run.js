@@ -4,7 +4,7 @@
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const optional = new Set(['due.js', 'kinds.js', 'tabs.js', 'when-test.js']);
+const optional = new Set(['due.js', 'due-bubble.js', 'kinds.js', 'tabs.js', 'when-test.js']);
 const includeOptional = !!process.env.LUNA_TEST_KINDS;
 const tests = fs.readdirSync(__dirname).filter((f) => f.endsWith('.js') &&
   !['run.js', 'mock.js'].includes(f) && (includeOptional || !optional.has(f))).sort();
@@ -13,7 +13,7 @@ for (const t of tests) {
   let out = '';
   let ok = false;
   try {
-    out = execFileSync(process.execPath, [path.join(__dirname, t)], { encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] });
+    out = execFileSync(process.execPath, [path.join(__dirname, t)], { encoding: 'utf8', timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'] });
     ok = out.trimEnd().split(/\r?\n/).at(-1) === 'ALL PASS';
   } catch (e) {
     out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n');

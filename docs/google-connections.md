@@ -1,0 +1,30 @@
+# Google connections: backend scope
+
+**Status: offline request and permission tests only.** Luna does not yet open a Google sign-in flow, store Google credentials, send any of these requests, or expose an authenticated Google command to widgets. This work does not build an inbox, agenda, tasks view, or file browser. The widget authoring feature owns widget code; Luna's native host owns credentials, grants, provider requests, confirmation and revocation.
+
+## Match the widget boundary, not the sign-in mechanism
+
+Like [YouTube Music](../ui/kinds/README.md#working-with-a-website), any future Calendar, Gmail, Tasks or Drive widget is a separate optional package. The package owns its display and interaction; Luna owns the approval UI, the caller identity and the capability it grants. Installing, updating or opening a package does not connect a Google account or expand its grant.
+
+Music uses a Google website session in Luna's WebView. Google API widgets must not reuse those cookies or read them from the WebView. They use separately consented, host-owned OAuth connections. The first live backend slice is read-only, with a separate grant and disconnect path for each service; the write routes below are offline design tests, not part of that slice. No widgets need to ship with the backend.
+
+## Operation contracts tested so far
+
+| Connection | What a permitted view can read or filter | What requires a separate trusted action |
+| --- | --- | --- |
+| Google Calendar | One approved owned calendar per widget, with a date window for event reads. The same calendar can be approved independently for two widgets. | Create/edit/delete event operation admission. Calendar writes keep their existing unknown-outcome and conflict checks. No live event payload or conditional-write transport here yet. |
+| Gmail | Recent inbox message IDs or Gmail's Unread, Important, and Starred labels; sender and subject metadata. The inbox view does not request message bodies. | Read the plain body of a selected message (first slice is top-level content only), apply/remove an existing supported label, or create a sender-to-label filter. These operations require their corresponding OAuth scope and Luna grant. No forward, send, automatic training/AI transfer, delete, full-text search or attachment access. |
+| Google Tasks | Tasks in a chosen list, optionally including completed tasks. The result includes title/status/due metadata that widgets can filter without modifying Google. | Create, rename, complete/reopen or delete a task in the chosen list. No account-wide edits or bulk actions. |
+| Google Drive | Metadata for a file explicitly chosen by the user. A future widget can filter the metadata of its approved files, not search the entire Drive. | Download an approved file, export text where supported, or rename it. Use `drive.file`; no arbitrary Drive search, sharing changes or permanent delete. |
+
+These are **starting operation lists, not parity with the Google websites**. Add provider actions individually with a purpose, a narrow endpoint and OAuth scope, a grant, and tests. Do not add a raw authenticated fetch API as a shortcut. A filter inside a widget should normally be a read operation; creating a rule in Gmail changes the account and is different. Chat, agents, drafts, previews and arbitrary widget code have no direct authority to use these connections. An update to a widget must not silently expand its access.
+
+## Boundaries and remaining live work
+
+- [`calendar/`](../src-tauri/src/calendar/) exercises the original sign-in state model, calendar grant, sync and endpoint construction. The grant now supports independent widgets on the same calendar. [`google_connections/`](../src-tauri/src/google_connections/) exercises account/service separation, grants, and request shapes for Gmail, Tasks and Drive. Both are included only in Rust test builds. Neither changes `luna.fetch`.
+- The future native host must establish the Google account identity and actual scopes, resolve the user's selected calendar/list/file, and resolve the caller independently of any widget-provided IDs. Trusted confirmation must bind to the exact operation and parameters. Revoke checks belong immediately before dispatch and before delivery; cancelling a grant cannot undo an already-sent operation.
+- Before live testing, implement the Google Desktop OAuth flow and OS-backed credential handling, with service-specific credential slots, endpoint allowlists, timeouts, no arbitrary redirect or authorization headers, and redaction. Explicitly verify independent disconnect when using different accounts/services; do not assume separate buttons guarantee separate Google revocation. Private data, bodies and file contents must stay out of authoring agents, general Chat, telemetry and ordinary logs. Verify agent isolation before live credentials or private data are exposed alongside authoring.
+- Live transport also needs response validation/projection, bounded reads and pagination, write preconditions or reconciliation where supported, and no blind retries for writes of unknown outcome. `drive.file` requires the real user file-selection flow; the offline selected ID is not proof that Google Picker or consent works. Calendar/list selection must not silently broaden Google scopes.
+- Verify the live path with disposable provider accounts/resources and remove the test grants and credentials afterwards. No production OAuth setup, live sign-in or widget was created by this offline batch.
+
+References: [Calendar plan](calendar-integration.md), [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes), [Gmail message list and label filtering](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list), [Gmail filters](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.filters/create), [Google Tasks scopes](https://developers.google.com/workspace/tasks/auth), [Drive per-file scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).

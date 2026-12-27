@@ -20,6 +20,76 @@ version consistent; `npm ci` installs that version.
 The suite reports a pass only if the script exits successfully and ends with
 `ALL PASS`. Run an individual script for the full error if the summary is not enough.
 
+- `field-light.js` checks that the Chat message box and agent setup typing fields
+  have the same single focus rim, glow, and fill in both themes. It also checks
+  blur, keyboard focus, reduced motion, and a visible outline in forced colors.
+  It measures Send/Stop and their glyphs in the idle, one-line, multiline narrow,
+  working, and attachment-only composer states. Browser screenshots do not
+  verify the rendering in WebView2.
+- `widget-draft.js` exercises the shared Chat surface in widget workspaces in
+  both themes and anchor directions. It covers compact naming, resolved Website
+  intake, connected-agent roster updates (including unavailable connections),
+  context, no commands offered, fresh/reopened chats, shared Chat list rows, the clean-Back
+  versus preserved-outside lifecycle, no history entry from naming alone, guided empty
+  intake, sandboxed preview, reset feedback, explicit permission approval, separate
+  **New Chat**/**Chats** Settings choices, and keeping ordinary Chat's unsent text
+  separate even when a Customize selection fails.
+  `bubbles.js` covers App and Website intake and reviewed settings changes;
+  `kinds.js` checks To-do's shared geometry and that its saved data is unchanged.
+  These are browser tests with a host double, not native or agent isolation proof.
+- `widget-menu.js` checks the standalone Luna-styled action popup in both themes: one page
+  reused for every bubble, moving between them (also during its exit), compositor-only
+  motion, nothing drawn between openings, the inline delete confirmation, keyboard focus,
+  once-only choices and Reduced Motion. Native outside presses and popup z-order still need
+  Windows checks.
+- `customize-chat.js` covers Customize for a widget on Luna: previews of a new name and of a
+  card, Context before and after a reply, words kept when a message is refused, and
+  reopening the chat from **Chats**.
+- `chat-places.js` checks that local chat lists and unread dots do not cross
+  Main Chat, Customize and New Widget. Desktop Reply, working dots, and the
+  named global unread list route to the exact destination, not to an archived
+  widget, deleted draft or unrelated transcript.
+- `surface-consistency.js` opens every page on the glass (Chat, Chat With, Luna
+  Settings, a widget, Widget Settings, its Chats and conversation, New Widget's pages)
+  in both themes and checks they share one top edge and shade, Back, title, header
+  height, and Luna Settings' section margins. `SURFACE_SHOTS=1` saves each page.
+- `send-motion.js` checks that Reduced Motion's typing dots stand still across 30 frames,
+  and samples every frame of a short send, a long send (the composer
+  shrinking), the typing dots and a reply as it wraps: rows glide together without a
+  jump, a reversal or scrolling past the end, the sent message appears from
+  transparent, and Reduced Motion moves nothing. The reply also crosses the
+  classic-scrollbar threshold without moving either edge of the user's bubble.
+- `page-motion.js` photographs transitions in Main Chat, widget Settings and Chats,
+  and New Widget, frozen every 20 ms of the crossfade in both themes. It checks
+  for flashes and dimming, including Back when selecting a different or already
+  current Open Chats row, and checks that the composer gets focus. Reduced Motion
+  must swap without a crossfade.
+- `chat-follow.js` checks autofocus, New Chat draft clearing, follow-at-latest behavior,
+  stable reading position, unread controls that stay visible during a live jump until
+  arrival, keyboard focus after the jump, Reduced Motion, and composer sizing across
+  restored drafts and width changes. A 400-message conversation starts with 80 mounted
+  rows, loads earlier rows in place, and sheds those offscreen rows on return to latest.
+  The widget-draft test also switches between two Customize conversations with separate
+  unsent drafts. Windows placement, blur and activation still require the native app. `widget-draft.js` and `sink.js` check that
+  closing holds the current dimensions and does not open the row before dismissal.
+- `slash.js` checks that reopening `/model` in an existing Pi chat requests the
+  agent's changed catalog, filtering choices does not make more requests, and keyboard
+  movement through a long catalog scrolls just the options under the pinned header.
+  It also checks that the command list is inert during exit and can reopen if you keep typing.
+- `settings-more.js` checks that agent controls are absent from global Settings,
+  available under **Chat with → Agent**, accept a custom agent configuration, and
+  save the idle timeout there. It also checks that connected presets move behind
+  unconnected ones and that an agent pill's context menu can cancel or disconnect.
+  It also checks that repeated right-clicks and switching across three agents reuse
+  the open panel. `bubbles.js` checks a held press on a second Library menu trigger,
+  transparent Add App card styling, shared Music and settings dimensions, the hidden
+  Settings button while inside Settings, and reviewed Music and launch-card changes.
+  `player-size.js` checks that two site widgets don't
+  share drag sizes with each other or Chat.
+  `order-sync.js` checks that an archive snapshot from the native shell refreshes
+  an already open Settings panel even when the order did not change.
+- `terminal-history.js` checks an empty Projects list, adding a linked checkout, opening its
+  terminal conversation, and restoring a chat without registering a project.
 - `open-chats.js` checks switching, chat-specific actions, work continuing in the
   background, project removal, the list staying visible when empty, and reopening after
   removing the current chat and leaving via Back or an outside click. It also checks
@@ -27,6 +97,14 @@ The suite reports a pass only if the script exits successfully and ends with
   and that a delayed project lookup cannot select a worktree from the previous project.
   It checks that saved Open chats titles survive agent/worktree switches and that a
   superseded metadata lookup can't replace them.
+- `park.js` checks, with and without Reduced Motion, that the page is parked
+  (transparent, no state classes, nothing animating, that frame drawn) whenever it asks
+  to hide the chat window, and that reopening while it parks keeps the new opening.
+- `pill-open.js` checks that a status pill (`working:N`, `reply:N`) for the chat already
+  on screen keeps its rows, replays no row entrances and starts its entrance within a
+  frame of the Chat bubble; that a whole transcript (`reset`) never replays row
+  entrances; and that new replies still animate. Native IPC cost is covered by the Rust
+  test that a notice for the chat on screen sends no `reset` or transcript.
 - `reply.js` checks exact timed replies, single and multiple lingering replies, stale
   targets, and cold and prewarmed views. It also checks that drafts and attachments
   stay with their chat and that Settings does not report a transcript as read. It delays a Reply request to check that a newer showing can open the same
@@ -53,36 +131,52 @@ The suite reports a pass only if the script exits successfully and ends with
   centering, a shared centre (no sideways step) for dots, labels and previews in every
   changeover frame, pointer coverage and space for both labels during the native changeover;
   actual Windows hover, timing feel and announcement clicks still need a desktop check.
-- `music-volume.js` exercises the real site bridge on a synthetic page. It checks that
-  a site's volume write is blocked immediately, before an event can repair it, and
-  checks new playback and media replacement. It also checks reload and restart using
-  a persistent Chromium profile, not live YouTube Music or WebView2.
-- `music-timing.js` tests the real injected bridge against simulated media events, and the
-  bubble clock with a controlled Chromium clock. It checks buffering, playback rate, small
-  position corrections, stale reports, and paused seeks. It also simulates both orders
-  of a track change: the new title before timing and the new timing before the title.
-  It does not contact YouTube or verify that the live player exposes the same interface.
+- `site-widget.js` uses a synthetic package to exercise Luna's site-consent screen,
+  scoped state and actions, optional header Account placement and routing, options,
+  fit sizing, the full-page handoff, and installation for an existing migrated bubble.
+  The standalone YouTube Music project's tests exercise its own clock, native Like
+  handoff and site-side updates, volume and title layout without live media or WebView2.
 - `search.js` checks the solid search surface and that choosing a result closes the
-  picker and shows the destination.
+  picker and shows the destination. In Project, Worktree, and Conversation it verifies
+  that wheel scrolling stays inside the menu even at the boundary and that scrolling
+  the picker dismisses the menu. It also checks that the Conversation search header
+  stays put and does not obscure the option highlighted with the keyboard. It checks
+  that a dismissed dropdown is inert during its exit, reopens without a stale layer, and
+  closes immediately with Reduced Motion. Local and cross-project results match
+  titles only, even when a synthetic host result contains a transcript snippet.
+- `find.js` exercises Ctrl+F against a 420-row transcript with only the tail mounted.
+  It checks the top-right bar floats without resizing or moving the transcript, that matches are highlighted in
+  real chat bubbles (older ones in a temporary slice, without mounting the live history),
+  literal case-insensitive matches, next/previous, live edits, no matches, Escape,
+  draft preservation, staying at the last match when the query is cleared or Esc is
+  pressed (including carrying an older match into the transcript at the same height,
+  mounting only the rows around it, reading on downward, a reply arriving meanwhile,
+  and Jump to latest restoring the tail), query clearing on a transcript switch, and absence
+  of host searches or sends. Chromium does not verify the Windows accelerator handoff.
 - `theme.js` checks the contrast of secondary labels and destructive actions over
   representative light and dark surfaces; it does not measure live desktop backgrounds.
-- `bubbles.js` checks Settings → Bubbles: Chat and Settings survive legacy hidden
-  settings and remain after removing all six optional bubbles; a local widget has a
-  fallback icon distinct from App; App validation rejects a typo without saving and saves
-  a resolved shortcut. It covers website and app customization entry, the one grid
-  (active, then dimmed removed tiles in one fixed shade, then Add), clearing the
-  selection, the project picker closing on scroll, Remove gliding the same tile into the
-  dimmed group without dust, Restore and the six-slot cap, and two-step deletion for
-  removed shortcuts and gallery widgets. Right-clicking an active bubble offers its own
-  change (Edit widget, Customize website… or Customize app…, whose Back returns to it) and
-  Remove; right-clicking Chat shows its card. Action menus open by right-click, **⋯** or
-  Shift+F10, move by arrow keys, close with Escape returning focus, keep the card's
-  height and scroll position, and stay centered and still between actions and
-  confirmation.
+- `bubbles.js` checks dedicated add forms, shared Widget Settings and editable Music and launch cards, explicit app launch, adding a package,
+  archive and restore in the Widget Library, and explicit deletion without affecting
+  other entries. `six.js` checks the limit and the Settings fallback to Widget Library
+  in the browser; Rust checks native slot ordering below and at capacity. Neither test
+  is a hands-on native launcher check.
 - `widget-permissions.js` checks the permission and version summaries, consent and
   revocation, fresh consent when a widget newly requests background access, and last-error
   cards with mocked Tauri commands. It also checks that a card's **Allow** and **Clear** are
   buttons at the end of their line, in the same place, with **Allow** highlighted.
+- `open-paths.js` opens the bubble every way there is after every kind of chat, counts what each
+  waits for from Luna, and checks a chat's transcript comes once and is shown whole.
+  It also checks that Tab shows button focus without an opening highlight, an ordinary
+  widget page starts loading after the entrance begins, and an auto-fit widget's view
+  and Settings reopen at its measured height. `opening.js` samples the entire
+  reopen animation after a change of side: it must start on the new side and stay
+  visible at one resting height. These browser checks do not see the native launcher.
+- `quiet.js` counts how often the screen is redrawn while a chat is open: never when idle,
+  and on one beat of 30 a second while it works; the dot of **Working** never jumps.
+- `widget-bubble.js` checks that a widget's page and background page set and clear messages
+  over Luna's head only as themselves, and that Luna hears which widget is on screen.
+  `due-bubble.js` (needs `LUNA_TEST_KINDS`) checks when the To-do list says **Due**. How
+  Luna picks and draws a message is in the Rust tests; hovering needs the Windows app.
 - `background-worker.js` checks that the worker mounts only runnable jobs, scopes bridge
   calls to their own frames, rejects foreground actions, and detaches a revoked job.
 - `steady.js` checks that the chat stays centred on Luna at odd and even widths and
@@ -95,22 +189,14 @@ The suite reports a pass only if the script exits successfully and ends with
   opted-in frames stop polling when closed; and that a `preload` widget starts its read
   before mount, loads hidden without polling, opens in place, and survives another panel.
   The fixture is not
-  part of the app payload. The optional kind suite checks the project picker and that a
-  new widget chat does not inherit draft attachments.
-- The core suite runs without a To-do package. Set `LUNA_TEST_KINDS` to the folder containing the standalone `todo/` package to also run `kinds.js`, `due.js`, `tabs.js`, and `when-test.js`. A supplied but incomplete fixture fails rather than silently skipping. Rust reminder tests cover the host's checklist timing regardless of whether To-do is present.
-- Gallery deletion in `bubbles.js` checks confirmation, a failed recycle that leaves
-  the widget and bubbles in place, and successful deletion without removing unrelated
-  shortcuts. The filesystem behavior is covered separately in `kinds.rs`.
-- `downloads.js` checks widget downloads in **Add a bubble**: a download is listed by name
-  from the gallery's first frame, marked **New**; hovering fades the mark in place and it
-  stays seen; one arriving while the gallery is open slides in while a frame recording
-  shows no tile or card height moving more than 12 px a frame; one that goes fades out;
-  a newer copy shows **Update** in the gallery and on an open bubble card without
-  stealing focus. An update that adds permissions refreshes the open card's consent prompt.
-  Replacing the selected package before Add or Update refreshes the
-  selection without installing it. Removing a bubble after reopening Settings moves it to the faded
-  list exactly once, even when the details card survived the reload. **Add** installs a
-  download before adding its bubble, the card crossfading to it.
+  part of the app payload.
+- The core suite runs without a To-do package. Set `LUNA_TEST_KINDS` to the folder
+  containing standalone `todo/` to also run `kinds.js`, `due.js`, `tabs.js`, and
+  `when-test.js`. A supplied but incomplete fixture fails rather than silently skipping.
+- `downloads.js` checks individual file selection, cancellation, explicit install
+  after confirmation, installing before adding a bubble, and declining a changed
+  fingerprint. It also covers incoming updates, new permission prompts, focus staying
+  on the current card, and archiving after reopening Settings.
 - `pack-widget.js` checks `tools/pack-widget.js`: format 1, the folder name as id, every
   file (subfolders too) in base64 without hidden files, and refusal of folders that aren't
   widgets. It needs no browser; `kind_package.rs`'s Rust tests check the reading side.
@@ -140,10 +226,11 @@ The suite reports a pass only if the script exits successfully and ends with
 - `first-motion.js` simulates delayed window visibility on repeated fresh loads. It checks
   that Chat, Settings and widgets start exactly one entrance after visibility, even with
   a duplicate open request, and that reduced motion skips opening and closing animations.
-  A simulated 325 ms main-thread stall checks that the transform/opacity animations
-  advance without a JavaScript frame clock on both first open and reopen. Reopening
-  still waits for visibility, and both use the nominal 700 ms entrance. This does not
-  measure native Windows paint timing.
+  A simulated slow renderer checks that the entrance starts on its first visible frame
+  rather than waiting through several slow frames. A separate 325 ms main-thread stall
+  checks that the transform/opacity animations advance without a JavaScript frame clock
+  on both first open and reopen. Reopening still waits for visibility, and both use the
+  nominal 700 ms entrance. This does not measure native Windows paint timing.
 - `opening.js` checks opening: a reopen after Luna moved lays out on her new side from
   its first frame (no fade across, no jump). Settings and widgets open from what Luna sends,
   without waiting. The same panel asked for twice at once is prepared and popped once.
@@ -156,7 +243,7 @@ The suite reports a pass only if the script exits successfully and ends with
   using a mocked checklist, including inserting timed and untimed tasks in custom
   tabs. It also checks shared columns with mixed and wrapped rows, pointer tracking,
   immediate grip hiding on release, drag cancellation, keyboard moves, menu focus and
-  focus return, row glides and reduced motion in light and dark. It also checks Undo
+  focus return, menu dismissal on wheel scrolling, row glides and reduced motion in light and dark. It also checks Undo
   restores an open recurring task, keeps a newer addition, and restores a done task
   without unchecking it.
 

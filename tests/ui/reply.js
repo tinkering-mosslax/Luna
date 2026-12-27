@@ -29,6 +29,9 @@ const setup = `
       return snapshot(args.chat);
     }
     if (cmd === 'mark_read' && args.chat != null) chats[args.chat - 1].unread = false;
+    if (cmd === 'send_message' && flags.has('sendMotion')) {
+      window.__emit('chat', { kind: 'item', chat: args.chat, item: { id: 90, role: 'user', text: args.text } });
+    }
   } };
 `;
 
@@ -55,6 +58,27 @@ const setup = `
     const attached = () => p.locator('#attachments .file-chip').allTextContents();
     const drop = paths => p.evaluate(paths => window.__emit('tauri://drag-drop', { paths }), paths);
 
+    // Type through the focused element on the first live frame of ordinary Chat.
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await p.emulateMedia({ reducedMotion });
+      await p.goto('https://luna.test/chat.html?warm&sendMotion');
+      await p.waitForFunction(() => window.__ready);
+      await emit('chat', 1);
+      await p.waitForSelector('#bubble.live', { state: 'attached' });
+      assert.equal(await input.evaluate(e => document.activeElement === e), true);
+      await p.keyboard.type('Typed without clicking');
+      assert.equal(await input.inputValue(), 'Typed without clicking');
+      await p.keyboard.press('Enter');
+      const sent = p.locator('#messages [data-id="90"]');
+      await sent.waitFor({ state: 'attached' });
+      assert.equal(await sent.textContent(), 'Typed without clicking');
+      const rises = (row) => row.evaluate(e => e.getAnimations().some(a => a.id === 'row-fade'));
+      assert.equal(await rises(sent), reducedMotion !== 'reduce', 'a live send rises with the conversation, unless Reduced Motion');
+      await p.evaluate(() => window.__emit('chat', { kind: 'item', chat: 1, item: { id: 90, role: 'user', text: 'Edited send' } }));
+      assert.equal(await rises(p.locator('#messages [data-id="90"]')), false, 'updates never replay the send');
+    }
+    console.log('PASS prewarmed Chat takes keyboard input without a click; live sends animate once, respecting Reduced Motion');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
     await p.goto('https://luna.test/chat.html');
     await transcript(1);
     assert.deepEqual(await targets('show_chat'), []);

@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+<head>
+<title>Site fixture</title>
+<style>
+  html, body { height: auto; }
+  #extra { height: 0; overflow: hidden; }
+  #extra.tall { height: 160px; }
+</style>
+</head>
+<body>
+<!-- A synthetic website widget (not YouTube Music): shows what its site script reports,
+     sends messages to it, and grows on demand so the host's fit can be checked. -->
+<p id="state">no state</p>
+<p id="options">no options</p>
+<button id="play">Play</button>
+<button id="signout">Sign out</button>
+<button id="full">Full page</button>
+<button id="grow">Grow</button>
+<div id="extra"></div>
+<script>
+  const show = () => { document.getElementById('options').textContent = JSON.stringify(luna.options); };
+  const state = document.getElementById('state');
+  luna.site.state((s) => {
+    state.textContent = s ? s.title : 'no state';
+    luna.site.account(s?.signedIn ? () => { state.dataset.account = 'opened'; } : null);
+    show();
+  });
+  luna.optionsChanged(show);
+  document.getElementById('play').addEventListener('click', () => luna.site.send({ action: 'play', value: 1 }).then(
+    () => { document.getElementById('state').dataset.sent = 'ok'; },
+    (e) => { document.getElementById('state').dataset.sent = String(e.message); }));
+  document.getElementById('signout').addEventListener('click', () => luna.site.signOut());
+  document.getElementById('full').addEventListener('click', () => luna.open());
+  document.getElementById('grow').addEventListener('click', () => document.getElementById('extra').classList.toggle('tall'));
+  luna.ready();
+</script>
+</body>
+</html>

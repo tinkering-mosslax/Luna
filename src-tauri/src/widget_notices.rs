@@ -72,17 +72,23 @@ pub fn start(app: &tauri::AppHandle) {
         let mut initial = true;
         let mut queue = VecDeque::<((String, String), Notice)>::new();
         let mut next = Instant::now();
+        let mut active = HashSet::new();
+        let mut known = None::<(Vec<crate::config::Shortcut>, Instant)>;
         loop {
             let now = chrono::Utc::now().timestamp_millis();
             let shortcuts = app.try_state::<crate::SharedAgent>().and_then(|g| g.inner.lock().ok().map(|g| g.cfg.shortcuts.clone())).unwrap_or_default();
-            let active = shortcuts.into_iter().filter(|s| crate::kinds::find(&s.kind).is_some_and(|k| k.desktop_notices))
-                .map(|s| (s.kind, s.target)).collect::<HashSet<_>>();
+            // (whether a widget may leave notices is in its files: read again now and then)
+            if known.as_ref().is_none_or(|(of, at)| *of != shortcuts || at.elapsed() >= Duration::from_secs(20)) {
+                active = shortcuts.iter().filter(|s| crate::kinds::find(&s.kind).is_some_and(|k| k.desktop_notices))
+                    .map(|s| (s.kind.clone(), s.target.clone())).collect::<HashSet<_>>();
+                known = Some((shortcuts, Instant::now()));
+            }
             sources.retain(|key, _| active.contains(key));
             for key in &active {
                 sources.entry(key.clone()).or_insert_with(|| (Inbox::new(if initial { started } else { now }), 0));
             }
             queue.retain(|(key, n)| active.contains(key) && (0..=MAX_AGE_MS).contains(&now.saturating_sub(n.issued_at)));
-            if let Some(dir) = crate::config::config_dir().and_then(|root| {
+            if let Some(dir) = crate::config::config_dir().filter(|_| !active.is_empty()).and_then(|root| {
                 let root = root.canonicalize().ok()?;
                 let dir = root.join("widget-notices");
                 (dir.canonicalize().ok()? == dir).then_some(dir)

@@ -25,7 +25,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     const errs = [];
     p.on('pageerror', (e) => errs.push(e.message));
     await p.goto('file://' + page);
-    await p.waitForTimeout(900);
+    await p.locator('#bubble.live:not(.pop)').waitFor();
     // is the header inside the bubble's glass (not cut off at the top)?
     const fits = () => p.evaluate(() => {
       const g = document.getElementById('glass').getBoundingClientRect();

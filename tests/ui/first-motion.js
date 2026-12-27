@@ -48,6 +48,36 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
         assert.deepEqual(await p.evaluate(() => window.__starts), ['visible'], `${mode}: one visible entrance`);
       } finally { await p.close(); }
     }
+    // A busy renderer may deliver frames slowly. Visibility still gates the entrance,
+    // but Luna starts on the first visible frame instead of waiting through several
+    // supposedly "healthy" frames before responding to the click.
+    const slowFrames = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'no-preference' });
+    try {
+      await slowFrames.addInitScript(() => {
+        const native = window.requestAnimationFrame.bind(window);
+        window.__visibleFrames = 0;
+        // Follow just the callbacks requested by the visibility handler (and their
+        // descendants). Give them slow frame timestamps without a wall-clock deadline.
+        window.requestAnimationFrame = callback => !window.__visibilityChain ? native(callback) : native(now => {
+          window.__visibilityChain = true;
+          try { callback(now + 70 * ++window.__visibleFrames); }
+          finally { window.__visibilityChain = false; }
+        });
+      });
+      await slowFrames.goto(pathToFileURL(file).href);
+      await slowFrames.waitForFunction(() => window.__warmed);
+      await slowFrames.evaluate(() => window.__emit('bubble-show', { mode: 'chat', showing: 1 }));
+      await slowFrames.locator('#bubble.instant').waitFor({ state: 'attached' });
+      await slowFrames.evaluate(() => {
+        window.__lunaVisibility = 'visible';
+        window.__visibilityChain = true;
+        try { document.dispatchEvent(new Event('visibilitychange')); }
+        finally { window.__visibilityChain = false; }
+      });
+      await slowFrames.locator('#bubble.live').waitFor();
+      assert.equal(await slowFrames.evaluate(() => window.__visibleFrames), 1, 'the entrance uses the first visible frame even under slow frame pacing');
+    } finally { await slowFrames.close(); }
+
     // The entrance runs on the browser timeline. A blocked JS frame must not
     // put its animations into slow motion or require a new animation from JS.
     const stalled = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'no-preference' });

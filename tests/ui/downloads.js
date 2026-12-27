@@ -1,7 +1,4 @@
-// Settings → Add a bubble with widget downloads (.lunawidget files in Downloads):
-// a download shows marked New, the mark fades on hover and stays seen, one that lands
-// while the gallery is open slides in without anything jumping, a newer one shows Update,
-// and Add installs a download before adding its bubble.
+// Pick an individual .lunawidget; inspect, install, update, and archive without a gallery.
 const path = require('path');
 const fs = require('fs');
 const { chromium } = require('playwright');
@@ -12,7 +9,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   const page = UI + '/__dl.html';
   const handle = `(c, a) => {
     const st = window.__st || (window.__st = {
-      shortcuts: [], menuOrder: [], seenDownloads: [],
+      shortcuts: [], menuOrder: [],
       kinds: [{ id: 'habits', name: 'Habits', about: 'Days in a row', ext: '.md', glyph: null, version: 1 }],
       downloads: [{ file: 'D:/Downloads/notes.lunawidget', id: 'notes', name: 'Notes', about: 'Quick notes', ext: '.md', version: 1, glyph: null }],
     });
@@ -21,7 +18,16 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     if (c === 'bubble_looks') return { yours: st.shortcuts.map(() => ({ icon: 'open', glyph: null })), removed: [] };
     if (c === 'list_kinds') return { kinds: st.kinds.map((k) => ({ ...k })), keepIn: 'C:/Users/me/Documents/Luna', folder: 'C:/kinds' };
     const fingerprint = (d) => d.fingerprint || d.id + '@' + d.version;
-    if (c === 'list_downloads') return st.downloads.map((d) => ({ ...d, fingerprint: fingerprint(d) }));
+    if (c === 'pick_widget_download') {
+      const picked = st.downloads.find((d) => d.id === (st.pickId || 'notes'));
+      return picked && !st.cancelPick ? { ...picked, fingerprint: fingerprint(picked) } : null;
+    }
+    if (c === 'list_downloads') return st.slowDownloads ? new Promise((done) => setTimeout(() => done(st.downloads.map((d) => ({ ...d, fingerprint: fingerprint(d) }))), st.slowDownloads)) : st.downloads.map((d) => ({ ...d, fingerprint: fingerprint(d) }));
+    if (c === 'grant_widget') {
+      st.widgetGrants = { ...st.widgetGrants, [a.id]: a.sites };
+      st.widgetBackground = a.background ? [a.id] : [];
+      return { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st };
+    }
     if (c === 'install_download') {
       const d = st.downloads.find((x) => x.file === a.file);
       if (d && st.replaceOnInstall === d.id) {
@@ -44,110 +50,53 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     p.on('pageerror', (e) => errs.push(e.message));
     await p.goto('file://' + page);
     await p.waitForTimeout(600);
-    await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
-    await p.waitForTimeout(700);
-    const add = p.getByRole('button', { name: 'Add a bubble' });
-    const tiles = () => p.$$eval('#bubble-card .card-content:not([inert]) .tiles .tile strong', (l) => l.map((e) => e.textContent));
-    const tile = (name) => p.locator('#bubble-card .card-content:not([inert]) .tile').filter({ hasText: name });
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget-draft' }));
+    const pick = p.getByRole('button', { name: 'Install Widget File…' });
+    const library = p.getByRole('button', { name: /^Widget Library/ });
+    await library.waitFor();
+    check(`${scheme}: import isn't in the + menu`, !await pick.isVisible(), '');
+    await library.click();
     const saved = () => p.evaluate(() => window.__st);
-
-    // a download is in the gallery from its first frame, by name, marked New
-    await add.click();
-    await p.waitForTimeout(350);
-    check(`${scheme}: a download is listed by name among the widgets, marked New`,
-      JSON.stringify(await tiles()) === JSON.stringify(['Website', 'App', 'Habits', 'NotesNew', 'Make your own']), await tiles());
-
-    // hovering: the mark fades where it is (nothing moves) and stays seen
-    const box = await tile('Notes').boundingBox();
-    await tile('Notes').hover();
-    await p.waitForTimeout(300);
-    const badge = await tile('Notes').locator('.tile-badge').evaluate((e) => [e.classList.contains('gone'), +getComputedStyle(e).opacity]);
-    const after = await tile('Notes').boundingBox();
-    check(`${scheme}: hovering fades the New mark in place`, badge[0] && badge[1] === 0 && JSON.stringify(box) === JSON.stringify(after), [badge, box, after]);
-    check(`${scheme}: and remembers it was seen`, JSON.stringify((await saved()).seenDownloads) === JSON.stringify(['notes@1']), (await saved()).seenDownloads);
-    await add.click();
-    await p.waitForTimeout(300);
-    await add.click();
-    await p.waitForTimeout(350);
-    check(`${scheme}: a seen download isn't marked New again`, JSON.stringify(await tiles()) === JSON.stringify(['Website', 'App', 'Habits', 'Notes', 'Make your own']), await tiles());
-
-    // one lands while the gallery is open: it slides in; the rest glide, the card eases
-    await p.mouse.move(5, 5);
-    await p.evaluate(() => {
-      window.__frames = [];
-      const tick = () => {
-        const card = document.getElementById('bubble-card');
-        const rows = [...card.querySelectorAll('.card-content:not([inert]) .tiles > *')].map((x) => [x.textContent.trim().slice(0, 8), x.getBoundingClientRect().top, +getComputedStyle(x).opacity]);
-        window.__frames.push({ h: card.getBoundingClientRect().height, rows });
-        if (window.__frames.length < 150) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-      window.__st.downloads.push({ file: 'D:/Downloads/alpha.lunawidget', id: 'alpha', name: 'Alpha', about: 'First by name', ext: '.md', version: 1, glyph: null });
-    });
-    await tile('Alpha').waitFor({ timeout: 4000 });
-    await p.waitForTimeout(700);
-    const frames = await p.evaluate(() => window.__frames);
-    let rowStep = 0, heightStep = 0, entered = false;
-    for (let i = 1; i < frames.length; i++) {
-      heightStep = Math.max(heightStep, Math.abs(frames[i].h - frames[i - 1].h));
-      for (const [name, top, opacity] of frames[i].rows) {
-        const was = frames[i - 1].rows.find((r) => r[0] === name);
-        if (was && opacity > 0.05 && was[2] > 0.05) rowStep = Math.max(rowStep, Math.abs(top - was[1]));
-        if (name.startsWith('Alpha') && opacity < 0.9) entered = true;
-      }
-    }
-    check(`${scheme}: a download arriving slides in, nothing jumps`, entered && rowStep <= 12 && heightStep <= 12, { entered, rowStep, heightStep });
-    check(`${scheme}: it's marked New, in its place by name`, JSON.stringify(await tiles()) === JSON.stringify(['Website', 'App', 'AlphaNew', 'Habits', 'Notes', 'Make your own']), await tiles());
-
-    // gone from Downloads while open: it fades out where it was
-    await p.evaluate(() => { window.__st.downloads = window.__st.downloads.filter((d) => d.id !== 'alpha'); });
-    await tile('Alpha').filter({ has: p.locator(':not([inert])') }).waitFor({ state: 'detached', timeout: 4000 }).catch(() => {});
-    await p.waitForTimeout(500);
-    check(`${scheme}: a download that's gone leaves the gallery`, JSON.stringify(await tiles()) === JSON.stringify(['Website', 'App', 'Habits', 'Notes', 'Make your own']), await tiles());
-
-    // a newer copy of an installed widget: Update, from its ⋯ menu
-    await p.evaluate(() => window.__st.downloads.push({ file: 'D:/Downloads/habits.lunawidget', id: 'habits', name: 'Habits', about: 'Days in a row', ext: '.md', version: 2, glyph: null }));
-    await tile('Habits').locator('.tile-badge').filter({ hasText: 'Update' }).waitFor({ timeout: 4000 });
-    await p.getByRole('button', { name: 'Options for Habits' }).click();
-    await p.getByRole('menuitem', { name: 'Update', exact: true }).click();
-    await p.waitForFunction(() => window.__st.kinds.find((k) => k.id === 'habits').version === 2);
-    await p.waitForTimeout(500);
-    check(`${scheme}: Update installs the newer copy; its mark goes`,
-      await tile('Habits').locator('.tile-badge').count() === 0 && !(await saved()).downloads.some((d) => d.id === 'habits'), await tiles());
-
-    // Add on a download installs it first, then adds its bubble
-    await tile('Notes').click();
-    await p.getByRole('textbox', { name: 'Bubble name' }).waitFor();
     const addSelected = p.locator('#bubble-card').getByRole('button', { name: 'Add', exact: true });
+    await p.evaluate(() => { window.__st.cancelPick = true; });
+    await pick.click();
+    check(`${scheme}: cancelling file selection doesn't open the card or install anything`,
+      await p.locator('#bubble-card').isHidden() && !(await saved()).shortcuts.length, await saved());
+    await p.evaluate(() => { window.__st.cancelPick = false; });
+    await pick.click();
+    await p.getByRole('textbox', { name: 'Bubble name' }).waitFor();
+    check(`${scheme}: confirmation names the selected file without adding it`,
+      await p.getByRole('textbox', { name: 'Bubble name' }).inputValue() === 'Notes' && !(await saved()).shortcuts.length, await saved());
     await p.evaluate(() => { window.__st.replaceOnInstall = 'notes'; });
     await addSelected.click();
-    await tile('Notes').getByText('Revised download').waitFor();
-    const changedNotice = p.getByText('The download changed. Choose it again.');
-    await changedNotice.waitFor();
+    await p.getByText('The download changed. Choose it again.').waitFor();
     const blocked = await saved();
-    check(`${scheme}: a replaced download returns to the refreshed gallery without installing or adding a bubble`,
-      !blocked.kinds.some((k) => k.id === 'notes') && !blocked.shortcuts.some((s) => s.kind === 'notes') &&
-      blocked.downloads.some((d) => d.id === 'notes'), blocked);
-    await tile('Notes').click();
+    check(`${scheme}: a changed file is neither installed nor added`,
+      !blocked.kinds.some((k) => k.id === 'notes') && !blocked.shortcuts.length, blocked);
+    await pick.click();
     await addSelected.click();
     await p.waitForFunction(() => window.__st.shortcuts.some((s) => s.kind === 'notes'));
     const st = await saved();
     check(`${scheme}: Add installs a download, then adds its bubble`,
       st.kinds.some((k) => k.id === 'notes') && !st.downloads.some((d) => d.id === 'notes') &&
       st.shortcuts.some((s) => s.kind === 'notes' && s.target.endsWith('Notes.md')), st);
-    await p.waitForTimeout(400);
-    check(`${scheme}: the card crossfades to the new bubble`, (await p.locator('#bubble-card .card-content:not([inert]) .card-head strong').textContent()) === 'Notes', '');
+    await library.waitFor();
+    check(`${scheme}: a successful installation returns to the original choices`, await library.isVisible(), '');
+    await library.click();
+    await p.getByRole('button', { name: 'Actions for Notes', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Details', exact: true }).click();
     const details = p.locator('#bubble-card .card-content:not([inert])');
-    const remove = details.getByRole('button', { name: 'Remove', exact: true });
-    const update = details.getByRole('button', { name: 'Update', exact: true });
-    await remove.focus();
+    const archive = details.getByRole('button', { name: 'Archive', exact: true });
+    const update = details.getByRole('button', { name: 'Allow and update', exact: true });
+    await archive.focus();
     await p.evaluate(() => window.__st.downloads.push({
       file: 'D:/Downloads/notes-v2.lunawidget', id: 'notes', name: 'Notes', about: 'Quick notes', ext: '.md', version: 2, glyph: null,
       caps: { network: ['example.org'], background: true },
     }));
     await update.waitFor({ timeout: 5000 });
-    check(`${scheme}: update arrives above Remove without opening the gallery or stealing focus`,
-      await remove.evaluate((e) => document.activeElement === e && e.previousElementSibling?.textContent === 'Update'), '');
+    check(`${scheme}: update arrives above Archive without opening the gallery or stealing focus`,
+      await archive.evaluate((e) => document.activeElement === e && e.previousElementSibling?.textContent === 'Allow and update'), '');
+    const said = await details.getByText('New in this update: Contacts example.org · Keeps working while Luna runs').isVisible();
     await p.evaluate(() => { window.__st.replaceOnInstall = 'notes'; });
     await update.click();
     const notice = p.getByText('The download changed. Choose it again.');
@@ -157,29 +106,97 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await update.click();
     await update.waitFor({ state: 'detached' });
     const updated = await saved();
-    check(`${scheme}: card Update preserves the shortcut, keeps the card open and returns focus to Remove`,
+    check(`${scheme}: card Update preserves the shortcut, keeps the card open and returns focus to Archive`,
       updated.kinds.find((k) => k.id === 'notes').version === 2 &&
       updated.shortcuts.find((s) => s.kind === 'notes').target === st.shortcuts.find((s) => s.kind === 'notes').target &&
-      await remove.evaluate((e) => document.activeElement === e), updated);
-    check(`${scheme}: the open card asks for new site and background permissions after Update`,
-      await details.getByText('Wants to contact example.org and keep working while Luna runs').isVisible() &&
-      await details.getByRole('button', { name: 'Allow', exact: true }).isVisible(), await details.innerText());
+      await archive.evaluate((e) => document.activeElement === e), updated);
+    check(`${scheme}: the button's one press also allowed exactly what the card said was new`,
+      said && await p.evaluate(() => JSON.stringify(window.__st.widgetGrants?.notes) === '["example.org"]' && window.__st.widgetBackground?.includes('notes')) &&
+      !await details.getByRole('button', { name: 'Allow', exact: true }).count(), await details.innerText());
+    // Access turned off stays off through an update, which then asks for nothing.
+    await details.getByRole('button', { name: 'Revoke internet access', exact: true }).click();
+    await p.evaluate(() => window.__st.downloads.push({
+      file: 'D:/Downloads/notes-v3.lunawidget', id: 'notes', name: 'Notes', about: 'Quick notes', ext: '.md', version: 3, glyph: null,
+      caps: { network: ['example.org', 'new.example.org'], background: true },
+    }));
+    const plain = details.getByRole('button', { name: 'Update', exact: true });
+    await plain.click({ timeout: 6000 });
+    await plain.waitFor({ state: 'detached' });
+    check(`${scheme}: an update never turns back on what you revoked`,
+      await p.evaluate(() => !window.__st.widgetGrants?.notes?.length) &&
+      await details.getByRole('button', { name: 'Allow', exact: true }).isVisible(), await saved());
     // Reopening Settings loads fresh shortcut objects while the existing card stays selected.
     await p.evaluate(() => window.__emit('bubble-show', { mode: 'chat' }));
     await p.waitForFunction(() => document.getElementById('settings').hidden);
-    await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
-    await p.waitForFunction(() => !document.getElementById('settings').hidden);
-
-    await remove.click();
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget-draft' }));
+    await details.getByRole('button', { name: 'Archive', exact: true }).waitFor();
+    check(`${scheme}: the unfinished Library details page resumes after closing`, await details.isVisible(), '');
+    await p.locator('#draft-back').click();
+    const entry = p.locator('#menu-row .library-entry').filter({ hasText: updated.shortcuts.find(s => s.kind === 'notes').name });
+    await entry.getByRole('button', { name: /^Actions for/ }).click();
+    await entry.getByRole('menuitem', { name: 'Archive', exact: true }).click();
     await p.waitForFunction(() => window.__st.archivedShortcuts?.some((s) => s.kind === 'notes'));
     const removed = await saved();
-    check(`${scheme}: Remove after Settings refresh leaves only one archived copy and no active bubble`,
+    check(`${scheme}: Archive after Settings refresh leaves only one archived copy and no active bubble`,
       !removed.shortcuts.some((s) => s.kind === 'notes') &&
       removed.archivedShortcuts.filter((s) => s.kind === 'notes').length === 1, removed);
     check(`${scheme}: no errors`, !errs.length, errs);
+  }
+  // Read when Luna's menu comes out: the update is there on the Library's first frame, however
+  // slow the reading is.
+  {
+    const p = await (await b.newContext({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' })).newPage();
+    await p.goto('file://' + page);
+    await p.waitForTimeout(600);
+    await p.evaluate(() => window.__emit('bubble-close', {}));
+    await p.waitForFunction(() => window.__calls.some(([c]) => c === 'tuck_away'));
+    const instant = await p.evaluate(async () => {
+      const k = { id: 'todo', name: 'To-do list', about: '', ext: '.md', glyph: null }, st = window.__st;
+      Object.assign(st, { kinds: [{ ...k, version: 15, caps: { network: [] } }], shortcuts: [{ name: 'To-Do Lists', target: 'C:/Docs/To-do.md', kind: 'todo' }], slowDownloads: 600,
+        downloads: [{ ...k, file: 'D:/Download/todo.lunawidget', version: 16, caps: { network: [], background: true } }] });
+      window.__emit('settings-changed', { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st });
+      window.__emit('library-preload');
+      await new Promise((r) => setTimeout(r, 900));
+      st.slowDownloads = 60000; // nothing read from here on can help
+      window.__emit('bubble-show', { mode: 'widget-draft', showing: 5 });
+      while (!document.querySelector('#bubble.live #widget-library')?.getClientRects().length) await new Promise(requestAnimationFrame);
+      document.getElementById('widget-library').click();
+      await new Promise(requestAnimationFrame);
+      return document.querySelector('#library-updates:not([hidden]) button')?.textContent;
+    });
+    check("an update read ahead shows on the Library's first frame", instant === 'Allow and update', instant);
+  }
+  // A download that was there before + opened: read on the way in, so it must be drawn as the
+  // Library opens (nothing about it changes afterwards), and again each time it's reopened.
+  {
+    const p = await (await b.newContext({ viewport: { width: 680, height: 900 } })).newPage();
+    await p.goto('file://' + page);
+    await p.waitForTimeout(600);
+    await p.evaluate(() => {
+      const k = { id: 'todo', name: 'To-do list', about: '', ext: '.md', glyph: null };
+      const st = window.__st;
+      st.kinds = [{ ...k, version: 15, caps: { network: [] } }];
+      st.shortcuts = [{ name: 'To-Do Lists', target: 'C:/Docs/To-do.md', kind: 'todo' }];
+      st.downloads = [{ ...k, file: 'D:/Download/todo.lunawidget', fingerprint: 'todo@16', version: 16, caps: { network: [], background: true, bubble: true } }];
+      // (reading the files takes longer than everything else the screen waits for)
+      st.slowDownloads = 600;
+      window.__emit('settings-changed', { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st });
+      window.__emit('bubble-show', { mode: 'widget-draft' });
+    });
+    const library = p.getByRole('button', { name: /^Widget Library/ });
+    const update = p.locator('#library-updates').getByRole('button', { name: 'Allow and update To-do list' });
+    await library.waitFor();
+    await p.waitForTimeout(1500); // Downloads has been read by now
+    for (const time of ['first', 'second']) {
+      await library.click();
+      check(`an update already in Downloads shows in the Library (${time} time)`, await update.waitFor({ timeout: 3000 }).then(() => true, () => false), await p.locator('#widget-library-page').innerText());
+      await p.locator('#draft-back').click();
+      await library.waitFor();
+    }
   }
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');
   fs.unlinkSync(page);
   await b.close();
+  if (results.some((r) => r.startsWith('FAIL'))) process.exitCode = 1;
 })();

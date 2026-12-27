@@ -33,21 +33,53 @@ pub struct HistoryItem {
 
 // ---------- locations ----------
 
-pub fn claude_projects_dir() -> PathBuf {
-    match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(d) if !d.is_empty() => PathBuf::from(d).join("projects"),
-        _ => home_dir().join(".claude").join("projects"),
+const PI_AGENT_DIR: &str = "PI_CODING_AGENT_DIR";
+const PI_SESSION_DIR: &str = "PI_CODING_AGENT_SESSION_DIR";
+const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
+/// An Explorer-launched preview can inherit an older environment than a new terminal.
+/// Respect process overrides, otherwise read only the provider's Windows user setting.
+fn provider_env(name: &str) -> Option<std::ffi::OsString> {
+    if let Some(value) = std::env::var_os(name) {
+        return (!value.is_empty()).then_some(value);
+    }
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        let value: String = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").ok()?.get_value(name).ok()?;
+        (!value.is_empty()).then(|| value.into())
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+pub(crate) fn apply_storage_env(cmd: &mut std::process::Command, agent: &str) {
+    let names: &[&str] = match agent {
+        "pi" => &[PI_AGENT_DIR, PI_SESSION_DIR],
+        "claude" => &[CLAUDE_CONFIG_DIR],
+        _ => &[],
+    };
+    for name in names {
+        if let Some(value) = provider_env(name) {
+            cmd.env(name, value);
+        }
     }
 }
 
+fn storage_path(value: std::ffi::OsString) -> PathBuf {
+    let path = PathBuf::from(value);
+    path.strip_prefix("~").map_or_else(|_| path.clone(), |rest| home_dir().join(rest))
+}
+
+pub fn claude_projects_dir() -> PathBuf {
+    provider_env(CLAUDE_CONFIG_DIR).map(storage_path).unwrap_or_else(|| home_dir().join(".claude")).join("projects")
+}
+
 pub fn pi_sessions_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d);
+    if let Some(dir) = provider_env(PI_SESSION_DIR) {
+        return storage_path(dir);
     }
-    if let Some(d) = std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d).join("sessions");
-    }
-    home_dir().join(".pi").join("agent").join("sessions")
+    provider_env(PI_AGENT_DIR).map(storage_path).unwrap_or_else(|| home_dir().join(".pi").join("agent")).join("sessions")
 }
 
 pub fn claude_folder_name(cwd: &str) -> String {
@@ -56,10 +88,7 @@ pub fn claude_folder_name(cwd: &str) -> String {
 
 pub fn pi_folder_name(cwd: &str) -> String {
     let trimmed = cwd.strip_prefix('/').or_else(|| cwd.strip_prefix('\\')).unwrap_or(cwd);
-    let body: String = trimmed
-        .chars()
-        .map(|c| if c == '/' || c == '\\' || c == ':' { '-' } else { c })
-        .collect();
+    let body: String = trimmed.chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
     format!("--{body}--")
 }
 
@@ -67,19 +96,19 @@ fn jsonl_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     rd.flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().map(|e| e == "jsonl").unwrap_or(false))
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.is_file())
         .collect()
 }
 
-/// Read the `cwd` recorded inside a conversation file (first few lines only).
+/// Read only the opening metadata when matching a file to a working folder.
 fn cwd_in_file(path: &Path) -> Option<String> {
     let f = File::open(path).ok()?;
-    for line in BufReader::new(f).lines().take(60).flatten() {
+    for line in BufReader::new(f.take(256 * 1024)).lines().take(60).map_while(Result::ok) {
         if !line.contains("\"cwd\"") {
             continue;
         }
         if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            if let Some(c) = v.get("cwd").and_then(|c| c.as_str()) {
+            if let Some(c) = v.get("cwd").and_then(|c| c.as_str()).filter(|c| !c.is_empty()) {
                 return Some(c.to_string());
             }
         }
@@ -87,42 +116,33 @@ fn cwd_in_file(path: &Path) -> Option<String> {
     None
 }
 
-/// Find the folder holding conversations for `cwd`: try the expected name, then scan
-/// (long paths are shortened by the tools, and the name can't always be predicted).
-fn find_session_dir(root: &Path, expected: &str, cwd: &str) -> Option<PathBuf> {
-    let direct = root.join(expected);
-    if direct.is_dir() {
-        return Some(direct);
-    }
-    // Case-insensitive name match (Windows drive letters can differ in case).
+fn session_files(root: &Path, expected: &str, cwd: &str, flat: bool, id: Option<&str>) -> Vec<PathBuf> {
+    let matches_id = |f: &Path| id.is_none_or(|id| f.file_stem().is_some_and(|stem| stem == id));
     let want = path_key(cwd);
-    let rd = std::fs::read_dir(root).ok()?;
-    let mut candidates = vec![];
-    for e in rd.flatten() {
-        let p = e.path();
-        if !p.is_dir() {
+    let mut files = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(root) else { return files };
+    let prefix = &expected.as_bytes()[..expected.len().min(40)];
+    for dir in dirs.flatten() {
+        let name = dir.file_name();
+        let name = name.to_string_lossy();
+        let exact = name.eq_ignore_ascii_case(expected);
+        // Providers can shorten a long directory name. Use bytes for this prefix
+        // hint so a Unicode project name cannot panic at the boundary.
+        if !exact && !name.as_bytes().get(..prefix.len()).is_some_and(|n| n.eq_ignore_ascii_case(prefix)) {
             continue;
         }
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.eq_ignore_ascii_case(expected) {
-            return Some(p);
-        }
-        // Only open files of folders whose name could plausibly match.
-        let prefix_len = expected.len().min(40);
-        if name.len() >= prefix_len
-            && name[..prefix_len.min(name.len())].eq_ignore_ascii_case(&expected[..prefix_len])
-        {
-            candidates.push(p);
-        }
+        if !dir.path().is_dir() { continue; }
+        files.extend(jsonl_files(&dir.path()).into_iter().filter(|f| {
+            matches_id(f) && cwd_in_file(f).map_or(exact, |recorded| path_key(&recorded) == want)
+        }));
     }
-    for p in candidates {
-        if let Some(f) = jsonl_files(&p).first() {
-            if cwd_in_file(f).map(|c| path_key(&c) == want).unwrap_or(false) {
-                return Some(p);
-            }
-        }
+    if flat {
+        // Pi's explicit session directory may hold several projects side by side.
+        files.extend(jsonl_files(root).into_iter().filter(|f| {
+            matches_id(f) && cwd_in_file(f).is_some_and(|recorded| path_key(&recorded) == want)
+        }));
     }
-    None
+    files
 }
 
 fn text_of_content(content: &Value) -> Option<String> {
@@ -227,6 +247,7 @@ pub fn list_conversations(agent: &str, cwd: &str) -> Vec<Conversation> {
         "claude" => list_claude(cwd),
         _ => vec![], // an agent you added lists its own (see `Agent::conversations`)
     };
+    out.extend(list_authored(agent, cwd));
     out.sort_by_key(|c| std::cmp::Reverse(c.updated_ms));
     out.truncate(MAX_LISTED);
     out
@@ -237,8 +258,6 @@ const MAX_LISTED: usize = 400;
 /// Titles only need the start and the end of a file; long conversations can be many MB.
 const HEAD_BYTES: u64 = 256 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;
-/// Resuming shows recent history only, so very large files are read from this far before the end.
-const HISTORY_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Lines from the start and end of a file. The bool is true when the whole file was read.
 fn head_tail_lines(path: &Path) -> Option<(Vec<String>, bool)> {
@@ -294,9 +313,8 @@ fn cached_title(path: &Path, compute: fn(&Path) -> Option<String>) -> Option<Str
 }
 
 /// Newest files first, with their modified time.
-fn newest_first(dir: &Path) -> Vec<(PathBuf, u64)> {
-    let mut files: Vec<(PathBuf, u64)> = jsonl_files(dir)
-        .into_iter()
+fn newest_first(paths: Vec<PathBuf>) -> Vec<(PathBuf, u64)> {
+    let mut files: Vec<(PathBuf, u64)> = paths.into_iter()
         .map(|f| {
             let m = mtime_ms(&f);
             (f, m)
@@ -308,10 +326,10 @@ fn newest_first(dir: &Path) -> Vec<(PathBuf, u64)> {
 
 fn list_claude(cwd: &str) -> Vec<Conversation> {
     let root = claude_projects_dir();
-    let Some(dir) = find_session_dir(&root, &claude_folder_name(cwd), cwd) else { return vec![] };
+    let files = session_files(&root, &claude_folder_name(cwd), cwd, false, None);
     let now = now_ms();
     let mut out = vec![];
-    for (f, updated_ms) in newest_first(&dir) {
+    for (f, updated_ms) in newest_first(files) {
         if out.len() >= MAX_LISTED {
             break;
         }
@@ -331,7 +349,7 @@ fn claude_title(path: &Path) -> Option<String> {
     for line in lines {
         let is_title = line.contains("\"custom-title\"") || line.contains("\"ai-title\"");
         let is_summary = line.contains("\"type\":\"summary\"");
-        let is_user = first_user.is_none() && line.contains("\"type\":\"user\"");
+        let is_user = first_user.is_none() && line.contains("\"user\"");
         if !(is_title || is_summary || is_user) {
             continue;
         }
@@ -378,10 +396,10 @@ fn claude_title(path: &Path) -> Option<String> {
 
 fn list_pi(cwd: &str) -> Vec<Conversation> {
     let root = pi_sessions_dir();
-    let Some(dir) = find_session_dir(&root, &pi_folder_name(cwd), cwd) else { return vec![] };
+    let files = session_files(&root, &pi_folder_name(cwd), cwd, true, None);
     let now = now_ms();
     let mut out = vec![];
-    for (f, updated_ms) in newest_first(&dir) {
+    for (f, updated_ms) in newest_first(files) {
         if out.len() >= MAX_LISTED {
             break;
         }
@@ -402,7 +420,7 @@ fn pi_title(path: &Path) -> Option<String> {
     let mut name: Option<String> = None;
     for line in lines {
         let is_info = line.contains("\"session_info\"");
-        let is_user = first_user.is_none() && line.contains("\"role\":\"user\"");
+        let is_user = first_user.is_none() && line.contains("\"user\"");
         if !(is_info || is_user) {
             continue;
         }
@@ -432,7 +450,7 @@ fn pi_title(path: &Path) -> Option<String> {
 
 // ---------- searching every conversation ----------
 
-/// A conversation that matches a search: whose it is, where, and the words that matched.
+/// A conversation whose title matches: whose it is, where, and when it was updated.
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Found {
@@ -441,26 +459,6 @@ pub struct Found {
     pub id: String,
     pub title: String,
     pub updated_ms: u64,
-    /// The part of it that matched (empty when it was the title).
-    pub snippet: String,
-}
-
-/// Each conversation's words (what you and the agent said), kept while its file is unchanged.
-type Words = std::collections::HashMap<PathBuf, (u64, std::sync::Arc<Vec<String>>)>;
-static WORDS: std::sync::Mutex<Option<Words>> = std::sync::Mutex::new(None);
-
-fn words_of(agent: &str, path: &Path, mtime: u64) -> std::sync::Arc<Vec<String>> {
-    if let Some((m, w)) = WORDS.lock().ok().and_then(|c| c.as_ref().and_then(|c| c.get(path).cloned())) {
-        if m == mtime {
-            return w;
-        }
-    }
-    let said: Vec<String> = history_of(agent, path, usize::MAX).into_iter().filter(|h| h.role != "tool").map(|h| h.text).collect();
-    let said = std::sync::Arc::new(said);
-    if let Ok(mut c) = WORDS.lock() {
-        c.get_or_insert_with(Default::default).insert(path.to_path_buf(), (mtime, said.clone()));
-    }
-    said
 }
 
 /// Does every word appear (any case)?
@@ -469,55 +467,31 @@ pub fn matches(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| t.contains(w.as_str()))
 }
 
-/// The words around where `word` is in `text`, on one line.
-fn around(text: &str, word: &str) -> String {
-    let flat = one_line(text, usize::MAX);
-    let lower: Vec<char> = flat.to_lowercase().chars().collect();
-    let chars: Vec<char> = flat.chars().collect();
-    let w: Vec<char> = word.chars().collect();
-    let at = (0..lower.len().saturating_sub(w.len() - 1)).find(|&i| lower[i..].starts_with(&w)).unwrap_or(0);
-    // lowercasing can change a text's length; where it does, start from the beginning
-    let at = if lower.len() == chars.len() { at } else { 0 };
-    let start = at.saturating_sub(40);
-    let start = (start..at).find(|&i| i == 0 || chars[i - 1] == ' ').unwrap_or(start);
-    let piece: String = chars[start..].iter().take(140).collect();
-    let piece = if chars.len() - start > 140 { format!("{}…", piece.trim_end()) } else { piece };
-    if start > 0 { format!("…{piece}") } else { piece }
+/// Pi and Claude Code conversations whose titles contain all the words. Newest first.
+pub fn search_titles(query: &str) -> Vec<Found> {
+    search_title_roots(query, pi_sessions_dir(), claude_projects_dir())
 }
 
-/// Every Pi and Claude Code conversation (in any folder) where all the words appear: in its
-/// title, or in what was said. Newest first.
-pub fn search(query: &str) -> Vec<Found> {
+fn search_title_roots(query: &str, pi: PathBuf, claude: PathBuf) -> Vec<Found> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
     if words.is_empty() {
         return vec![];
     }
     let mut out = vec![];
     type TitleOf = fn(&Path) -> Option<String>;
-    let kinds: [(&str, PathBuf, TitleOf); 2] = [("pi", pi_sessions_dir(), pi_title), ("claude", claude_projects_dir(), claude_title)];
+    let kinds: [(&str, PathBuf, TitleOf); 2] = [("pi", pi, pi_title), ("claude", claude, claude_title)];
     for (agent, root, title_of) in kinds {
         let Ok(dirs) = std::fs::read_dir(&root) else { continue };
-        for dir in dirs.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-            for (f, updated_ms) in newest_first(&dir) {
-                let Some(title) = cached_title(&f, title_of) else { continue };
-                let said = words_of(agent, &f, updated_ms);
-                let everything = format!("{title}\n{}", said.join("\n"));
-                if !matches(&everything, &words) {
-                    continue;
-                }
-                let Some(cwd) = cwd_in_file(&f) else { continue };
-                // the line that says the most of what you looked for
-                let best = said.iter().max_by_key(|t| {
-                    let l = t.to_lowercase();
-                    words.iter().filter(|w| l.contains(w.as_str())).count()
-                });
-                let snippet = match best.filter(|t| !matches(&title, &words) && t.to_lowercase().contains(words[0].as_str())) {
-                    Some(t) => around(t, &words[0]),
-                    None => String::new(),
-                };
-                let id = if agent == "pi" { f.to_string_lossy().to_string() } else { f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() };
-                out.push(Found { agent: agent.into(), cwd: crate::util::native_path(&cwd), id, title, updated_ms, snippet });
+        let mut files = if agent == "pi" { jsonl_files(&root) } else { vec![] };
+        files.extend(dirs.flatten().map(|e| e.path()).filter(|p| p.is_dir()).flat_map(|p| jsonl_files(&p)));
+        for (f, updated_ms) in newest_first(files) {
+            let Some(title) = cached_title(&f, title_of) else { continue };
+            if !matches(&title, &words) {
+                continue;
             }
+            let Some(cwd) = cwd_in_file(&f) else { continue };
+            let id = if agent == "pi" { f.to_string_lossy().to_string() } else { f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() };
+            out.push(Found { agent: agent.into(), cwd: crate::util::native_path(&cwd), id, title, updated_ms });
         }
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.updated_ms));
@@ -528,11 +502,83 @@ pub fn search(query: &str) -> Vec<Found> {
 /// How many results a search shows.
 pub const MAX_FOUND: usize = 60;
 
+// ---------- Customize chats ----------
+// A Customize agent runs without tools and saves nothing itself, so Luna keeps what was said
+// with the widget it's about, written like a Pi conversation so everything here can read it.
+
+const AUTHORED: &str = "luna-";
+
+/// A conversation Luna keeps herself: `luna-` and 24 hex digits, never a path.
+pub(crate) fn is_authored(id: &str) -> bool {
+    id.strip_prefix(AUTHORED).is_some_and(|h| h.len() == 24 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn authored_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
+    (matches!(agent, "pi" | "claude") && is_authored(id))
+        .then(|| crate::widget_workspace::chats_dir(cwd)).flatten()
+        .map(|dir| dir.join(format!("{agent}-{id}.jsonl")))
+}
+
+/// The chat last written to in a widget's `chats` folder, whichever agent it's with.
+pub(crate) fn newest_authored(dir: &Path) -> Option<String> {
+    newest_first(jsonl_files(dir)).into_iter().find_map(|(f, _)| {
+        let stem = f.file_stem()?.to_str()?;
+        ["pi-", "claude-"].iter().find_map(|a| stem.strip_prefix(a)).filter(|id| is_authored(id)).map(String::from)
+    })
+}
+
+fn list_authored(agent: &str, cwd: &str) -> Vec<Conversation> {
+    let Some(dir) = crate::widget_workspace::chats_dir(cwd) else { return vec![] };
+    let now = now_ms();
+    newest_first(jsonl_files(&dir)).into_iter().filter_map(|(f, updated_ms)| {
+        let id = f.file_stem()?.to_str()?.strip_prefix(agent)?.strip_prefix('-')?.to_string();
+        if !is_authored(&id) { return None; }
+        let title = authored_title(agent, &id, &f)?;
+        Some(Conversation { id, title, updated_ms, recent: now.saturating_sub(updated_ms) < 120_000 })
+    }).collect()
+}
+
+/// A Customize chat's title: the short one Luna wrote, or its first message.
+fn authored_title(agent: &str, id: &str, path: &Path) -> Option<String> {
+    crate::titles::get(agent, id).or_else(|| cached_title(path, pi_title))
+}
+
+/// Add one message to a Customize chat's record and return the conversation's id. The first
+/// one starts it; carrying on an older conversation (an agent's own) copies `before` into a
+/// new record, since that agent's file isn't Luna's to write.
+pub(crate) fn keep_authored(agent: &str, cwd: &str, id: &str, before: &[(bool, String)], person: bool, text: &str) -> Option<String> {
+    let id = if is_authored(id) { id.to_string() } else { format!("{AUTHORED}{}", &crate::widget_workspace::new_id()[2..]) };
+    let path = authored_path(agent, cwd, &id)?;
+    let line = |person: bool, text: &str| serde_json::json!({ "type": "message", "message": {
+        "role": if person { "user" } else { "assistant" }, "content": [{ "type": "text", "text": text }] } }).to_string() + "\n";
+    let mut add = String::new();
+    if !path.is_file() {
+        add = serde_json::json!({ "type": "session", "cwd": cwd }).to_string() + "\n";
+        for (person, text) in before { add += &line(*person, text); }
+    }
+    add += &line(person, text);
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(&path)?, add.as_bytes())
+    };
+    match write() {
+        Ok(()) => Some(id),
+        Err(e) => { crate::util::log(&format!("A Customize message wasn't saved: {e}")); None }
+    }
+}
+
+/// How a conversation's file is read: Luna's own records are written the way Pi's are.
+fn format_of<'a>(agent: &'a str, id: &str) -> &'a str {
+    if is_authored(id) { "pi" } else { agent }
+}
+
 /// Where a conversation's file lives (Claude: by session id; Pi: the id is the path).
 fn conversation_path(agent: &str, cwd: &str, id: &str) -> Option<PathBuf> {
+    if is_authored(id) { return authored_path(agent, cwd, id); }
     match agent {
         "pi" => Some(PathBuf::from(id)),
-        "claude" => find_session_dir(&claude_projects_dir(), &claude_folder_name(cwd), cwd).map(|d| d.join(format!("{id}.jsonl"))),
+        "claude" => session_files(&claude_projects_dir(), &claude_folder_name(cwd), cwd, false, Some(id))
+            .into_iter().next(),
         _ => None,
     }
 }
@@ -542,7 +588,7 @@ pub fn conversation_title(agent: &str, cwd: &str, id: &str) -> Option<String> {
     if cwd.is_empty() || id.is_empty() {
         return None;
     }
-    let parser = match agent {
+    let parser = match format_of(agent, id) {
         "pi" => pi_title,
         "claude" => claude_title,
         _ => return None,
@@ -551,6 +597,7 @@ pub fn conversation_title(agent: &str, cwd: &str, id: &str) -> Option<String> {
     if path.extension()? != "jsonl" {
         return None;
     }
+    if is_authored(id) { return authored_title(agent, id, &path).filter(|_| path.is_file()); }
     cached_title(&path, parser).filter(|title| !title.trim().is_empty())
 }
 
@@ -558,6 +605,12 @@ pub fn conversation_title(agent: &str, cwd: &str, id: &str) -> Option<String> {
 /// back from there; only files inside the agent's own conversation folder can go.
 pub fn delete_conversation(agent: &str, cwd: &str, id: &str) -> Result<(), String> {
     let gone = || "Couldn't find that conversation.".to_string();
+    if is_authored(id) {
+        let path = authored_path(agent, cwd, id).filter(|p| p.is_file()).ok_or_else(gone)?;
+        crate::util::to_recycle_bin(&path)?;
+        crate::widget_workspace::forget_chat(cwd, id);
+        return Ok(());
+    }
     let root = match agent {
         "pi" => pi_sessions_dir(),
         "claude" => claude_projects_dir(),
@@ -577,47 +630,52 @@ pub fn conversation_mtime(agent: &str, cwd: &str, id: &str) -> Option<u64> {
     p.is_file().then(|| mtime_ms(&p))
 }
 
-/// Local folders that already have conversations.
-pub fn folders_with_conversations() -> Vec<String> {
-    let mut out = vec![];
-    for root in [claude_projects_dir(), pi_sessions_dir()] {
-        let Ok(rd) = std::fs::read_dir(&root) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if !p.is_dir() {
-                continue;
-            }
-            let mut files = jsonl_files(&p);
-            files.sort_by_key(|f| std::cmp::Reverse(mtime_ms(f)));
-            if let Some(cwd) = files.iter().take(3).find_map(|f| cwd_in_file(f)) {
-                out.push(crate::util::native_path(&cwd));
-            }
-        }
-    }
-    out
-}
-
 // ---------- history (shown when you resume a conversation) ----------
 
 pub fn load_history(agent: &str, cwd: &str, id: &str, limit: usize) -> Vec<HistoryItem> {
-    conversation_path(agent, cwd, id).map(|p| history_of(agent, &p, limit)).unwrap_or_default()
+    let Some(path) = conversation_path(agent, cwd, id) else { return vec![] };
+    let all = cached_history(format_of(agent, id), &path);
+    all[all.len().saturating_sub(limit)..].to_vec()
+}
+
+/// Read a conversation ahead of time (outside the chat's lock), so showing it is quick.
+pub fn warm_history(agent: &str, cwd: &str, id: &str) {
+    if let Some(path) = conversation_path(agent, cwd, id) {
+        cached_history(format_of(agent, id), &path);
+    }
+}
+
+/// A whole long conversation takes a noticeable moment to read. The last few read are
+/// kept while their file is unchanged (same size and time), so going back to one is quick.
+fn cached_history(agent: &str, path: &Path) -> std::sync::Arc<Vec<HistoryItem>> {
+    use std::sync::{Arc, Mutex};
+    type Entry = (String, PathBuf, u64, Option<std::time::SystemTime>, Arc<Vec<HistoryItem>>);
+    static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    let meta = std::fs::metadata(path).ok();
+    let (len, modified) = (meta.as_ref().map_or(0, |m| m.len()), meta.as_ref().and_then(|m| m.modified().ok()));
+    let same = |e: &Entry| e.0 == agent && e.1 == path;
+    if meta.is_some() {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = cache.iter().find(|e| same(e) && e.2 == len && e.3 == modified) {
+            return e.4.clone();
+        }
+    }
+    let items = Arc::new(history_of(agent, path, usize::MAX));
+    if meta.is_some() {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|e| !same(e));
+        cache.insert(0, (agent.to_owned(), path.to_owned(), len, modified, items.clone()));
+        cache.truncate(4);
+    }
+    items
 }
 
 /// What was said in a conversation file (the latest `limit` of it).
 fn history_of(agent: &str, path: &Path, limit: usize) -> Vec<HistoryItem> {
-    let Ok(mut f) = File::open(path) else { return vec![] };
-    // Only the recent part matters; skip the start of very large files.
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut reader = if len > HISTORY_TAIL_BYTES {
-        use std::io::{Seek, SeekFrom};
-        let _ = f.seek(SeekFrom::Start(len - HISTORY_TAIL_BYTES));
-        let mut r = BufReader::new(f);
-        let mut partial = Vec::new();
-        let _ = r.read_until(b'\n', &mut partial); // drop the cut line
-        r
-    } else {
-        BufReader::new(f)
-    };
+    let Ok(f) = File::open(path) else { return vec![] };
+    // Conversation selection runs off the UI thread. Read the whole provider history so
+    // reopening Luna never presents a misleading partial transcript.
+    let mut reader = BufReader::new(f);
     let mut items: Vec<HistoryItem> = vec![];
     // a reply's parts: its words, and a line for each tool it used (Pi and Claude Code
     // name the tool part and its input differently)
@@ -723,11 +781,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_search_matches_titles_not_message_text() {
+        let root = std::env::temp_dir().join(format!("luna-title-search-{}", std::process::id()));
+        let pi = root.join("pi");
+        let group = pi.join("project");
+        let claude = root.join("claude");
+        std::fs::create_dir_all(&group).unwrap();
+        let path = group.join("sample.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"type":"session","cwd":"/demo"}"#, "\n",
+            r#"{"type":"session_info","name":"Indoor Herb Garden"}"#, "\n",
+            r#"{"type":"message","message":{"role":"user","content":"Basil needs a window."}}"#, "\n",
+            r#"{"type":"message","message":{"role":"assistant","content":"Copper watering can"}}"#,
+        )).unwrap();
+        let search = |q| search_title_roots(q, pi.clone(), claude.clone());
+        assert_eq!(search("garden INDOOR").into_iter().map(|r| r.title).collect::<Vec<_>>(), ["Indoor Herb Garden"]);
+        assert!(search("Copper").is_empty());
+        assert!(search("Garden Basil").is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn terminal_sessions_in_flat_and_project_storage_are_scoped_by_working_folder() {
+        let _env = crate::tests::env_lock();
+        let root = std::env::temp_dir().join(format!("luna-terminal-sessions-{}", std::process::id()));
+        let cwd = if cfg!(windows) { r"F:\Desk\Café Work" } else { "/desk/Café Work" };
+        let other = if cfg!(windows) { r"F:\Desk\Sibling" } else { "/desk/sibling" };
+        let group = root.join(pi_folder_name(cwd));
+        std::fs::create_dir_all(&group).unwrap();
+        let fixture = |file: &Path, cwd: &str, prompt: &str| {
+            let header = serde_json::json!({"type": "session", "version": 3, "cwd": cwd});
+            let prompt = serde_json::to_string_pretty(&serde_json::json!({"type": "message", "message": {"role": "user", "content": prompt}})).unwrap();
+            let prompt = prompt.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+            std::fs::write(file, format!("{header}\n{prompt}\n")).unwrap();
+        };
+        let flat = root.join("terminal-flat.jsonl");
+        fixture(&flat, cwd, "From a custom Pi session directory");
+        fixture(&group.join("terminal-default.jsonl"), cwd, "From a checkout");
+        fixture(&group.join("wrong-owner.jsonl"), other, "Do not list this under the wrong folder");
+        fixture(&root.join("unrelated.jsonl"), other, "From another checkout");
+        let old = std::env::var_os(PI_SESSION_DIR);
+        std::env::set_var(PI_SESSION_DIR, &root);
+        let rows = list_conversations("pi", cwd);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|c| c.id == flat.to_string_lossy() && c.title == "From a custom Pi session directory"));
+        let id = flat.to_string_lossy();
+        assert_eq!(load_history("pi", cwd, &id, usize::MAX)[0].text, "From a custom Pi session directory");
+        let search = search_title_roots("custom Pi", root.clone(), root.join("unused"));
+        assert_eq!(search.len(), 1);
+        assert_eq!(search[0].cwd, crate::util::native_path(cwd));
+        if let Some(old) = old { std::env::set_var(PI_SESSION_DIR, old); } else { std::env::remove_var(PI_SESSION_DIR); }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn folder_names_match_the_tools() {
         assert_eq!(pi_folder_name(r"F:\Tinkering Mosslax\Second Brain"), "--F--Tinkering Mosslax-Second Brain--");
         assert_eq!(pi_folder_name("/home/me/proj"), "--home-me-proj--");
         assert_eq!(claude_folder_name(r"F:\Tinkering Mosslax\Sur Le Papier"), "F--Tinkering-Mosslax-Sur-Le-Papier");
         assert_eq!(claude_folder_name(r"e:\FYP\fyp"), "e--FYP-fyp");
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn reopening_can_load_the_whole_conversation_not_only_the_tail() {
+        let path = std::env::temp_dir().join(format!("luna-whole-history-{}.jsonl", std::process::id()));
+        let mut lines = Vec::new();
+        for i in 0..80 {
+            lines.push(format!(r#"{{"type":"message","message":{{"role":"user","content":"question {i}"}}}}"#));
+            lines.push(format!(r#"{{"type":"message","message":{{"role":"assistant","content":[{{"type":"text","text":"answer {i}"}}]}}}}"#));
+        }
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let all = history_of("pi", &path, usize::MAX);
+        assert_eq!(all.len(), 160);
+        assert_eq!(all.first().unwrap().text, "question 0");
+        assert_eq!(all.last().unwrap().text, "answer 79");
+        assert_eq!(history_of("pi", &path, 5).first().unwrap().text, "answer 77");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_unchanged_conversation_is_read_once_and_a_changed_one_again() {
+        let path = std::env::temp_dir().join(format!("luna-cached-history-{}.jsonl", std::process::id()));
+        let line = |r: &str, t: &str| format!(r#"{{"type":"message","message":{{"role":"{r}","content":"{t}"}}}}"#);
+        std::fs::write(&path, line("user", "first")).unwrap();
+        let a = cached_history("pi", &path);
+        assert!(std::sync::Arc::ptr_eq(&a, &cached_history("pi", &path)), "unchanged: not read again");
+        std::fs::write(&path, [line("user", "first"), line("user", "second")].join("\n")).unwrap();
+        let b = cached_history("pi", &path);
+        assert_eq!(b.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["first", "second"], "a grown file is read again");
+        let id = path.to_string_lossy().into_owned();
+        assert_eq!(load_history("pi", "", &id, 1).first().unwrap().text, "second");
+        let _ = std::fs::remove_file(&path);
+        assert!(cached_history("pi", &path).is_empty(), "a missing file is not served from memory");
     }
 }
 

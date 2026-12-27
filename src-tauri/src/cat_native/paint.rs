@@ -100,7 +100,9 @@ pub fn settle(t: f64, response: f64) -> f64 {
 fn sd_round_rect(px: f64, py: f64, cx: f64, cy: f64, hw: f64, hh: f64, r: f64) -> f64 {
     let qx = (px - cx).abs() - hw + r;
     let qy = (py - cy).abs() - hh + r;
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    // (only a corner needs the square root: every pixel of every bubble comes through here)
+    let d = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() } else { qx.max(qy) };
+    d - r
 }
 
 /// Signed distance to a triangle (Inigo Quilez's formulation).
@@ -171,6 +173,65 @@ impl BubbleTheme {
     }
 }
 
+/// Glass that's drawn again and again just as it was: the dots' bubble while an agent works,
+/// the circles of her menu. Working out every pixel of it is most of what a frame costs.
+#[derive(Default)]
+pub struct GlassCache(Vec<([u64; 8], BubbleTheme, Vec<u32>, i32, i32)>);
+
+impl GlassCache {
+    const KEPT: usize = 6;
+
+    /// The same as `shape.paint`. (One that's growing, fading or lifting differs in every
+    /// frame: that's painted directly.)
+    pub fn paint(&mut self, shape: &BubbleShape, cv: &mut Canvas, theme: &BubbleTheme) {
+        if shape.scale != 1.0 || shape.opacity != 1.0 || shape.lift != 0.0 {
+            return shape.paint(cv, theme);
+        }
+        let (x0, y0, x1, y1) = shape.extent();
+        let at = BubbleShape { x: shape.x - x0 as f64, y: shape.y - y0 as f64, tip: (shape.tip.0 - x0 as f64, shape.tip.1 - y0 as f64), ..*shape };
+        // (to a 64th of a pixel: her menu's places are worked out afresh each frame)
+        let key = [at.x, at.y, at.w, at.h, at.r, at.tip.0, at.tip.1, at.tail_w].map(|v| (v * 64.0).round() as i64 as u64);
+        let found = self.0.iter().position(|(k, t, ..)| *k == key && t == theme);
+        let entry = match found {
+            Some(i) => self.0.remove(i),
+            None => {
+                let (w, h) = (x1 - x0, y1 - y0);
+                let mut px = vec![0; (w.max(0) * h.max(0)) as usize];
+                at.paint(&mut Canvas { px: &mut px, w, h }, theme);
+                (key, *theme, px, w, h)
+            }
+        };
+        let (_, _, px, w, h) = &entry;
+        for y in (-y0).max(0)..(*h).min(cv.h - y0) {
+            for x in (-x0).max(0)..(*w).min(cv.w - x0) {
+                let p = px[(y * w + x) as usize];
+                if p != 0 { over(&mut cv.px[((y0 + y) * cv.w + x0 + x) as usize], p); }
+            }
+        }
+        self.0.push(entry);
+        if self.0.len() > Self::KEPT { self.0.remove(0); }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn kept_glass_looks_exactly_like_fresh_glass() {
+    let area = Area { x: 0.0, y: 0.0, w: 400.0, h: 400.0 };
+    let mut cache = GlassCache::default();
+    for dark in [true, false] {
+        let theme = BubbleTheme::new(dark);
+        // (over her, partly off the canvas, and twice: the second time from the cache)
+        for (head, base) in [(120.0, 90.0), (20.0, 60.0), (120.0, 90.0), (150.0, 91.0)] {
+            let shape = speech_bubble((24.0, 14.0), (11.0, 7.0), head, base, 48.0, area, 1.0, 1.0, 1.0);
+            let (mut fresh, mut kept) = (vec![0; 200 * 100], vec![0; 200 * 100]);
+            shape.paint(&mut Canvas { px: &mut fresh, w: 200, h: 100 }, &theme);
+            cache.paint(&shape, &mut Canvas { px: &mut kept, w: 200, h: 100 }, &theme);
+            assert!(fresh.iter().any(|p| *p != 0) && fresh == kept, "{head},{base}");
+        }
+    }
+    assert!(cache.0.len() <= 4, "the same glass somewhere else is the same glass");
+}
+
 /// The shape of a speech bubble with a tail, for drawing.
 #[derive(Clone, Copy, Debug)]
 pub struct BubbleShape {
@@ -207,40 +268,79 @@ impl BubbleShape {
         self.map(self.x + self.w / 2.0 + (i as f64 - 1.0) * 8.0 * self.dpi, self.y + self.h / 2.0)
     }
 
-    /// Keep a changing hover preview under the pointer, without moving it when the
-    /// natural layout already covers the pointer. It stays centred on Luna: it moves
-    /// up or down to take the pointer (a rounded end is full height at its middle) and
-    /// sideways only if the pointer is past its side. Whole pixels, for crisp text.
+    /// Grow a hovered status pill (Reply, Due) from where it rests, never from the
+    /// mouse entry point. The
+    /// destination contains the pill's entire body, including its rounded ends.
+    /// Preserve its facing edge and use the screen boundary if that side is tight.
     #[cfg(any(test, windows))]
-    pub fn keep_pointer_inside(&mut self, pointer: (f64, f64), area: Area) {
-        let (px, py) = pointer;
-        let margin = (2.0 * self.dpi).ceil();
-        let (hw, hh) = (self.w / 2.0, self.h / 2.0);
-        let inside = |x: f64, y: f64| sd_round_rect(px, py, x + hw, y + hh, hw, hh, self.r) <= -margin;
-        if inside(self.x, self.y) {
-            return;
-        }
-        let inset = margin.min(hw);
-        let x = if px >= self.x + inset && px <= self.x + self.w - inset { self.x } else {
-            self.x.clamp(px - self.w + inset, px - inset)
-                .clamp(area.x, (area.x + area.w - self.w).max(area.x)).round()
+    pub fn fit_reply_pill(&mut self, pill: Self, area: Area) {
+        let center = self.x + self.w / 2.0;
+        let below = pill.tip.1 < pill.y;
+        self.w = self.w.max(pill.w);
+        // One line widens the pill without adding any vertical padding.
+        self.h = self.h.max(pill.h);
+        self.r = self.r.min(pill.r);
+        self.x = (center - self.w / 2.0).round().clamp(pill.x + pill.w - self.w, pill.x)
+            .clamp(area.x, (area.x + area.w - self.w).max(area.x));
+        let y = if below { pill.y } else { pill.y + pill.h - self.h };
+        self.y = y.clamp(area.y, (area.y + area.h - self.h).max(area.y));
+        self.tip = (pill.tip.0, if below { self.y + (pill.tip.1 - pill.y) }
+            else { self.y + self.h + (pill.tip.1 - (pill.y + pill.h)) });
+    }
+
+    /// This far out of her (0 to 1): a small drop at her head, growing to its full size from
+    /// there. Also how far its ink has come in: only once there's room, and never scaled.
+    #[cfg(any(test, windows))]
+    pub fn emerge(self, out: f64) -> (Self, f64) {
+        if out >= 1.0 { return (self, 1.0); }
+        let s = 0.3 + 0.7 * out;
+        let at = |v: f64, tip: f64| tip + (v - tip) * s;
+        let shape = Self {
+            x: at(self.x, self.tip.0), y: at(self.y, self.tip.1),
+            w: self.w * s, h: self.h * s, r: self.r * s, tail_w: self.tail_w * s,
+            opacity: self.opacity * smoothstep(out / 0.35),
+            ..self
         };
-        let on_screen = |y: f64| y.clamp(area.y, (area.y + area.h - self.h).max(area.y)).round();
-        let near = on_screen(self.y.clamp(py - self.h + margin.min(hh), py - margin.min(hh)));
-        let y = if inside(x, near) { near } else { on_screen(py - hh) };
-        self.tip = (self.tip.0 + x - self.x, self.tip.1 + y - self.y);
-        self.x = x;
-        self.y = y;
+        (shape, smoothstep((out - 0.45) / 0.45))
     }
 
     /// Resize the glass around unscaled ink. Expand before bringing in larger
     /// content, and fade larger outgoing content before shrinking around it.
     #[cfg(any(test, windows))]
     pub fn status_morph(self, to: Self, progress: f64, area: Area) -> (Self, f64) {
-        let travel = smoothstep(progress);
-        let grow = smoothstep(progress / 0.32);
-        let shrink = smoothstep((progress - 0.68) / 0.32);
-        let mix = smoothstep((progress - 0.32) / 0.36);
+        self.morph_with_ink(to, progress, area, false)
+    }
+
+    /// Time the most-travelled edge in logical pixels, not the physical DPI or the
+    /// length of the reply. A short collapse hands back control a little sooner.
+    #[cfg(any(test, windows))]
+    pub fn reply_preview_duration(self, to: Self, opening: bool) -> f64 {
+        let distance = [(self.x - to.x).abs(), (self.y - to.y).abs(),
+            (self.x + self.w - to.x - to.w).abs(), (self.y + self.h - to.y - to.h).abs()]
+            .into_iter().fold(0.0_f64, f64::max) / to.dpi.max(0.01);
+        let seconds = (0.138 + distance * 0.00052).min(0.228);
+        if opening { seconds } else { seconds * 0.80 }
+    }
+
+    /// Reply previews unroll their text and glass together. The painter soft-clips
+    /// ink at the moving edge, so there's no separate empty, expanded balloon.
+    #[cfg(any(test, windows))]
+    pub fn reply_preview_morph(self, to: Self, progress: f64, area: Area, initial_mix: f64) -> (Self, f64) {
+        let (shape, mix) = self.morph_with_ink(to, progress, area, true);
+        (shape, initial_mix + (1.0 - initial_mix) * mix)
+    }
+
+    #[cfg(any(test, windows))]
+    fn morph_with_ink(self, to: Self, progress: f64, area: Area, reveal: bool) -> (Self, f64) {
+        let travel = if reveal {
+            // Zero velocity at both ends, but peak speed at 1/3 rather than 1/2.
+            // This gives a quick response without taking a step on the first frame.
+            let t = progress.clamp(0.0, 1.0);
+            t * t * (6.0 - 8.0 * t + 3.0 * t * t)
+        } else { smoothstep(progress) };
+        let grow = if reveal { travel } else { smoothstep(progress / 0.32) };
+        let shrink = if reveal { travel } else { smoothstep((progress - 0.68) / 0.32) };
+        let mix = if reveal { smoothstep((progress - 0.02) / 0.76) } else { smoothstep((progress - 0.32) / 0.36) };
         let mix_at = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let glide = |a, b| mix_at(a, b, travel);
         let size = |a: f64, b: f64| {
@@ -258,7 +358,7 @@ impl BubbleShape {
         };
         let (from_tail, to_tail) = (tail_offset(self), tail_offset(to));
         // Grow away from Luna when the tail is staying on the same edge.
-        let y = if from_tail < 0.0 && to_tail < 0.0 {
+        let y = if reveal || (from_tail < 0.0 && to_tail < 0.0) {
             glide(self.y, to.y)
         } else if from_tail > 0.0 && to_tail > 0.0 {
             glide(self.y + self.h, to.y + to.h) - h
@@ -281,22 +381,30 @@ impl BubbleShape {
         (shape, mix)
     }
 
-    /// Paint shadow, surface and hairline edge into a premultiplied canvas.
-    pub fn paint(&self, cv: &mut Canvas, theme: &BubbleTheme) {
+    /// The canvas pixels it touches, its shadow included: left, top, right, bottom.
+    fn extent(&self) -> (i32, i32, i32, i32) {
         let m = 12.0 * self.dpi;
         let (o, sc) = (self.tip, self.scale.max(0.05));
         let to_canvas = |x: f64, y: f64| (o.0 + (x - o.0) * sc, o.1 + (y - o.1) * sc);
         let (x0, y0) = to_canvas(self.x - m, self.tip.1.min(self.y) - m);
         let (x1, y1) = to_canvas(self.x + self.w + m, self.tip.1.max(self.y + self.h) + m);
+        (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32)
+    }
+
+    /// Paint shadow, surface and hairline edge into a premultiplied canvas.
+    pub fn paint(&self, cv: &mut Canvas, theme: &BubbleTheme) {
+        let (o, sc) = (self.tip, self.scale.max(0.05));
+        let (x0, y0, x1, y1) = self.extent();
         let shadow_dy = (3.0 + 3.0 * self.lift) * self.dpi;
         let blur = (7.0 + 5.0 * self.lift) * self.dpi;
         let shadow_a = theme.shadow * (1.0 + 0.6 * self.lift);
         let top = o.1 + (self.y - o.1) * sc;
         let height = (self.h * sc).max(1.0);
-        for py in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(cv.h) {
+        for py in y0.max(0)..y1.min(cv.h) {
             // 0 at the top of the bubble, 1 at the bottom (for the light on the glass)
             let t = ((py as f64 + 0.5 - top) / height).clamp(0.0, 1.0);
-            for px in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(cv.w) {
+            let (sheen_here, rim_here) = (theme.sheen * (1.0 - t).powi(2), theme.rim * (1.0 - t).powf(1.5));
+            for px in x0.max(0)..x1.min(cv.w) {
                 // back into the bubble's own (unscaled) space
                 let (sx, sy) = (o.0 + (px as f64 + 0.5 - o.0) / sc, o.1 + (py as f64 + 0.5 - o.1) / sc);
                 let d = self.sd(sx, sy) * sc;
@@ -316,7 +424,7 @@ impl BubbleShape {
                     let c = theme.surface;
                     over(dst, pm([c[0], c[1], c[2], 255], (cov * theme.glass * 255.0) as u8));
                     // light on the upper part of the glass
-                    let sheen = theme.sheen * (1.0 - t).powi(2) * cov;
+                    let sheen = sheen_here * cov;
                     if sheen > 0.003 {
                         over(dst, pm([255, 255, 255, 255], (sheen * 255.0) as u8));
                     }
@@ -325,7 +433,7 @@ impl BubbleShape {
                     if ring > 0.0 {
                         let e = theme.edge.0;
                         over(dst, pm([e[0], e[1], e[2], 255], (ring * theme.edge.1 * self.opacity * 255.0) as u8));
-                        let rim = ring * theme.rim * (1.0 - t).powf(1.5) * self.opacity;
+                        let rim = ring * rim_here * self.opacity;
                         if rim > 0.003 {
                             over(dst, pm([255, 255, 255, 255], (rim * 255.0) as u8));
                         }
@@ -373,204 +481,100 @@ pub fn speech_bubble(content: (f64, f64), pad: (f64, f64), head_x: f64, base_y: 
     }
 }
 
-/// Prefer a free vertical spot for the taller widget notice. If the open panel
-/// occupies those spots, try beside Luna instead. Leave the normal position as
-/// a last resort on a screen too small to fit both windows without overlap.
-pub fn widget_notice_spot(sh: BubbleShape, cat: (f64, f64, f64, f64), a: Area, panel: (f64, f64, f64, f64), above: bool) -> BubbleShape {
-    let (x, y, w, h) = cat;
-    let (px, py, pw, ph) = panel;
-    let gap = (6.0 * sh.dpi).round();
-    let fits = |b: &BubbleShape| b.x >= a.x && b.x + b.w <= a.x + a.w
-        && b.y >= a.y && b.y + b.h <= a.y + a.h
-        && (b.x + b.w <= px || b.x >= px + pw || b.y + b.h <= py || b.y >= py + ph);
-    let vertical = |up| {
-        let tip = (if up { y - 2.0 * sh.dpi } else { y + h + 2.0 * sh.dpi }).round();
-        BubbleShape { y: if up { tip - gap - sh.h } else { tip + gap }, tip: (sh.tip.0, tip), ..sh }
-    };
-    for b in [vertical(!above), vertical(above)] {
-        if fits(&b) { return b; }
-    }
-    let left = x - a.x > a.x + a.w - x - w;
-    let beside = |left| if left { x - sh.w - gap } else { x + w + gap };
-    for bx in [beside(left), beside(!left), px - sh.w - gap, px + pw + gap] {
-        let by = (y + (h - sh.h) / 2.0).clamp(a.y, (a.y + a.h - sh.h).max(a.y)).round();
-        let b = BubbleShape { x: bx.round(), y: by, tail_w: 0.0,
-            tip: (bx + sh.w / 2.0, by + sh.h / 2.0), ..sh };
-        if fits(&b) { return b; }
-    }
-    sh
-}
-
-#[cfg(test)]
-#[test]
-fn widget_notice_avoids_a_carried_panel_at_both_screen_edges() {
-    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
-    for (cat, panel, above) in [
-        ((730.0, 552.0, 60.0, 48.0), (480.0, 180.0, 320.0, 370.0), true),
-        ((10.0, 0.0, 60.0, 48.0), (0.0, 54.0, 320.0, 360.0), false),
-    ] {
-        let (x, y, w, h) = cat;
-        let start = speech_bubble((170.0, 55.0), (12.0, 7.0), x+w/2.0, y, h, a, 1.0, 1.0, 1.0);
-        let spot = widget_notice_spot(start, cat, a, panel, above);
-        let (px, py, pw, ph) = panel;
-        assert!(spot.x >= a.x && spot.x + spot.w <= a.w && spot.y >= a.y && spot.y + spot.h <= a.h);
-        assert!(spot.x + spot.w <= px || spot.x >= px+pw || spot.y + spot.h <= py || spot.y >= py+ph);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DotsSide { Above, Below, Left, Right }
 
-/// A tuck only delays a new pill. A pill already on the desktop is independent.
-pub fn approval_pill_visible(waiting: bool, tucking: bool, already_visible: bool) -> bool {
-    waiting && (!tucking || already_visible)
+/// Which side of her a pill is on and, beside her, how much width it takes there.
+pub fn pill_claim((x, y, w, h): (f64, f64, f64, f64), cat: (f64, f64, f64, f64), dpi: f64) -> (DotsSide, f64) {
+    let pad = w + 6.0 * dpi;
+    if x + w <= cat.0 { (DotsSide::Left, pad) }
+    else if x >= cat.0 + cat.2 { (DotsSide::Right, pad) }
+    else { (if y + h <= cat.1 + dpi { DotsSide::Above } else { DotsSide::Below }, 0.0) }
 }
 
-/// Keep a visible approval pill on its side when the carried panel disappears.
-pub fn approval_pill_spot(mut sh: BubbleShape, cat: (f64, f64, f64, f64), area: Area, carried_above: Option<bool>, previous: Option<DotsSide>) -> BubbleShape {
+/// Where a pill goes while a panel has one side of her (`panel_above`): over or under her on
+/// the other side or, with no room there, beside her. (Room for its taller preview too, so
+/// pointing at it doesn't move it.)
+pub fn beside_panel(mut sh: BubbleShape, cat: (f64, f64, f64, f64), area: Area, panel_above: bool) -> BubbleShape {
     let (x, y, w, h) = cat;
-    let dpi = sh.dpi;
-    let gap = (6.0 * dpi).round();
-    let side = carried_above.map(|was_above| if was_above { DotsSide::Below } else { DotsSide::Above }).or(previous);
-    let Some(side) = side else { return sh };
-    if matches!(side, DotsSide::Above | DotsSide::Below) {
-        let up = side == DotsSide::Above;
-        let tip = (if up { y - 2.0 * dpi } else { y + h + 2.0 * dpi }).round();
-        let by = if up { tip - gap - sh.h } else { tip + gap };
-        if by >= area.y && by + sh.h <= area.y + area.h {
-            sh.y = by;
-            sh.tip.1 = tip;
-            return sh;
-        }
-    }
-    // If there's no panel in the way, the default speech spot is free.
-    if carried_above.is_none() && matches!(side, DotsSide::Above | DotsSide::Below) {
+    let (dpi, gap) = (sh.dpi, (6.0 * sh.dpi).round());
+    let need = sh.h.max(80.0 * dpi);
+    let tip = (if panel_above { y + h + 2.0 * dpi } else { y - 2.0 * dpi }).round();
+    if if panel_above { tip + gap + need <= area.y + area.h } else { tip - gap - need >= area.y } {
+        sh.y = if panel_above { tip + gap } else { tip - gap - sh.h };
+        sh.tip.1 = tip;
         return sh;
     }
-    let left = x - area.x;
-    let right = area.x + area.w - x - w;
-    let use_left = match side {
-        DotsSide::Left if left >= sh.w + gap => true,
-        DotsSide::Right if right >= sh.w + gap => false,
-        _ => left > right,
-    };
-    if left.max(right) >= sh.w + gap {
-        sh.x = if use_left { x - sh.w - gap } else { x + w + gap };
-        sh.y = (y + (h - sh.h) / 2.0).clamp(area.y, (area.y + area.h - sh.h).max(area.y));
-        sh.tip = (sh.x + sh.w / 2.0, sh.y + sh.h / 2.0);
-        sh.tail_w = 0.0;
-    }
+    let left = x - area.x > area.x + area.w - (x + w);
+    let spot = if left { x - sh.w - gap } else { x + w + gap };
+    sh.x = spot.clamp(area.x, (area.x + area.w - sh.w).max(area.x)).round();
+    sh.y = (y + (h - sh.h) / 2.0).clamp(area.y, (area.y + area.h - sh.h).max(area.y)).round();
+    sh.tip = (if left { sh.x + sh.w } else { sh.x }, sh.y + sh.h / 2.0); // (it grows from the edge facing her)
+    sh.tail_w = 0.0;
     sh
 }
 
 #[cfg(test)]
 #[test]
-fn a_visible_approval_pill_stays_put_when_another_panel_tucks() {
-    assert!(!approval_pill_visible(true, true, false));
-    assert!(approval_pill_visible(true, true, true));
-    assert!(approval_pill_visible(true, false, false));
-    assert!(!approval_pill_visible(false, true, true));
-
+fn a_pill_beside_a_panel_keeps_off_it_and_its_preview_stays_on_that_side() {
     let area = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
-    for (cat, side) in [
-        ((400.0, 250.0, 60.0, 48.0), DotsSide::Below),
-        ((400.0, 552.0, 60.0, 48.0), DotsSide::Left),
+    let shape = |size, (x, y, w, h): (f64, f64, f64, f64)| speech_bubble(size, (11.0, 7.0), x + w / 2.0, y, h, area, 1.0, 1.0, 1.0);
+    for (cat, above, side) in [
+        ((400.0, 300.0, 60.0, 48.0), true, DotsSide::Below),
+        ((400.0, 100.0, 60.0, 48.0), false, DotsSide::Above),
+        ((700.0, 552.0, 60.0, 48.0), true, DotsSide::Left),
+        ((40.0, 500.0, 60.0, 48.0), true, DotsSide::Right),
+        ((40.0, 0.0, 60.0, 48.0), false, DotsSide::Right),
     ] {
-        let (x, y, w, h) = cat;
-        let sh = speech_bubble((100.0, 14.0), (11.0, 7.0), x + w / 2.0, y, h, area, 1.0, 1.0, 1.0);
-        let before = approval_pill_spot(sh, cat, area, Some(true), None);
-        let after = approval_pill_spot(sh, cat, area, None, Some(side));
-        assert_eq!((before.x, before.y, before.tip), (after.x, after.y, after.tip));
+        for size in [(50.0, 14.0), (200.0, 55.0)] {
+            let sh = beside_panel(shape(size, cat), cat, area, above);
+            assert!(sh.x >= 0.0 && sh.x + sh.w <= 800.0 && sh.y >= 0.0 && sh.y + sh.h <= 600.0, "{sh:?}");
+            assert_eq!(pill_claim((sh.x, sh.y, sh.w, sh.h), cat, 1.0).0, side);
+            assert!(match side {
+                DotsSide::Above => sh.y + sh.h <= cat.1,
+                DotsSide::Below => sh.y >= cat.1 + cat.3,
+                DotsSide::Left => sh.x + sh.w <= cat.0,
+                DotsSide::Right => sh.x >= cat.0 + cat.2,
+            }, "{side:?} {sh:?}");
+        }
     }
 }
 
-/// Keep the working shortcut out of the carried panel. With no panel, use the ordinary
-/// speech spot. On a screen edge, a compact pill beside Luna is still clickable.
-pub fn working_dots_shape(cat: (f64, f64, f64, f64), head_x: f64, a: Area, dpi: f64, panel_above: Option<bool>) -> (BubbleShape, DotsSide) {
-    let (x, y, w, h) = cat;
-    let mut sh = speech_bubble((24.0 * dpi, 14.0 * dpi), ((11.0 * dpi).round(), (7.0 * dpi).round()),
-        head_x, y, h, a, dpi, 1.0, 1.0);
-    let speech_side = if sh.y < y { DotsSide::Above } else { DotsSide::Below };
-    match panel_above {
-        None => return (sh, speech_side),
-        Some(false) if speech_side == DotsSide::Above => return (sh, DotsSide::Above),
-        Some(true) => {
-            let tip = (y + h + 2.0 * dpi).round();
-            let below = tip + (6.0 * dpi).round();
-            if below + sh.h <= a.y + a.h {
-                sh.y = below;
-                sh.tip.1 = tip;
-                return (sh, DotsSide::Below);
-            }
-        }
-        _ => {}
-    }
-    let left = x - a.x > a.x + a.w - (x + w);
-    let beside = if left { x - sh.w - 6.0 * dpi } else { x + w + 6.0 * dpi };
-    sh.x = beside.clamp(a.x, (a.x + a.w - sh.w).max(a.x)).round();
-    sh.y = (y + (h - sh.h) / 2.0).clamp(a.y, (a.y + a.h - sh.h).max(a.y)).round();
-    sh.tail_w = 0.0;
-    sh.tip = (sh.x + sh.w / 2.0, sh.y + sh.h / 2.0);
-    (sh, if left { DotsSide::Left } else { DotsSide::Right })
+/// The working dots, in the ordinary speech spot.
+pub fn working_dots_shape(cat: (f64, f64, f64, f64), head_x: f64, a: Area, dpi: f64) -> BubbleShape {
+    let (_, y, _, h) = cat;
+    speech_bubble((24.0 * dpi, 14.0 * dpi), ((11.0 * dpi).round(), (7.0 * dpi).round()),
+        head_x, y, h, a, dpi, 1.0, 1.0)
 }
 
 #[cfg(test)]
 #[test]
-fn working_dots_fit_between_luna_and_the_available_screen_space() {
+fn working_dots_are_over_her_unless_the_screen_ends_there() {
     let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
     let center = (400.0, 300.0, 60.0, 48.0);
-    assert_eq!(working_dots_shape(center, 430.0, a, 1.0, None).1, DotsSide::Above);
-    assert_eq!(working_dots_shape(center, 430.0, a, 1.0, Some(true)).1, DotsSide::Below);
+    let side = |cat, head| {
+        let s = working_dots_shape(cat, head, a, 1.0);
+        pill_claim((s.x, s.y, s.w, s.h), cat, 1.0).0
+    };
+    assert_eq!(side(center, 430.0), DotsSide::Above);
     let bottom = (730.0, 552.0, 60.0, 48.0);
-    let (sh, side) = working_dots_shape(bottom, 760.0, a, 1.0, Some(true));
-    assert_eq!(side, DotsSide::Left);
-    assert!(sh.x >= a.x && sh.x + sh.w < bottom.0 && sh.y + sh.h <= a.y + a.h);
+    assert_eq!(side(bottom, 760.0), DotsSide::Above);
     let top = (10.0, 0.0, 60.0, 48.0);
-    assert_eq!(working_dots_shape(top, 40.0, a, 1.0, None).1, DotsSide::Below);
-    assert_eq!(working_dots_shape(top, 40.0, a, 1.0, Some(false)).1, DotsSide::Right);
+    assert_eq!(side(top, 40.0), DotsSide::Below);
 }
 
 #[test]
 fn working_dots_are_centered_on_each_side() {
     let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
     for dpi in [1.0, 1.25, 2.0] {
-        for (cat, panel) in [
-            ((400.0, 300.0, 60.0, 48.0), None),
-            ((400.0, 300.0, 60.0, 48.0), Some(true)),
-            ((730.0, 552.0, 60.0, 48.0), Some(true)),
-            ((10.0, 0.0, 60.0, 48.0), Some(false)),
-        ] {
-            let (pill, _) = working_dots_shape(cat, cat.0 + 30.0, a, dpi, panel);
+        for cat in [(400.0, 300.0, 60.0, 48.0), (730.0, 552.0, 60.0, 48.0), (10.0, 0.0, 60.0, 48.0)] {
+            let pill = working_dots_shape(cat, cat.0 + 30.0, a, dpi);
             let center = (pill.x + pill.w / 2.0, pill.y + pill.h / 2.0);
             assert_eq!(pill.working_dot_center(0), (center.0 - 8.0 * dpi, center.1));
             assert_eq!(pill.working_dot_center(1), center);
             assert_eq!(pill.working_dot_center(2), (center.0 + 8.0 * dpi, center.1));
         }
     }
-}
-
-#[test]
-fn hover_preview_reflow_keeps_the_pointer_inside_the_glass() {
-    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
-    let dots = working_dots_shape((10.0, 64.0, 60.0, 48.0), 40.0, a, 1.25, None).0;
-    let preview = speech_bubble((240.0, 60.0), (15.0, 9.0), 40.0, 64.0, 48.0, a, 1.25, 1.0, 1.0);
-    // The taller preview would normally flip below Luna, away from the hovered dots.
-    assert!(dots.y < 64.0 && preview.y > 64.0);
-    let pointer = (dots.x + dots.w / 2.0, dots.y + dots.h / 2.0);
-    assert!(preview.sd(pointer.0, pointer.1) > 0.0);
-    let mut held = preview;
-    held.keep_pointer_inside(pointer, a);
-    assert!(held.sd(pointer.0, pointer.1) <= -2.0);
-    assert!(held.y >= a.y && held.x >= a.x);
-
-    // A shorter label must still cover a pointer near the old preview's far end.
-    let pointer = (held.x + held.w - 16.0, held.y + held.h / 2.0);
-    let mut shorter = dots;
-    shorter.keep_pointer_inside(pointer, a);
-    assert!(shorter.sd(pointer.0, pointer.1) <= -2.0);
-    let settled = (shorter.x, shorter.y, shorter.tip);
-    shorter.keep_pointer_inside(pointer, a);
-    assert_eq!((shorter.x, shorter.y, shorter.tip), settled);
 }
 
 #[test]
@@ -581,7 +585,7 @@ fn the_bubble_over_her_head_never_steps_sideways() {
         for head in [600.0, 601.0, 777.0] {
             let cat = (head - 32.0, 500.0, 64.0, 51.0);
             // the working dots, then pills and previews of every width parity
-            let mut shapes = vec![working_dots_shape(cat, head, a, dpi, None).0];
+            let mut shapes = vec![working_dots_shape(cat, head, a, dpi)];
             for content in [37.0, 38.0, 51.5, 120.0, 121.0, 229.0] {
                 shapes.push(speech_bubble((content * dpi, 14.0 * dpi), pad, head, cat.1, cat.3, a, dpi, 1.0, 1.0));
             }
@@ -598,16 +602,15 @@ fn the_bubble_over_her_head_never_steps_sideways() {
                     }
                 }
             }
-            // hovering a pill anywhere on it (its rounded ends too) never pushes the
-            // wider preview sideways; it may only move toward the pointer, up or down
+            // a hovered pill's wider preview stays on the same centre and covers the
+            // whole resting pill, wherever the pointer entered it
             let pill = shapes[1];
-            let preview = speech_bubble((180.0 * dpi, 40.0 * dpi), (12.0 * dpi, 7.0 * dpi), head, cat.1, cat.3, a, dpi, 1.0, 1.0);
-            let m = 3.0 * dpi;
-            for (px, py) in [(pill.x - m, pill.y - m), (pill.x + pill.w + m, pill.y + pill.h + m), (head, pill.y + pill.h / 2.0), (pill.x + 1.0, pill.y + 1.0)] {
-                let mut held = preview;
-                held.keep_pointer_inside((px, py), a);
-                assert_eq!(held.x, preview.x, "@{dpi} pointer {px},{py}");
-                assert!(held.sd(px, py) <= -(2.0 * dpi).ceil(), "@{dpi} pointer {px},{py} is on the glass");
+            let mut held = speech_bubble((180.0 * dpi, 40.0 * dpi), (12.0 * dpi, 7.0 * dpi), head, cat.1, cat.3, a, dpi, 1.0, 1.0);
+            let centre = held.x;
+            held.fit_reply_pill(pill, a);
+            assert_eq!(held.x, centre, "@{dpi}");
+            for (px, py) in [(pill.x + pill.r, pill.y + 1.0), (pill.x + pill.w - pill.r, pill.y + pill.h - 1.0), (head, pill.y + pill.h / 2.0), (pill.x + 1.0, pill.y + pill.h / 2.0)] {
+                assert!(held.sd(px, py) <= 0.0, "@{dpi} pointer {px},{py} is on the glass");
             }
         }
     }
@@ -616,7 +619,7 @@ fn the_bubble_over_her_head_never_steps_sideways() {
 #[test]
 fn status_morph_keeps_glass_visible_and_makes_room_for_both_labels() {
     let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
-    let from = working_dots_shape((400.0, 300.0, 60.0, 48.0), 430.0, a, 1.25, None).0;
+    let from = working_dots_shape((400.0, 300.0, 60.0, 48.0), 430.0, a, 1.25);
     let to = speech_bubble((250.0, 60.0), (15.0, 9.0), 430.0, 300.0, 48.0, a, 1.25, 1.0, 1.0);
     let pointer = (from.x + from.w / 2.0, from.y + from.h / 2.0);
     for (start, end) in [(from, to), (to, from)] {
@@ -638,9 +641,149 @@ fn status_morph_keeps_glass_visible_and_makes_room_for_both_labels() {
     }
 }
 
+#[test]
+fn one_line_reply_hover_keeps_the_pill_height_and_vertical_position() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    for dpi in [1.0, 1.25, 1.5, 2.0] {
+        let glyph_size = |s| {
+            let m = crate::text::render(s, 13.0 * dpi, 230.0 * dpi).unwrap();
+            (m.w as f64, m.h as f64)
+        };
+        let (w, h) = glyph_size("Reply");
+        for base in [10.0, 250.0] {
+            let pad_y = (7.0 * dpi).round();
+            let pill = speech_bubble((w + 12.0 * dpi, h), ((11.0 * dpi).round(), pad_y), 400.0, base, 48.0 * dpi, a, dpi, 1.0, 1.0);
+            let mut preview = speech_bubble(glyph_size("Open the unread reply"), ((12.0 * dpi).round(), pad_y), 400.0, base, 48.0 * dpi, a, dpi, 1.0, 1.0);
+            preview.fit_reply_pill(pill, a);
+            for n in 0..=30 {
+                let (frame, _) = pill.reply_preview_morph(preview, n as f64 / 30.0, a, 0.0);
+                assert_eq!((frame.h, frame.y, frame.r, frame.tip.1), (pill.h, pill.y, pill.r, pill.tip.1), "dpi {dpi}, frame {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn reply_hover_uses_the_same_destination_from_every_edge() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    let pill = speech_bubble((48.0, 14.0), (12.0, 7.0), 300.0, 60.0, 48.0, a, 1.0, 1.0, 1.0);
+    let mut preview = speech_bubble((240.0, 60.0), (12.0, 7.0), 300.0, 60.0, 48.0, a, 1.0, 1.0, 1.0);
+    assert!(preview.tip.1 < preview.y, "the unanchored preview would flip below Luna");
+    preview.fit_reply_pill(pill, a);
+    assert_eq!(preview.y, a.y, "near the top, use the available space without flipping sides");
+    assert!(preview.tip.1 > preview.y + preview.h, "the pill's tail stays on the same edge");
+    let (x, y) = (pill.x + pill.w / 2.0, pill.y + pill.h / 2.0);
+    let approaches = [(x, pill.y + 2.0), (x, pill.y + pill.h - 2.0), (pill.x + 2.0, y), (pill.x + pill.w - 2.0, y)];
+    for i in 0..=60 {
+        let (frame, _) = pill.reply_preview_morph(preview, i as f64 / 60.0, a, 0.0);
+        assert!(approaches.iter().all(|&(x, y)| frame.sd(x, y) <= 0.0), "all four approaches stay on the same painted path at frame {i}");
+    }
+}
+
+#[test]
+fn reply_hover_does_not_jolt_on_its_first_frame_at_a_rounded_corner() {
+    let a = Area { x: 0.0, y: 0.0, w: 800.0, h: 600.0 };
+    let pill = speech_bubble((48.0, 14.0), (12.0, 7.0), 300.0, 60.0, 48.0, a, 1.0, 1.0, 1.0);
+    let mut preview = speech_bubble((240.0, 60.0), (12.0, 7.0), 300.0, 60.0, 48.0, a, 1.0, 1.0, 1.0);
+    let pointer = (pill.x + pill.w - 3.0, pill.y + 6.0);
+    assert!(pill.sd(pointer.0, pointer.1) < 0.0, "the pointer starts on painted glass");
+    preview.fit_reply_pill(pill, a);
+    let mut previous = pill;
+    for i in 0..=60 {
+        let (shape, _) = pill.reply_preview_morph(preview, i as f64 / 60.0, a, 0.0);
+        assert!((shape.x - previous.x).abs() <= 4.0 && (shape.y - previous.y).abs() <= 3.0, "jump at frame {i}: {previous:?} → {shape:?}");
+        assert!(shape.sd(pointer.0, pointer.1) < 0.5, "the painted hit stays under a stationary pointer at frame {i}");
+        previous = shape;
+    }
+    assert_eq!((previous.x, previous.y), (preview.x, preview.y));
+}
+
+#[test]
+fn reply_hover_stays_under_the_pointer_near_screen_edges_and_at_different_scales() {
+    let a = Area { x: -800.0, y: 0.0, w: 800.0, h: 600.0 };
+    for dpi in [1.0, 1.25, 1.5, 2.0] {
+        for (x, y) in [(-790.0, 58.0), (-12.0, 76.0), (-400.0, 260.0), (-760.0, 470.0)] {
+            let bubble = |w, h| speech_bubble((w * dpi, h * dpi), (12.0 * dpi, 7.0 * dpi), x, y, 48.0 * dpi, a, dpi, 1.0, 1.0);
+            let from = bubble(50.0, 14.0);
+            let mut to = bubble(180.0, 57.0);
+            to.fit_reply_pill(from, a);
+            for x_fraction in [0.07, 0.15, 0.50, 0.85, 0.93] {
+                for y_fraction in [0.08, 0.20, 0.50, 0.80, 0.92] {
+                    let p = (from.x + x_fraction * from.w, from.y + y_fraction * from.h);
+                    if from.sd(p.0, p.1) > -1.0 { continue; }
+                    for n in 0..=60 {
+                        let (frame, _) = from.reply_preview_morph(to, n as f64 / 60.0, a, 0.0);
+                        assert!(frame.sd(p.0, p.1) <= 0.0, "{dpi}x frame {n}: {p:?} lost from {frame:?}");
+                        assert!(frame.x >= a.x && frame.y >= a.y && frame.x + frame.w <= a.x + a.w && frame.y + frame.h <= a.y + a.h);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reply_preview_pacing_follows_edge_travel_not_resolution() {
+    let a = Area { x: 0.0, y: 0.0, w: 1600.0, h: 1200.0 };
+    let sample = |dpi| {
+        let bubble = |w, h| speech_bubble((w * dpi, h * dpi), (12.0 * dpi, 7.0 * dpi), 600.0, 440.0, 50.0 * dpi, a, dpi, 1.0, 1.0);
+        let pill = bubble(48.0, 14.0);
+        let small = bubble(90.0, 14.0);
+        let large = bubble(230.0, 60.0);
+        let small_time = pill.reply_preview_duration(small, true);
+        let large_time = pill.reply_preview_duration(large, true);
+        let halfway = pill.reply_preview_morph(large, 0.4, a, 0.0).0;
+        assert!((0.14..0.17).contains(&small_time));
+        assert!((0.18..0.21).contains(&large_time));
+        assert!(large_time - small_time >= 0.025, "large changes get more time");
+        assert!(halfway.w >= (pill.w + large.w) / 2.0 && large_time * 0.4 < 0.08);
+        assert!(large.reply_preview_duration(pill, false) < large_time);
+        assert!(halfway.reply_preview_duration(pill, false) < large.reply_preview_duration(pill, false));
+        let first = pill.reply_preview_morph(large, 0.0, a, 0.0).0;
+        assert_eq!((first.x, first.y, first.w, first.h), (pill.x, pill.y, pill.w, pill.h));
+        (small_time, large_time)
+    };
+    assert_eq!(sample(1.0), sample(2.0));
+}
+
+#[test]
+fn reply_preview_reveals_ink_while_the_glass_is_still_growing() {
+    let a = Area { x: 0.0, y: 0.0, w: 600.0, h: 400.0 };
+    let pill = speech_bubble((33.0, 13.0), (12.0, 7.0), 300.0, 220.0, 40.0, a, 1.0, 1.0, 1.0);
+    let preview = speech_bubble((220.0, 58.0), (12.0, 7.0), 300.0, 220.0, 40.0, a, 1.0, 1.0, 1.0);
+    let (early, mix) = pill.reply_preview_morph(preview, 0.24, a, 0.0);
+    assert!(mix > 0.0 && early.w > pill.w && early.w < preview.w);
+    assert!(early.h > pill.h && early.h < preview.h);
+    let (middle, mix) = pill.reply_preview_morph(preview, 0.4, a, 0.0);
+    assert!(mix > 0.45 && mix < 0.55 && middle.w > early.w && middle.w < preview.w);
+    assert!(middle.w > (pill.w + preview.w) / 2.0, "it reaches the halfway size early without overshooting");
+    assert_eq!(pill.reply_preview_morph(preview, 1.0, a, 0.0).0.w, preview.w);
+    let (reversed, reverse_mix) = middle.reply_preview_morph(pill, 0.0, a, 1.0 - mix);
+    assert_eq!((reversed.x, reversed.y, reversed.w, reversed.h), (middle.x, middle.y, middle.w, middle.h));
+    assert_eq!(reverse_mix, 1.0 - mix, "reversing preserves both labels' current opacity");
+    let mut px = vec![0; 600 * 400];
+    let mut c = Canvas { px: &mut px, w: 600, h: 400 };
+    paint_revealing_text(&mut c, &early, &vec![255; 220 * 58], 220, 58,
+        early.x + (early.w - 220.0) / 2.0, early.y + (early.h - 58.0) / 2.0, [255; 3], false);
+    assert!(c.px.iter().any(|p| *p >> 24 > 0));
+    for (n, _) in c.px.iter().enumerate().filter(|(_, p)| **p >> 24 > 0) {
+        assert!(early.sd((n % 600) as f64 + 0.5, (n / 600) as f64 + 0.5) < 0.0);
+    }
+}
+
 /// Draw a text coverage mask (from GDI) at (x, y) in bubble space, scaled with the bubble.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool) {
+    paint_text_inner(cv, shape, cov, tw, th, x, y, ink, boost, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_revealing_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool) {
+    paint_text_inner(cv, shape, cov, tw, th, x, y, ink, boost, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_text_inner(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th: i32, x: f64, y: f64, ink: [u8; 3], boost: bool, reveal: bool) {
     let sc = shape.scale.max(0.05);
     let (cx0, cy0) = shape.map(x, y);
     let (cx1, cy1) = shape.map(x + tw as f64, y + th as f64);
@@ -668,7 +811,8 @@ pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th:
             }
             // dark text on a light bubble reads thin with grayscale coverage: lift it a little
             let c = if boost { 255.0 * (c / 255.0).powf(0.78) } else { c };
-            let a = c / 255.0 * shape.opacity;
+            let edge = if reveal { ((-shape.sd(x + u, y + v) - 2.0 * shape.dpi) / (5.0 * shape.dpi)).clamp(0.0, 1.0) } else { 1.0 };
+            let a = c / 255.0 * shape.opacity * edge;
             over(&mut cv.px[(py * cv.w + px) as usize], pm([ink[0], ink[1], ink[2], 255], (a * 255.0) as u8));
         }
     }
@@ -679,6 +823,7 @@ pub fn paint_text(cv: &mut Canvas, shape: &BubbleShape, cov: &[u8], tw: i32, th:
 pub enum Icon {
     Chat,
     Settings,
+    Add,
     Globe,
     /// Something else you added (a file, a script): "open".
     #[default]
@@ -729,6 +874,11 @@ pub fn paint_icon(cv: &mut Canvas, icon: Icon, cx: f64, cy: f64, unit: f64, colo
                         .min(sd_segment(p, (6.8, -6.8), (6.8, -1.8)));
                     (frame.min(arrow), f64::MAX)
                 }
+                Icon::Add => (
+                    sd_segment(p, (-4.0, 0.0), (4.0, 0.0))
+                        .min(sd_segment(p, (0.0, -4.0), (0.0, 4.0))),
+                    f64::MAX,
+                ),
                 Icon::Settings => {
                     // two sliders
                     let k1 = (p.0 - 2.6).hypot(p.1 + 3.6) - 2.3;
@@ -804,6 +954,39 @@ pub fn paint_dot(cv: &mut Canvas, cx: f64, cy: f64, r: f64, rgb: [u8; 3], opacit
             if cov > 0.0 {
                 over(&mut cv.px[(py * cv.w + px) as usize], pm([rgb[0], rgb[1], rgb[2], 255], (cov * 255.0) as u8));
             }
+        }
+    }
+}
+
+/// Unlike an ordinary window, a Win32 per-pixel layered window passes input through
+/// pixels with zero alpha. Paint a faint fill under the dotted rim so a press between
+/// the dots or beside the plus glyph still lands on Luna.
+pub fn paint_new_widget_button(cv: &mut Canvas, sh: &BubbleShape, theme: &BubbleTheme) {
+    let (cx, cy) = sh.tip;
+    let radius = sh.r * sh.scale;
+    paint_dot(cv, cx, cy, radius, theme.surface, sh.opacity * (0.08 + 0.08 * sh.lift));
+    for dot in 0..24 {
+        let angle = dot as f64 * std::f64::consts::TAU / 24.0;
+        let edge = radius - sh.dpi * sh.scale;
+        paint_dot(cv, cx + edge * angle.cos(), cy + edge * angle.sin(),
+            0.75 * sh.dpi * sh.scale, theme.ink, sh.opacity * (0.36 + 0.30 * sh.lift));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dotted_new_widget_button_has_a_contiguous_input_surface() {
+    let mut px = [0; 64 * 64];
+    let mut cv = Canvas { px: &mut px, w: 64, h: 64 };
+    let sh = BubbleShape { x: 14.0, y: 14.0, w: 36.0, h: 36.0, r: 18.0,
+        tip: (32.0, 32.0), tail_w: 0.0, scale: 1.0, opacity: 1.0, dpi: 1.0, lift: 0.0 };
+    paint_new_widget_button(&mut cv, &sh, &BubbleTheme::new(true));
+    for y in 0..64 {
+        for x in 0..64 {
+            let distance = (x as f64 + 0.5 - 32.0).hypot(y as f64 + 0.5 - 32.0);
+            let alpha = px[y * 64 + x] >> 24;
+            if distance < 17.5 { assert!(alpha > 0, "click would pass through at {x}, {y}"); }
+            if distance > 19.0 { assert_eq!(alpha, 0, "surrounding desktop at {x}, {y}"); }
         }
     }
 }

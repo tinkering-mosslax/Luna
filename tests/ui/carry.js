@@ -28,6 +28,15 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     window.__openHeight = h;
     return window.__openRun >= 3;
   }, null, { polling: 100 });
+  // (the glass spring and fades run on frames: wait until nothing has changed for
+  // three frames, bounded, rather than a wall-clock guess a stalled renderer outruns)
+  const settle = () => p.waitForFunction(() => {
+    const g = document.getElementById('glass').getBoundingClientRect(), b = document.getElementById('bubble');
+    const key = [g.height, g.top, getComputedStyle(b).opacity, document.getElementById('stage').dataset.side].join();
+    window.__settle = key === window.__settleKey ? (window.__settle || 0) + 1 : 0;
+    window.__settleKey = key;
+    return window.__settle >= 3 && !b.getAnimations().some((m) => m.playState === 'running');
+  }, null, { polling: 'raf', timeout: 5000 }).catch(() => {});
   const geo = () => p.evaluate(() => { const g = document.getElementById('glass').getBoundingClientRect(), t = document.getElementById('tail').getBoundingClientRect(); return { left: g.left, w: g.width, top: g.top, h: g.height, tail: t.left + t.width / 2 }; });
   const g0 = await geo();
   const reg = () => p.evaluate(() => (window.__calls || []).filter((c) => c[0] === 'bubble_region').pop()[1]);
@@ -53,7 +62,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   check('the tail ends up as near her as the corner allows', Math.abs((await geo()).tail - (g0.left + g0.w - 28)) < 1, await geo());
   // less room above as she's carried up: it gets smaller, smoothly
   await p.evaluate(() => window.__emit('bubble-anchor', { side: 'above', tail: 340, room: 400 }));
-  await p.waitForTimeout(700);
+  await settle();
   let g = await geo();
   check('carried up, less room: it fits the room left', g.h <= 400 - 12 - 8 + 0.5 && g.h > 300, g);
   // no room above at all: it goes to her other side, out of sight while it does
@@ -65,7 +74,8 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     f();
     window.__emit('bubble-anchor', { side: 'below', tail: 340, room: 700 });
   });
-  await p.waitForTimeout(600);
+  await p.waitForTimeout(300);
+  await settle();
   const ops = await p.evaluate(() => { cancelAnimationFrame(window.__raf); return window.__ops; });
   check('it is out of sight while it changes side', ops.filter((o) => o[1] === 'below').length > 0 && ops.every((o, i) => i === 0 || o[1] === ops[i - 1][1] || o[0] < 0.02), ops.filter((o, i) => i && o[1] !== ops[i - 1][1]));
   check('and fades back in on the other side', ops[ops.length - 1][0] === 1 && ops[ops.length - 1][1] === 'below', ops.slice(-2));
@@ -75,7 +85,11 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   check('below her: it hangs from the top of its window', g.top <= 13, g);
   // several anchors while crossing: the latest counts
   await p.evaluate(() => { window.__emit('bubble-anchor', { side: 'above', tail: 340, room: 800 }); window.__emit('bubble-anchor', { side: 'above', tail: 380, room: 800 }); });
-  await p.waitForTimeout(600);
+  // (the crossing waits for its fade to end: bounded wait for where it lands)
+  await p.waitForFunction(() => {
+    const g = document.getElementById('glass').getBoundingClientRect(), t = document.getElementById('tail').getBoundingClientRect();
+    return document.getElementById('stage').dataset.side === 'above' && Math.abs(t.left + t.width / 2 - 380) < 1 && g.top > 13;
+  }, null, { polling: 'raf', timeout: 5000 }).catch(() => {});
   g = await geo();
   check('crossing back with more anchors on the way: the latest wins', Math.abs(g.tail - 380) < 1 && (await p.$eval('#stage', (e) => e.dataset.side)) === 'above', g);
   check('no errors', !errs.length, errs);

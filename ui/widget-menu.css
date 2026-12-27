@@ -1,0 +1,39 @@
+/* Between openings nothing is drawn, so the window never shows an old menu for a frame. */
+.parked .widget-context { visibility: hidden; }
+/* The room around it is for its shadow: least towards its bubble (see widget_menu.rs). */
+.widget-context {
+  margin: 6px 14px 18px;
+  transform-origin: 24px 0;
+  will-change: transform, opacity;
+  padding: 5px;
+  display: grid;
+  gap: 1px;
+  border-radius: 13px;
+  background: var(--sheen), var(--surface);
+  box-shadow: inset 0 1px 0 var(--rim), var(--glass-shadow);
+}
+.widget-context button {
+  min-width: 0;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 9px;
+  text-align: start;
+  background: transparent;
+  font-size: var(--fs-ui);
+  cursor: pointer;
+}
+.up .widget-context { margin-block: 18px 6px; transform-origin: 24px 100%; }
+/* it holds the keyboard until an arrow key picks an item: no ring of its own */
+.widget-context:focus { outline: none; }
+.widget-context[hidden] { display: none; }
+.widget-context button.danger { color: var(--danger); }
+.widget-context button:is(:hover, :focus-visible) { background: var(--well-strong); }
+.widget-confirm { min-height: 90px; align-content: center; gap: 5px; padding-inline: 10px; }
+.widget-confirm strong { font-size: var(--fs-ui); }
+.widget-confirm p { margin: 0; color: var(--muted); font-size: var(--fs-label); line-height: 1.3; }
+.widget-confirm > div { display: flex; justify-content: flex-end; gap: 4px; }
+.widget-confirm > div button { width: auto; height: 26px; padding-inline: 8px; }
+@media (forced-colors: active) {
+  .widget-context { background: Canvas; outline: 1px solid CanvasText; }
+}

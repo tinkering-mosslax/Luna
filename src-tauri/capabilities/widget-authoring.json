@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widget-authoring",
+  "description": "Only Luna's own bubble opens Customize folders and keeps or discards their drafts.",
+  "windows": ["chat"],
+  "permissions": [
+    "allow-widget-workspace",
+    "allow-widget-draft",
+    "allow-widget-draft-keep",
+    "allow-widget-draft-discard",
+    "allow-widget-drafts",
+    "allow-widget-draft-forget"
+  ]
+}

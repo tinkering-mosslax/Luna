@@ -4,8 +4,8 @@
 //! "view.html": "<base64>", ... } }`. `luna` is the format's version, the key Luna looks for;
 //! `id` is the widget's folder name; `files` are the widget folder's files, by path.
 //!
-//! Settings checks Downloads on open, then while **Add a bubble** or a widget's details
-//! card is visible (see `downloads`). Listing reads packages without running them;
+//! The picker checks a single file before installation. Settings checks Downloads for
+//! newer versions while a widget's details are visible. Reading a package never runs it;
 //! nothing is installed until Add or Update. Installing (see `install`) writes its
 //! folder beside the other kinds, replacing an older copy of the same widget (never the
 //! files bubbles keep: any inside its folder are carried forward), then recycles that
@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 const FORMAT: u32 = 1;
 const EXTENSION: &str = "lunawidget";
 /// The largest download Luna reads (its files are base64, about a third larger).
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_FILES: usize = 64;
+pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_FILES: usize = 64;
 const DOWNLOAD_CHANGED: &str = "download-changed";
 
 #[derive(Deserialize)]
@@ -50,14 +50,14 @@ pub struct Download {
     /// What it says about itself; `id` is its folder name.
     pub kind: Kind,
     pub version: u32,
-    /// Its `icon.png`, for the gallery.
+    /// Its `icon.png`, if provided by the package.
     pub icon: Option<Vec<u8>>,
     /// It brings animations of its own (`animations/*.png`).
     pub animations: bool,
 }
 
 /// Where downloads land: Windows' Downloads folder, wherever you've moved it.
-fn downloads_dir() -> Option<PathBuf> {
+pub(crate) fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("LUNA_DOWNLOADS").map(PathBuf::from).or_else(dirs::download_dir)
 }
 
@@ -72,7 +72,7 @@ struct Unpacked {
 /// Read a `.lunawidget`, refusing anything malformed, oversized, of another format, or
 /// with a file that would land outside its own folder.
 fn unpack(path: &Path) -> Option<Unpacked> {
-    let meta = path.metadata().ok()?;
+    let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
@@ -82,7 +82,8 @@ fn unpack(path: &Path) -> Option<Unpacked> {
         return None;
     }
     let package: Package = serde_json::from_slice(&bytes).ok()?;
-    if package.luna != FORMAT || !kinds::valid_id(&package.id) || package.files.len() > MAX_FILES {
+    if package.luna != FORMAT || !kinds::valid_id(&package.id) || private_revision(&package.id)
+        || package.files.len() > MAX_FILES {
         return None;
     }
     let mut files = Vec::with_capacity(package.files.len());
@@ -112,6 +113,17 @@ pub fn installed_version(id: &str) -> Option<u32> {
     serde_json::from_slice::<Version>(&manifest).ok().map(|v| v.version)
 }
 
+/// The widget files in Downloads as the folder lists them (path, when saved, size), without
+/// opening any: while this is the same, so is what they hold (installing checks the bytes).
+pub(crate) fn downloads_stamp() -> Vec<(PathBuf, Option<std::time::SystemTime>, u64)> {
+    let mut files: Vec<_> = downloads_dir().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case(EXTENSION)))
+        .filter_map(|e| e.metadata().ok().map(|m| (e.path(), m.modified().ok(), m.len())))
+        .collect();
+    files.sort();
+    files
+}
+
 /// Every valid widget download in the Downloads folder, copies included, with when it
 /// was saved.
 fn scan() -> Vec<(PathBuf, std::time::SystemTime, Unpacked)> {
@@ -128,6 +140,21 @@ fn scan() -> Vec<(PathBuf, std::time::SystemTime, Unpacked)> {
         .collect()
 }
 
+fn to_download(path: PathBuf, widget: Unpacked) -> Download {
+    let icon = widget.files.iter().find(|(n, _)| n == "icon.png").map(|(_, b)| b.clone());
+    let animations = widget.files.iter().any(|(n, _)| n.starts_with("animations/") && n.ends_with(".png"));
+    Download { path, fingerprint: widget.fingerprint, kind: widget.kind, version: widget.version, icon, animations }
+}
+
+/// What the selected widget file contains, without installing it. Only files
+/// Luna can actually install are eligible for the confirmation step.
+#[cfg(any(windows, test))]
+pub(crate) fn download_at(path: PathBuf) -> Option<Download> {
+    if !is_download(&path) { return None; }
+    let widget = unpack(&path)?;
+    Some(to_download(path, widget))
+}
+
 /// The widget downloads to show: the newest of each widget only (a browser's second copy,
 /// `todo (1).lunawidget`, counts once).
 pub fn downloads() -> Vec<Download> {
@@ -135,9 +162,7 @@ pub fn downloads() -> Vec<Download> {
     for (path, when, widget) in scan() {
         let later = newest.get(&widget.kind.id).is_none_or(|(v, t, _)| (widget.version, when) > (*v, *t));
         if later {
-            let icon = widget.files.iter().find(|(n, _)| n == "icon.png").map(|(_, b)| b.clone());
-            let animations = widget.files.iter().any(|(n, _)| n.starts_with("animations/") && n.ends_with(".png"));
-            let download = Download { path, fingerprint: widget.fingerprint, kind: widget.kind, version: widget.version, icon, animations };
+            let download = to_download(path, widget);
             newest.insert(download.kind.id.clone(), (download.version, when, download));
         }
     }
@@ -149,16 +174,47 @@ pub fn downloads() -> Vec<Download> {
 /// this version or older goes to the Recycle Bin.
 pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a str>) -> Result<Kind, String> {
     let widget = unpack(path).filter(|w| w.fingerprint == expected).ok_or(DOWNLOAD_CHANGED)?;
-    let id = widget.kind.id.clone();
-    // a widget made for a newer Luna isn't installed: it says so in the gallery instead
+    // Enforce compatibility again at installation, not just at confirmation.
     if let Some(why) = kinds::needs_newer_message(&widget.kind) {
         return Err(why);
     }
+    let id = widget.kind.id.clone();
     if installed_version(&id).is_some_and(|v| v > widget.version) {
         return Err("A newer copy of this widget is already installed.".into());
     }
+    let kind = install_files(&id, &widget.files, kept)?;
+    // one copy remains, Luna's: this widget's downloads (copies included) go to the bin
+    for (download, _, other) in scan() {
+        if other.kind.id == id && other.version <= widget.version
+            && (download != path || other.fingerprint == expected) {
+            let _ = crate::util::to_recycle_bin(&download);
+        }
+    }
+    Ok(kind)
+}
+
+/// Reserved for immutable code revisions referenced by config, never a download ID.
+pub(crate) fn private_revision(id: &str) -> bool {
+    id.starts_with("lr-") && id.len() == 35 && id[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Stage a complete new revision without replacing either old code or saved files.
+pub(crate) fn stage_revision(id: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    if !private_revision(id) || kinds::dir().join(id).symlink_metadata().is_ok() {
+        return Err("Invalid or already staged widget revision.".into());
+    }
+    install_files(id, files, std::iter::empty()).map(|_| ())
+}
+
+/// Write a widget's checked files as its installed folder `id`, replacing any older copy
+/// atomically: a failed write leaves the old one in place. Bubbles' saved files inside the
+/// old folder (`kept`) are carried forward. Used by downloads and by Customize drafts.
+pub(crate) fn install_files<'a>(id: &str, files: &[(String, Vec<u8>)], kept: impl Iterator<Item = &'a str>) -> Result<Kind, String> {
+    if !kinds::valid_id(id) || files.iter().any(|(name, _)| !kinds::safe_relative(name)) {
+        return Err("That widget can't be installed.".into());
+    }
     let root = kinds::dir();
-    let target = root.join(&id);
+    let target = root.join(id);
     let staging = root.join(format!(".install-{id}"));
     let previous = root.join(format!(".previous-{id}"));
     // Never dispose of a backup left by an interrupted replacement.
@@ -166,16 +222,21 @@ pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a s
         return Err("An earlier widget update left a backup. Luna won't replace it.".into());
     }
     let saved = saved_files(&target, kept)?;
+    if staging.symlink_metadata().is_ok() {
+        std::fs::remove_dir_all(&staging).map_err(|e| format!("Couldn't prepare the widget update: {e}"))?;
+    }
     std::fs::create_dir_all(&root).and_then(|_| std::fs::create_dir(&staging))
         .map_err(|e| format!("Couldn't prepare the widget update: {e}"))?;
     let write = || -> std::io::Result<()> {
         use std::io::Write;
-        for (name, bytes) in &widget.files {
+        for (name, bytes) in files {
             let file = staging.join(name);
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::File::create_new(file)?.write_all(bytes)?;
+            let mut out = std::fs::File::create_new(file)?;
+            out.write_all(bytes)?;
+            if private_revision(id) { out.sync_all()?; }
         }
         // Keep the original at its live path until the full replacement is ready.
         for (relative, source) in saved {
@@ -196,12 +257,23 @@ pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a s
         return Err(format!("Couldn't install it: {e}"));
     }
     let had_previous = target.exists();
-    let backup = if had_previous { std::fs::rename(&target, &previous) } else { Ok(()) };
-    if let Err(e) = backup {
+    if private_revision(id) && had_previous {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("Couldn't replace the installed copy: {e}"));
+        return Err("A widget revision already exists; Luna won't overwrite it.".into());
     }
-    if let Err(e) = std::fs::rename(&staging, &target) {
+    let backup = if had_previous { move_folder(&target, &previous) } else { Ok(()) };
+    if let Err(e) = backup {
+        // Something keeps the folder from moving. Its files can still be replaced.
+        let replaced = if in_use(&e) { replace_inside(&target, &staging, &previous) } else { Err(e) };
+        let _ = std::fs::remove_dir_all(&staging);
+        return match replaced {
+            Ok(()) => kinds::find(id).ok_or_else(|| "It was installed but can't be opened.".into()),
+            Err(_) if previous.exists() => Err(format!("Couldn't finish the update. The original is backed up in .previous-{id}.")),
+            Err(e) if in_use(&e) => Err("Another program has its files open. Close it and try again.".into()),
+            Err(e) => Err(format!("Couldn't replace the installed copy: {e}")),
+        };
+    }
+    if let Err(e) = move_folder(&staging, &target) {
         let restore = if had_previous { std::fs::rename(&previous, &target) } else { Ok(()) };
         let _ = std::fs::remove_dir_all(&staging);
         if restore.is_err() {
@@ -210,20 +282,76 @@ pub fn install<'a>(path: &Path, expected: &str, kept: impl Iterator<Item = &'a s
         return Err(format!("Couldn't install it: {e}"));
     }
     let _ = std::fs::remove_dir_all(&previous);
-    // one copy remains, Luna's: this widget's downloads (copies included) go to the bin
-    for (download, _, other) in scan() {
-        if other.kind.id == id && other.version <= widget.version
-            && (download != path || other.fingerprint == expected) {
-            let _ = crate::util::to_recycle_bin(&download);
-        }
-    }
-    kinds::find(&id).ok_or_else(|| "It was installed but can't be opened.".into())
+    kinds::find(id).ok_or_else(|| "It was installed but can't be opened.".into())
 }
 
-/// Move a download you chose not to add to the Recycle Bin (only the exact one listed).
-pub fn discard(path: &Path, expected: &str) -> Result<(), String> {
-    unpack(path).filter(|w| w.fingerprint == expected).ok_or(DOWNLOAD_CHANGED)?;
-    crate::util::to_recycle_bin(path).map_err(|e| format!("Couldn't move it to the Recycle Bin: {e}"))
+/// Windows won't move a folder while anything in it is open.
+fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
+}
+
+/// Move a folder, waiting a moment for whatever is just reading from it (its page, a virus
+/// scanner) to finish.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..6 {
+        match std::fs::rename(from, to) {
+            Err(e) if in_use(&e) => std::thread::sleep(std::time::Duration::from_millis(60)),
+            done => return done,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+/// Every file under a folder, by its path inside it.
+fn files_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut files, mut folders) = (vec![], vec![PathBuf::new()]);
+    while let Some(inside) = folders.pop() {
+        for entry in std::fs::read_dir(folder.join(&inside))? {
+            let entry = entry?;
+            let name = inside.join(entry.file_name());
+            if entry.file_type()?.is_dir() { folders.push(name) } else { files.push(name) }
+        }
+    }
+    Ok(files)
+}
+
+/// Make `target` hold exactly the files in `from`, without moving it: each is replaced whole.
+/// One already the same is left alone.
+fn mirror(from: &Path, target: &Path) -> std::io::Result<()> {
+    let new = files_in(from)?;
+    // (kind.json last: until then it's still the old version)
+    let (manifest, rest): (Vec<_>, Vec<_>) = new.iter().partition(|f| f.as_path() == Path::new("kind.json"));
+    for name in rest.into_iter().chain(manifest) {
+        let (bytes, file) = (std::fs::read(from.join(name))?, target.join(name));
+        if std::fs::read(&file).is_ok_and(|old| old == bytes) { continue; }
+        if let Some(parent) = file.parent() { std::fs::create_dir_all(parent)?; }
+        crate::util::write_atomic(&file, &bytes)?;
+    }
+    for old in files_in(target)?.iter().filter(|f| !new.contains(f)) {
+        std::fs::remove_file(target.join(old))?;
+    }
+    Ok(())
+}
+
+/// Update a widget whose folder can't be moved. If a file can't be replaced, everything goes
+/// back as it was; the backup in `previous` stays only if that fails too.
+fn replace_inside(target: &Path, staging: &Path, previous: &Path) -> std::io::Result<()> {
+    let copied = files_in(target).and_then(|files| files.iter().try_for_each(|name| {
+        let to = previous.join(name);
+        if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
+        std::fs::copy(target.join(name), to).map(|_| ())
+    }));
+    if let Err(e) = copied {
+        let _ = std::fs::remove_dir_all(previous); // (nothing was changed yet)
+        return Err(e);
+    }
+    let done = mirror(staging, target);
+    if done.is_ok() || mirror(previous, target).is_ok() {
+        let _ = std::fs::remove_dir_all(previous);
+    } else {
+        crate::util::log("A widget update stopped halfway; its backup is kept");
+    }
+    done
 }
 
 /// Only existing bubble files inside this widget need to be carried into staging.
@@ -233,7 +361,9 @@ fn saved_files<'a>(target: &Path, kept: impl Iterator<Item = &'a str>) -> Result
         return Ok(saved);
     }
     let base = target.canonicalize().map_err(|e| e.to_string())?;
-    for path in kept.map(Path::new) {
+    // A website bubble's target is its address, not a file. Windows can't even look one up.
+    let is_site = |t: &str| ["http://", "https://"].iter().any(|s| t.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
+    for path in kept.filter(|t| !is_site(t)).map(Path::new) {
         let resolved = match path.canonicalize() {
             Ok(p) => p,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -282,20 +412,55 @@ mod tests {
     }
 
     #[test]
-    fn a_download_you_dont_want_goes_only_if_it_is_the_one_listed() {
+    fn updating_skips_a_website_address_but_still_carries_saved_files() {
+        let root = temp("site-target");
+        let target = root.join("notes");
+        std::fs::create_dir_all(&target).unwrap();
+        let saved = target.join("mine.md");
+        std::fs::write(&saved, "mine").unwrap();
+        // Only Windows rejects a URL as a file name (elsewhere it's just not found), so this
+        // part proves the fix when the tests run on Windows.
+        let kept = ["https://music.example.test/", "HTTP://music.example.test/", saved.to_str().unwrap()];
+        let found = saved_files(&target, kept.into_iter()).unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), [Path::new("mine.md")]);
+        // An unreadable real path still stops the update rather than risking its contents.
+        let unreadable = target.join("a".repeat(300));
+        assert!(saved_files(&target, [unreadable.to_str().unwrap()].into_iter()).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn picking_a_file_inspects_only_that_download_and_does_not_install_it() {
         let _env = crate::tests::env_lock();
-        let downloads = temp("discard");
+        let (root, downloads, outside) = (temp("picker-kinds"), temp("picker-downloads"), temp("picker-outside"));
+        std::env::set_var("LUNA_KINDS", &root);
         std::env::set_var("LUNA_DOWNLOADS", &downloads);
-        let file = downloads.join("unwanted.lunawidget");
-        std::fs::write(&file, package("unwanted", 1, &[])).unwrap();
-        let listed = super::downloads().remove(0);
-        // changed since it was listed: kept, and Settings is told to list again
-        assert_eq!(discard(&file, "someone-else"), Err(DOWNLOAD_CHANGED.to_string()));
-        assert!(file.exists());
-        discard(&file, &listed.fingerprint).unwrap();
-        assert!(!file.exists());
+        let selected = downloads.join("selected.lunawidget");
+        let newer = downloads.join("newer.lunawidget");
+        let unrelated = outside.join("elsewhere.lunawidget");
+        let nested = downloads.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        for (path, version) in [(&selected, 1), (&newer, 2), (&unrelated, 1)] {
+            std::fs::write(path, package("notes", version, &[])).unwrap();
+        }
+        let nested = nested.join("also-notes.lunawidget");
+        std::fs::write(&nested, package("notes", 3, &[])).unwrap();
+        let picked = download_at(selected.clone()).unwrap();
+        assert_eq!((picked.path, picked.version), (selected.clone(), 1));
+        assert!(!picked.fingerprint.is_empty());
+        assert!(download_at(unrelated.clone()).is_none());
+        assert!(download_at(nested).is_none());
+        #[cfg(unix)]
+        {
+            let link = downloads.join("linked.lunawidget");
+            std::os::unix::fs::symlink(unrelated, &link).unwrap();
+            assert!(download_at(link).is_none());
+        }
+        assert!(!root.join("notes").exists());
+        assert!(selected.is_file() && newer.is_file());
+        std::env::remove_var("LUNA_KINDS");
         std::env::remove_var("LUNA_DOWNLOADS");
-        let _ = std::fs::remove_dir_all(downloads);
+        for path in [root, downloads, outside] { std::fs::remove_dir_all(path).unwrap(); }
     }
 
     #[test]
@@ -349,6 +514,90 @@ mod tests {
         std::env::remove_var("LUNA_DOWNLOADS");
         let _ = std::fs::remove_dir_all(kinds_dir);
         let _ = std::fs::remove_dir_all(downloads);
+    }
+
+    #[test]
+    fn the_downloads_stamp_changes_with_the_widget_files_only() {
+        let _env = crate::tests::isolate_config();
+        let dir = temp("stamp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = std::env::var_os("LUNA_DOWNLOADS");
+        std::env::set_var("LUNA_DOWNLOADS", &dir);
+        assert!(downloads_stamp().is_empty());
+        std::fs::write(dir.join("todo.lunawidget"), "one").unwrap();
+        let first = downloads_stamp();
+        assert_eq!((first.len(), &downloads_stamp()), (1, &first), "nothing changed");
+        std::fs::write(dir.join("photo.png"), "x").unwrap();
+        assert_eq!(downloads_stamp(), first, "other files don't count");
+        std::fs::write(dir.join("todo.lunawidget"), "another").unwrap();
+        assert_ne!(downloads_stamp(), first);
+        std::fs::remove_file(dir.join("todo.lunawidget")).unwrap();
+        assert!(downloads_stamp().is_empty());
+        if let Some(v) = before { std::env::set_var("LUNA_DOWNLOADS", v); } else { std::env::remove_var("LUNA_DOWNLOADS"); }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_widget_whose_folder_cant_move_is_updated_inside_it_or_left_as_it_was() {
+        let _env = crate::tests::isolate_config();
+        let top = temp("inside");
+        let (target, staging, previous) = (top.join("todo"), top.join(".install-todo"), top.join(".previous-todo"));
+        let fill = |dir: &Path, files: &[(&str, &str)]| for (name, text) in files {
+            let f = dir.join(name);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        };
+        let all = |dir: &Path| {
+            let mut v: Vec<_> = files_in(dir).unwrap().iter().map(|f| (f.to_string_lossy().replace('\\', "/"), std::fs::read_to_string(dir.join(f)).unwrap())).collect();
+            v.sort();
+            v
+        };
+        let old = [("kind.json", "1"), ("view.html", "old"), ("gone.js", "x"), ("art/a.png", "same")];
+        fill(&target, &old);
+        fill(&staging, &[("kind.json", "2"), ("view.html", "new"), ("due.js", "y"), ("art/a.png", "same")]);
+        replace_inside(&target, &staging, &previous).unwrap();
+        assert_eq!(all(&target), all(&staging));
+        assert!(!previous.exists());
+        // a file that can't be replaced (a folder is in its way): all as it was
+        let _ = std::fs::remove_dir_all(&target);
+        fill(&target, &old);
+        std::fs::create_dir_all(target.join("due.js")).unwrap();
+        fill(&target, &[("due.js/x", "in the way")]);
+        let before = all(&target);
+        assert!(replace_inside(&target, &staging, &previous).is_err());
+        assert_eq!(all(&target), before);
+        assert!(!previous.exists());
+        let _ = std::fs::remove_dir_all(top);
+    }
+
+    /// The folder held open as Luna's agent guard holds folders: Windows won't move it.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_goes_in_while_something_holds_the_widgets_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _env = crate::tests::isolate_config();
+        let top = temp("held");
+        let before = std::env::var_os("LUNA_KINDS");
+        std::env::set_var("LUNA_KINDS", &top);
+        let files = |version: u32, extra: &str| vec![("kind.json".to_string(), format!(r#"{{"name":"To-do","file":"T.md","version":{version}}}"#).into_bytes()),
+            ("view.html".into(), format!("v{version}").into_bytes()), (extra.into(), b"x".to_vec())];
+        install_files("todo", &files(15, "old.js"), std::iter::empty()).unwrap();
+        const LIST: u32 = 1;
+        const SHARE_READ_WRITE: u32 = 3;
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let held = std::fs::OpenOptions::new().access_mode(LIST).share_mode(SHARE_READ_WRITE).custom_flags(BACKUP_SEMANTICS).open(top.join("todo")).unwrap();
+        assert!(std::fs::rename(top.join("todo"), top.join("moved")).is_err_and(|e| in_use(&e)), "it can't be moved");
+        install_files("todo", &files(16, "due.js"), std::iter::empty()).unwrap();
+        assert_eq!(installed_version("todo"), Some(16));
+        assert_eq!(std::fs::read_to_string(top.join("todo/view.html")).unwrap(), "v16");
+        assert!(top.join("todo/due.js").exists() && !top.join("todo/old.js").exists());
+        assert_eq!(std::fs::read_dir(&top).unwrap().count(), 1, "nothing left behind");
+        drop(held);
+        // and once it's let go, the ordinary way
+        install_files("todo", &files(17, "due.js"), std::iter::empty()).unwrap();
+        assert_eq!(installed_version("todo"), Some(17));
+        if let Some(v) = before { std::env::set_var("LUNA_KINDS", v); } else { std::env::remove_var("LUNA_KINDS"); }
+        let _ = std::fs::remove_dir_all(top);
     }
 
     #[test]

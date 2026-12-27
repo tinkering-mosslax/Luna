@@ -1,6 +1,8 @@
 mod agent;
 mod approval;
 mod bubble;
+mod widget_menu;
+mod widget_bubble;
 mod companion;
 #[cfg(any(windows, test))]
 mod cat_native;
@@ -8,6 +10,7 @@ mod config;
 mod kind_package;
 mod kinds;
 mod background;
+mod pages;
 mod reminders;
 #[cfg(any(windows, test))]
 mod kind_animation;
@@ -15,6 +18,10 @@ mod kind_animation;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod widget_notices;
 mod widget_net;
+#[cfg(test)]
+mod calendar;
+#[cfg(test)]
+mod google_connections;
 mod projects;
 mod sessions;
 mod talk;
@@ -27,6 +34,10 @@ mod updates;
 mod util;
 mod setup;
 mod widget_host;
+mod widget_workspace;
+mod widget_edit;
+mod write_scope;
+pub use write_scope::helper as agent_helper;
 mod widgets;
 
 #[cfg(test)]
@@ -35,7 +46,9 @@ mod tests;
 use bubble::*;
 use agent::{lock, Agent, SharedAgent, Snapshot};
 use config::{Config, Selection};
-use widget_host::{shortcut_at, sync_shortcuts, web_window};
+use widget_host::sync_shortcuts;
+#[cfg(windows)]
+use widget_host::{shortcut_at, web_window};
 use widgets::widget_of;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -53,12 +66,18 @@ use tauri::{
 /// services a local UI doesn't need: updates, sync, extensions, telemetry pings.
 /// Her see-through, always-on-top bubble must keep drawing after a click elsewhere takes
 /// the focus (its closing motion plays then): so no occlusion tracking or backgrounding.
-/// In fresh Windows profiles the GPU path stalled on the first visible entrance.
-/// Software rendering keeps that entrance moving on the tested desktop.
+/// Pages out of sight are told so by Luna herself (see pages.rs); their timers keep time, for
+/// widgets' background work.
+/// Drawn in software: on the graphics card, a bubble waits for whatever game is using it.
+/// Measured with one running, closing a bubble fell to 8-37 frames a second, frozen for up to
+/// half a second at a time; in software it kept 60, for about the same CPU time. (It also
+/// stalled the first entrance in fresh Windows profiles.)
+/// One process for all of Luna's own pages (a widget's sealed page and each website still have
+/// their own): five small pages in five processes cost her more than everything they show.
 /// (Every disabled feature goes in the one `--disable-features` list: a second one would
 /// replace the first.)
-const BROWSER_ARGS: &str = "--disable-gpu --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
---disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
+const BROWSER_ARGS: &str = "--disable-gpu --process-per-site --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling \
 --disable-background-networking --disable-component-update --disable-sync --disable-extensions \
 --disable-default-apps --no-first-run --no-pings --disable-domain-reliability \
 --autoplay-policy=no-user-gesture-required";
@@ -96,12 +115,15 @@ fn cat_inputs(cfg: &Config) -> cat_native::Inputs {
         busy: false,
         working_elsewhere: false,
         unread: false,
+        main_attention: false,
         waiting: false,
         waiting_elsewhere: false,
-        due: false,
+        chat_on_screen: false,
+        message: None,
         chat_open: false,
         menu_open: false,
         wander: cfg.wander,
+        mouse_summon: cfg.mouse_summon,
         perch: cfg.perch,
         speed: cfg.speed,
         size: cfg.cat_scale,
@@ -115,6 +137,7 @@ fn sync_cat_settings(app: &AppHandle) {
         let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
         n.update(|i| {
             i.wander = cfg.wander;
+            i.mouse_summon = cfg.mouse_summon;
             i.perch = cfg.perch;
             i.speed = cfg.speed;
             i.size = cfg.cat_scale;
@@ -147,14 +170,25 @@ fn sync_cat_agent(n: &NativeCat, payload: &Value) {
 /// What Luna herself shows of a chat event: every open chat together (working if any is;
 /// a reply or a question waiting in any of them), and the agent of the chat on screen.
 fn luna_view(payload: &Value) -> Value {
-    let mut v = payload.clone();
+    // (all but a transcript, which she has no use for and can be long)
+    let without = |v: &Value, big: &str| match v {
+        Value::Object(o) => Value::Object(o.iter().filter(|(k, _)| *k != big).map(|(k, v)| (k.clone(), v.clone())).collect()),
+        other => other.clone(),
+    };
+    let mut v = without(payload, "snapshot");
+    if let Some(snapshot) = payload.get("snapshot") { v["snapshot"] = without(snapshot, "items"); }
     let chats = payload["chats"].as_array().or(payload["snapshot"]["chats"].as_array()).cloned().unwrap_or_default();
     let any = |k: &str| json!(chats.iter().any(|c| c[k] == true));
+    let unread = json!(chats.iter().any(desktop_unread));
+    let main_attention = json!(chats.iter().any(|c| {
+        (desktop_unread(c) || c["waitingForYou"] == true)
+            && c["selection"]["worktree"].as_str().is_some_and(|path| !widget_workspace::owns(path))
+    }));
     match payload["kind"].as_str() {
         Some("status") => {
-            for k in ["busy", "unread", "waitingForYou"] {
-                v[k] = any(k);
-            }
+            for k in ["busy", "waitingForYou"] { v[k] = any(k); }
+            v["unread"] = unread;
+            v["mainAttention"] = main_attention;
             if payload["shown"] == false {
                 if let Some(o) = v.as_object_mut() {
                     o.remove("agentName");
@@ -162,13 +196,25 @@ fn luna_view(payload: &Value) -> Value {
             }
         }
         Some("reset") => {
-            for k in ["busy", "unread", "waitingForYou"] {
-                v["snapshot"][k] = any(k);
-            }
+            for k in ["busy", "waitingForYou"] { v["snapshot"][k] = any(k); }
+            v["snapshot"]["unread"] = unread;
+            v["snapshot"]["mainAttention"] = main_attention;
         }
         _ => {}
     }
     v
+}
+
+fn desktop_unread(chat: &Value) -> bool {
+    chat["unread"] == true && chat["replyAvailable"] == true
+}
+
+/// Key reply dots by workspace, never by menu position or title.
+#[cfg(any(windows, test))]
+fn widget_reply_scopes<'a>(chats: impl IntoIterator<Item = &'a Value>) -> std::collections::HashSet<String> {
+    chats.into_iter().filter(|chat| desktop_unread(chat))
+        .filter_map(|chat| widget_workspace::workspace_of(chat["selection"]["worktree"].as_str()?))
+        .collect()
 }
 
 /// Every open chat as Luna starts (unread flags restored from the last run), in the shape
@@ -186,13 +232,18 @@ fn sync_cat_status(n: &NativeCat, payload: &Value) {
         Some("reset") => &payload["snapshot"],
         _ => return,
     };
-    n.sync_unread(state["chats"].as_array().into_iter().flatten()
-        .filter(|chat| chat["unread"] == true)
-        .filter_map(|chat| chat["id"].as_u64()).collect());
+    let chats = state["chats"].as_array().into_iter().flatten();
+    let on_screen = state["transcriptChat"].as_u64();
+    // (a reply in front of you needs no "Reply")
+    let unread = chats.clone().any(|chat| desktop_unread(chat) && chat["id"].as_u64() != on_screen);
+    n.sync_unread(chats.clone().filter(|chat| desktop_unread(chat))
+        .filter_map(|chat| chat["id"].as_u64()).collect(), on_screen, widget_reply_scopes(chats));
     n.update(|i| {
         i.busy = state["anyWorking"] == true;
         i.working_elsewhere = state["workingElsewhere"] == true;
-        i.unread = state["unread"] == true;
+        i.unread = unread;
+        i.chat_on_screen = on_screen.is_some();
+        i.main_attention = state["mainAttention"] == true;
         i.waiting = state["waitingForYou"] == true;
         i.waiting_elsewhere = state["waitingElsewhere"] == true;
     });
@@ -272,6 +323,7 @@ fn hide_bubble(app: &AppHandle, showing: Option<u64>) -> bool {
     let _ = w.hide();
     let _ = w.set_ignore_cursor_events(false);
     if tucking {
+        widget_bubble::put_away(app);
         let app = app.clone();
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
@@ -297,57 +349,101 @@ fn note_slow_open(mode: String, ms: u64, steps: String) {
     util::log(&format!("slow opening: {} took {ms} ms ({})", clip(&mode, 40), clip(&steps, 200)));
 }
 
-/// Bring Luna's menu out (the chat is on its way back into her).
-#[tauri::command]
-fn show_luna_menu(app: AppHandle) {
-    #[cfg(windows)]
-    if let Some(n) = native_cat(&app) {
-        n.show_menu();
-    }
-    #[cfg(not(windows))]
-    let _ = app;
-}
-
 /// One of the bubbles that pop out of Luna was clicked.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn menu_action(app: &AppHandle, i: usize) {
-    match i {
-        99 => {
+#[cfg(windows)]
+fn menu_action(app: &AppHandle, action: cat_native::MenuAction) {
+    use cat_native::MenuAction::*;
+    match action {
+        Warm => {
+            // (a click is probably next: the chat's page is ready to draw by then)
+            if let Some(chat) = app.get_webview("chat") { pages::wake(&chat); }
+            widget_menu::prewarm(app);
             warm_site_pages(app);
             preload_widget(app);
+            let _ = app.emit_to("chat", "library-preload", ());
         }
-        0 => {
+        NewWidget => {
+            if lock(&app.state::<SharedAgent>().inner).cfg.shortcuts.len() >= config::MAX_SHORTCUTS { return; }
+            if let Err(e) = open_bubble(app, "widget-draft") {
+                util::log(&format!("New Widget menu could not open the bubble: {e}"));
+            }
+        }
+        WidgetContext(widget, anchor) => {
+            if let Err(e) = widget_menu::open(app, widget, anchor) {
+                util::log(&format!("Widget menu could not open: {e}"));
+            }
+        }
+        CloseContext => {
+            if let Some(menu) = widget_menu::open_window(app) { widget_menu::request_dismiss(&menu); }
+        }
+        Open(0) => {
             if let Err(e) = open_chat_window(app) {
                 util::log(&format!("Chat menu could not open the bubble: {e}"));
             }
         }
-        1 => {
+        Open(1) => {
             let _ = open_bubble(app, "settings");
         }
-        k => {
+        Open(k) => {
             let index = k - 2;
             let Some(sc) = shortcut_at(app, index) else { return };
-            match widget_of(&sc) {
-                widgets::Widget::App { .. } | widgets::Widget::Link { .. } => widget_host::open_shortcut(app, &sc),
-                widget => {
-                    let _ = open_bubble(app, &format!("widget:{index}"));
-                    if let widgets::Widget::Web { url } = widget {
-                        let _ = web_window(app, &url, &sc.name);
-                    }
+            let widget = widget_of(&sc);
+            if widgets::opens_directly(&sc, &widget) {
+                widget_host::open_shortcut(app, &sc);
+            } else {
+                let _ = open_bubble(app, &format!("widget:{index}"));
+                let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+                if let Some(plan) = widget_host::site_plan(&cfg, &sc) {
+                    let _ = web_window(app, &plan, &sc.name);
                 }
             }
         }
     }
 }
 
-/// The sites in your bubbles, loaded (hidden) ahead of time, so their widgets are ready,
-/// signed-in state and all, the moment you open one.
+#[cfg(windows)]
+fn native_widget_action(app: &AppHandle, widget: config::Shortcut, action: cat_native::WidgetMenuAction) {
+    use cat_native::WidgetMenuAction::*;
+    let agent = app.state::<SharedAgent>();
+    let Some(index) = lock(&agent.inner).cfg.shortcuts.iter().position(|s| s == &widget) else { return; };
+    match action {
+        Settings => {
+            if let Err(e) = open_bubble(app, &format!("widget:{index}:settings")) {
+                util::log(&format!("Widget settings could not open: {e}"));
+            }
+        }
+        Archive => {
+            if let Err(e) = widget_host::archive_widget(app, &widget) {
+                util::log(&format!("Widget could not be archived: {e}"));
+            }
+        }
+        Delete => {
+            // The attached Luna popup already asked for confirmation in her own visual
+            // language. Never fall through to a mismatched Windows message box.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let result = if widget.kind.is_empty() {
+                    widget_host::delete_shortcut(&app, &widget)
+                } else {
+                    widget_host::delete_kind_matching(app.clone(), widget.kind.clone(), Some(widget)).await
+                        .map(|_| ())
+                };
+                if let Err(e) = result {
+                    util::log(&format!("Widget could not be deleted: {e}"));
+                    let _ = app.emit_to("chat", "widget-delete-error", e);
+                }
+            });
+        }
+    }
+}
+
 /// Her menu came out: the chat window loads the first widget that asks for it (`preload`)
 /// out of sight, so its data is there the moment its bubble is chosen.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn preload_widget(app: &AppHandle) {
     let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
     let wanted = shortcuts.iter().position(|sc| {
+        if sc.features.as_ref().is_some_and(|features| features.disable_preload) { return false; }
         matches!(widget_of(sc), widgets::Widget::Kind { id, .. } if kinds::find(&id).is_some_and(|k| k.preload))
     });
     if let Some(index) = wanted {
@@ -355,16 +451,18 @@ fn preload_widget(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+/// The sites in your bubbles, loaded (hidden) ahead of time, so their widgets are ready,
+/// signed-in state and all, the moment you open one.
 fn warm_site_pages(app: &AppHandle) {
-    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
-    for sc in shortcuts {
-        if let widgets::Widget::Web { url } = widget_of(&sc) {
-            let _ = web_window(app, &url, &sc.name);
+    let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+    for sc in &cfg.shortcuts {
+        if let Some(plan) = widget_host::site_plan(&cfg, sc) {
+            let _ = web_window(app, &plan, &sc.name);
         }
     }
 }
 
-/// You rearranged her bubbles: remember the order.
 #[cfg_attr(not(windows), allow(dead_code))]
 /// Her bubbles dragged into a new order around her: kept, and Settings shows it too.
 fn save_menu_order(app: &AppHandle, order: &[usize]) {
@@ -476,6 +574,7 @@ fn discover_agents(agent: &SharedAgent) -> Vec<AgentInfo> {
     let cfg = lock(&agent.inner).cfg.clone();
     let mut list: Vec<AgentInfo> = [("pi", &cfg.pi_path), ("claude", &cfg.claude_path)]
         .into_iter()
+        .filter(|(id, _)| cfg.builtin_connected(id))
         .map(|(id, o)| {
             let found = util::find_executable(id, o);
             AgentInfo {
@@ -533,8 +632,7 @@ async fn open_chat_titles(state: State<'_, SharedAgent>) -> R<Vec<agent::OpenCha
     tauri::async_runtime::spawn_blocking(move || a.open_chat_titles()).await.map_err(|e| e.to_string())
 }
 
-/// Search every conversation, with every agent, in every folder: Pi's and Claude Code's by
-/// what was said, and the agents you added by their titles (each asked once in a while).
+/// Search saved conversation titles across projects and agents, never transcript text.
 #[tauri::command]
 async fn search_conversations(state: State<'_, SharedAgent>, query: String) -> R<Vec<sessions::Found>> {
     let added: Vec<config::CustomAgent> = lock(&state.inner).cfg.custom_agents.iter().filter(|a| a.acp()).cloned().collect();
@@ -542,7 +640,7 @@ async fn search_conversations(state: State<'_, SharedAgent>, query: String) -> R
         let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
         // the agents you added are asked side by side while Luna reads Pi's and Claude Code's
         let asked: Vec<_> = added.into_iter().map(|def| std::thread::spawn(move || (acp_conversations(&def), def.id))).collect();
-        let mut found = sessions::search(&query);
+        let mut found = sessions::search_titles(&query);
         for (list, id) in asked.into_iter().filter_map(|t| t.join().ok()) {
             for c in list {
                 let session = c["sessionId"].as_str().unwrap_or("");
@@ -552,7 +650,7 @@ async fn search_conversations(state: State<'_, SharedAgent>, query: String) -> R
                 }
                 let updated_ms = c["updatedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or(0);
                 let cwd = util::native_path(c["cwd"].as_str().unwrap_or(""));
-                found.push(sessions::Found { agent: format!("custom:{id}"), cwd, id: c["sessionId"].as_str().unwrap_or("").to_string(), title, updated_ms, snippet: String::new() });
+                found.push(sessions::Found { agent: format!("custom:{id}"), cwd, id: c["sessionId"].as_str().unwrap_or("").to_string(), title, updated_ms });
             }
         }
         found.sort_by_key(|f| std::cmp::Reverse(f.updated_ms));
@@ -612,25 +710,31 @@ fn delete_conversation_now(state: &SharedAgent, agent: &str, cwd: &str, id: &str
     result
 }
 
+// Choosing a chat reads its history from disk, saves the open chats and may start its
+// agent: never on the window's thread (Luna would stall meanwhile). The page sends these
+// one at a time, so they still happen in the order they were asked for.
 #[tauri::command]
-fn select(agent: State<SharedAgent>, selection: Selection, resume: Option<bool>) -> Snapshot {
-    if resume == Some(true) && selection.conversation.is_empty() {
-        agent.select_agent(selection)
-    } else {
-        agent.select(selection)
-    }
+async fn select(agent: State<'_, SharedAgent>, selection: Selection, resume: Option<bool>, have: Option<Vec<agent::Have>>) -> R<Snapshot> {
+    let agent = agent.inner().clone();
+    let resume = resume == Some(true) && selection.conversation.is_empty();
+    tauri::async_runtime::spawn_blocking(move || agent.select_for_page(selection, resume, have.unwrap_or_default()))
+        .await.map_err(|e| e.to_string())
 }
 
 /// Show one of the open chats (the one you leave carries on).
 #[tauri::command]
-fn show_chat(agent: State<SharedAgent>, chat: u64, notice: Option<bool>, showing: Option<u64>) -> R<Snapshot> {
-    agent.show_chat_for(chat, notice.unwrap_or(false), || showing.is_none_or(bubble::is_live_showing))
+async fn show_chat(agent: State<'_, SharedAgent>, chat: u64, notice: Option<bool>, showing: Option<u64>, have: Option<Vec<agent::Have>>) -> R<Snapshot> {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        agent.show_chat_for(chat, notice.unwrap_or(false), have.unwrap_or_default(), || showing.is_none_or(bubble::is_live_showing))
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Remove a picker entry and replace it with a blank chat if it was selected.
 #[tauri::command]
-fn close_chat(agent: State<SharedAgent>, chat: u64) -> Snapshot {
-    agent.unlist_chat(chat)
+async fn close_chat(agent: State<'_, SharedAgent>, chat: u64) -> R<Snapshot> {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || agent.unlist_chat(chat)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -639,8 +743,8 @@ fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
 }
 
 /// Your message, and what you attached (pictures are read and sent off the main thread).
-#[tauri::command]
 /// Each goes to the chat it was done in (`chat`; none: the one on screen).
+#[tauri::command]
 async fn send_message(agent: State<'_, SharedAgent>, chat: Option<u64>, text: String, files: Option<Vec<agent::Attachment>>) -> R<()> {
     let a = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || a.send_in(chat, text, files.unwrap_or_default())).await.map_err(|e| e.to_string())?
@@ -680,17 +784,33 @@ fn mark_read(app: AppHandle, agent: State<SharedAgent>, chat: Option<u64>, trans
     approval::transcript_shown(&app, displayed);
 }
 
+/// You've begun typing in this chat: its agent gets ready (see `Agent::detect_pi_metrics`).
+#[tauri::command]
+fn warm_agent(agent: State<SharedAgent>, chat: u64) {
+    let agent = agent.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || agent.detect_pi_metrics(chat));
+}
+
 #[tauri::command]
 fn get_settings(agent: State<SharedAgent>) -> Value {
     let g = lock(&agent.inner);
     let mut v = serde_json::to_value(&g.cfg).unwrap_or(json!({}));
     // how many bubbles of your own she holds (Settings goes by it; it isn't a setting)
     v["maxShortcuts"] = json!(config::MAX_SHORTCUTS);
+    // where Customize chats run, so Chat can tell a widget's chats from its own
+    v["widgetWorkspaces"] = json!(widget_workspace::root());
     v
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> R<()> {
+fn save_settings(app: AppHandle, settings: Value) -> R<()> {
+    commit_settings(&app, settings)
+}
+
+/// Merge `settings` into Luna's settings, check and save them, then bring every window
+/// and the native menu up to date. Grants change only through their own command.
+pub(crate) fn commit_settings(app: &AppHandle, settings: Value) -> R<()> {
+    let agent = app.state::<SharedAgent>();
     let restart_agent;
     {
         let mut g = lock(&agent.inner);
@@ -704,9 +824,16 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
             }
         }
         let mut new_cfg: Config = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+        let agents = new_cfg.connected_builtins.get_or_insert_with(Vec::new);
+        agents.retain(|agent| matches!(agent.as_str(), "pi" | "claude"));
+        agents.sort();
+        agents.dedup();
         new_cfg.shortcuts.retain(|s| !s.target.trim().is_empty());
         if new_cfg.shortcuts.len() > config::MAX_SHORTCUTS {
             return Err(format!("Only {} optional bubbles can be active. Remove one first.", config::MAX_SHORTCUTS));
+        }
+        for shortcut in g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts) {
+            config::forget_removed_shortcut_state(&mut new_cfg, &shortcut.target);
         }
         if let Some(why) = config::second_widget_bubble(&g.cfg, &new_cfg) {
             return Err(why);
@@ -714,29 +841,43 @@ fn save_settings(app: AppHandle, agent: State<SharedAgent>, settings: Value) -> 
         restart_agent = new_cfg.claude_permission_mode != g.cfg.claude_permission_mode
             || new_cfg.claude_path != g.cfg.claude_path
             || new_cfg.pi_path != g.cfg.pi_path;
-        config::persist(&new_cfg).map_err(|e| format!("Settings not saved: {e}"))?;
-        // A widget bubble deleted for good forgets its preferences after the commit.
-        let bubbles = |c: &Config| c.shortcuts.iter().chain(&c.archived_shortcuts)
-            .filter(|s| !s.kind.is_empty()).map(|s| (s.kind.clone(), s.target.clone())).collect::<std::collections::HashSet<_>>();
-        if let Some(root) = config::config_dir() {
-            let kept = bubbles(&new_cfg);
-            for (kind, target) in bubbles(&g.cfg).difference(&kept) {
-                kinds::forget_preferences(&root, kind, target);
-                widget_host::forget_error(kind, target);
+        #[cfg(windows)]
+        let changed_hotkey = if new_cfg.summon_hotkey != g.cfg.summon_hotkey {
+            let n = native_cat(app).ok_or("Luna's shortcut service isn't available.")?;
+            let key = cat_native::summon::SummonKey::parse(&new_cfg.summon_hotkey)?;
+            n.set_summon_hotkey(key)?;
+            Some(n)
+        } else { None };
+        if let Err(e) = config::persist(&new_cfg) {
+            #[cfg(windows)]
+            if let Some(n) = changed_hotkey {
+                let old = cat_native::summon::SummonKey::parse(&g.cfg.summon_hotkey).unwrap_or(cat_native::summon::SummonKey::DEFAULT);
+                if let Err(why) = n.set_summon_hotkey(old) { util::log(&format!("Couldn't restore the former summon shortcut: {why}")); }
             }
+            return Err(format!("Settings not saved: {e}"));
         }
+        widget_host::forget_removed_bubbles(&g.cfg, &new_cfg);
         g.cfg = new_cfg;
     }
     if restart_agent {
         // New permission mode / program path takes effect on each chat's next message.
         agent.restart_agents();
     }
-    let _ = app.emit_to("chat", "settings-changed", get_settings(agent.clone()));
-    sync_cat_settings(&app);
-    let cfg = lock(&agent.inner).cfg.clone();
-    sync_shortcuts(&app, &cfg);
-    widget_host::sync_theme(&app, &cfg);
+    publish_settings(app);
     Ok(())
+}
+
+/// Notify the live surfaces only after the authoritative settings commit.
+fn publish_settings(app: &AppHandle) {
+    let agent = app.state::<SharedAgent>();
+    agent.close_orphaned_chats();
+    let _ = app.emit_to("chat", "settings-changed", get_settings(agent.clone()));
+    // Archive/restore changes desktop routing even if no agent is running.
+    agent.emit_status(&lock(&agent.inner));
+    sync_cat_settings(app);
+    let cfg = lock(&agent.inner).cfg.clone();
+    sync_shortcuts(app, &cfg);
+    widget_host::sync_theme(app, &cfg);
 }
 
 #[tauri::command]
@@ -811,8 +952,6 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Luna", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &roam, &home, &auto, &sep, &quit])?;
 
-    let roam2 = roam.clone();
-    let auto2 = auto.clone();
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Luna")
         .menu(&menu)
@@ -829,7 +968,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     config::save(&g.cfg);
                     g.cfg.wander
                 };
-                let _ = roam2.set_checked(on);
+                let _ = roam.set_checked(on);
                 let _ = app.emit_to("chat", "settings-changed", get_settings(agent));
                 sync_cat_settings(app);
             }
@@ -837,7 +976,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "autostart" => {
                 let want = !config::autostart_enabled();
                 let _ = config::set_autostart(want);
-                let _ = auto2.set_checked(config::autostart_enabled());
+                let _ = auto.set_checked(config::autostart_enabled());
             }
             "quit" => quit_app(app.clone()),
             _ => {}
@@ -877,12 +1016,22 @@ pub fn run() {
             }
         }))
         // the pages of kinds of bubble, sealed off (see kinds.rs)
-        .register_uri_scheme_protocol(kinds::SCHEME, |_ctx, request| {
-            let (status, mime, body) = kinds::serve(request.uri().path());
+        .register_uri_scheme_protocol(kinds::SCHEME, |ctx, request| {
+            let path = request.uri().path();
+            let (status, mime, body) = kinds::serve(path);
+            // An installed widget may show pictures from the sites it asks for and you
+            // allowed (`network`), and from nowhere else.
+            let policy = kinds::draft_policy(path).or_else(|| {
+                let id = path.trim_start_matches('/').split('/').next().unwrap_or("");
+                let granted = ctx.app_handle().try_state::<SharedAgent>()
+                    .and_then(|a| a.inner.lock().ok().and_then(|g| g.cfg.widget_grants.get(id).cloned()))
+                    .unwrap_or_default();
+                kinds::page_policy(id, &granted)
+            });
             tauri::http::Response::builder()
                 .status(status)
                 .header("Content-Type", mime)
-                .header("Content-Security-Policy", kinds::PAGE_POLICY)
+                .header("Content-Security-Policy", policy.as_deref().unwrap_or(kinds::PAGE_POLICY))
                 // a sealed page has no origin of its own: its fonts (Luna's kit) are fetched
                 // from "elsewhere" (only kinds' own files are served here, never your data)
                 .header("Access-Control-Allow-Origin", "*")
@@ -892,6 +1041,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let cfg = config::load();
+            config::refresh_widget_registry(&cfg);
             kinds::prepare_directory();
             reminders::start(&handle);
             // checking/updating "start with Windows" can take a moment: never make her wait
@@ -958,7 +1108,8 @@ pub fn run() {
             let agent = Agent::new(
                 Box::new(move |event, payload| {
                     if event == "chat" {
-                        let luna = luna_view(&payload);
+                        // (words and items pass as they are: only these two say how the chats are)
+                        let luna = if matches!(payload["kind"].as_str(), Some("status" | "reset")) { std::borrow::Cow::Owned(luna_view(&payload)) } else { std::borrow::Cow::Borrowed(&payload) };
                         #[cfg(windows)]
                         if let Some(n) = cat_slot.get() {
                             sync_cat_status(n, &luna);
@@ -985,8 +1136,13 @@ pub fn run() {
                 cfg.clone(),
             );
             app.manage(agent);
+            {
+                let cfg = cfg.clone();
+                std::thread::spawn(move || widget_workspace::tidy_empty(&cfg));
+            }
             // widgets' background pages you allowed, out of sight while she runs
             background::start(&handle);
+            widget_bubble::start(&handle);
             // notices a widget's own local program leaves for its bubbles (opt-in, data only)
             #[cfg(windows)]
             widget_notices::start(&handle);
@@ -994,23 +1150,21 @@ pub fn run() {
             // Luna herself, drawn natively (a few MB)
             #[cfg(windows)]
             {
-                let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
+                let (h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone());
                 let start = cfg.cat_x.zip(cfg.cat_y);
-                let voice = companion.clone();
-                let (h5, h6, h7) = (handle.clone(), handle.clone(), handle.clone());
+                let (h5, h6, h7, h8) = (handle.clone(), handle.clone(), handle.clone(), handle.clone());
                 let update_app = handle.clone();
                 let handlers = cat_native::Handlers {
-                    on_click: Box::new(move || toggle_chat_window(&h1)),
                     on_focus_chat: Box::new(move || focus_chat_window(&h7)),
                     on_dropped: Box::new(move |x, y| save_cat_xy(&h2, x, y)),
-                    on_moment: Box::new(move |m| voice.moment(m)),
+                    on_moment: Box::new(move |m| companion.moment(m)),
                     on_menu: Box::new(move |i| menu_action(&h3, i)),
                     on_reorder: Box::new(move |order: Vec<usize>| save_menu_order(&h4, &order)),
                     // Each status bubble opens what it's about.
                     on_status: Box::new(move |status, pill_up| match status {
                         cat_native::Status::Update => drop(open_bubble(&h5, "settings:update")),
                         cat_native::Status::Ask => approval::request(&h5, pill_up),
-                        cat_native::Status::Due => reminders::open_due(&h5),
+                        cat_native::Status::Message(serial) => widget_bubble::open(&h5, serial),
                         cat_native::Status::Finished(chat) => drop(open_bubble(&h5, &format!("reply:{chat}"))),
                         cat_native::Status::Alert => drop(open_bubble(&h5, "reply")),
                         cat_native::Status::Dots => {
@@ -1019,6 +1173,7 @@ pub fn run() {
                             }
                         }
                     }),
+                    on_frantic: Box::new(move || reminders::open_due(&h8)),
                     on_update_shown: Box::new(move |version| {
                         if let Some(agent) = update_app.try_state::<SharedAgent>() {
                             let mut g = lock(&agent.inner);
@@ -1030,7 +1185,8 @@ pub fn run() {
                     }),
                     on_files: Box::new(move |paths| files_dropped(&h6, paths)),
                 };
-                match cat_native::start(start, cat_inputs(&cfg), handlers) {
+                match cat_native::start(start, cat_inputs(&cfg),
+                    cat_native::summon::SummonKey::parse(&cfg.summon_hotkey).unwrap_or(cat_native::summon::SummonKey::DEFAULT), handlers) {
                     Ok(n) => {
                         n.set_agent(&cfg.spoken_name(&cfg.last.agent));
                         n.set_theme(cfg.dark());
@@ -1038,7 +1194,8 @@ pub fn run() {
                         // "Reply" show from the start, not only after the next chat event.
                         sync_cat_status(&n, &luna_view(&startup_state(&handle)));
                         // her settings were damaged and put aside at startup: say so once
-                        if let Some(note) = config::RECOVERY.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        let note = config::RECOVERY.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(note) = note {
                             n.say(note, Duration::from_secs(9));
                         }
                         let _ = slot.set(n);
@@ -1048,6 +1205,9 @@ pub fn run() {
                         let h5 = handle.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(Duration::from_secs(6));
+                            widget_menu::prewarm(&h5);
+                            #[cfg(feature = "crash-drill")]
+                            widget_menu::drill(&h5);
                             warm_site_pages(&h5);
                         });
                         watch_outside_clicks(&handle);
@@ -1097,9 +1257,10 @@ pub fn run() {
             open_link,
             update_info,
             back_to_menu,
-            show_luna_menu,
+            widget_menu::choose_widget_menu,
             tuck_away,
             note_slow_open,
+            warm_agent,
             get_projects,
             get_worktrees,
             get_agents,
@@ -1121,6 +1282,12 @@ pub fn run() {
             bring_cat_back,
             quit_app,
             widget_host::widget_info,
+            widget_workspace::widget_workspace,
+            widget_workspace::widget_draft,
+            widget_workspace::widget_draft_keep,
+            widget_workspace::widget_draft_discard,
+            widget_workspace::widget_drafts,
+            widget_workspace::widget_draft_forget,
             widget_host::widget_act,
             widget_host::widget_page,
             widget_host::widget_back,
@@ -1130,6 +1297,7 @@ pub fn run() {
             widget_host::find_app,
             widget_host::list_kinds,
             widget_host::list_downloads,
+            widget_host::pick_widget_download,
             widget_host::install_download,
             widget_host::delete_kind,
             widget_host::bubble_looks,
@@ -1138,13 +1306,15 @@ pub fn run() {
             widget_host::widget_preferences,
             widget_host::widget_stamp,
             widget_host::widget_hop,
+            widget_bubble::widget_bubble,
+            widget_bubble::widget_opened,
             widget_host::widget_animate,
             widget_host::widget_fetch,
             widget_host::widget_error,
             widget_host::widget_errors,
             widget_host::clear_widget_error,
             widget_host::grant_widget,
-            widget_host::discard_download,
+            widget_host::grant_widget_site,
             pick_folder,
             delete_conversation,
             setup::agent_status,
@@ -1192,10 +1362,20 @@ mod permission_tests {
         let remote = include_str!("../capabilities/widgets.json");
         let worker = include_str!("../capabilities/worker.json");
         let approval = include_str!("../capabilities/approval.json");
+        let popup = include_str!("../capabilities/widget-menu.json");
+        let authoring = include_str!("../capabilities/widget-authoring.json");
+        assert!(authoring.contains("\"windows\": [\"chat\"]"), "widget authoring is Luna's bubble only");
         for c in &handled {
             assert!(build.contains(&format!("\"{c}\"")), "{c} is missing from build.rs");
             let perm = format!("\"allow-{}\"", c.replace('_', "-"));
-            assert!(granted.contains(&perm) || remote.contains(&perm) || worker.contains(&perm) || approval.contains(&perm), "{c} isn't granted");
+            assert!(granted.contains(&perm) || remote.contains(&perm) || worker.contains(&perm) || approval.contains(&perm) || popup.contains(&perm) || authoring.contains(&perm), "{c} isn't granted");
+            if authoring.contains(&perm) {
+                assert!(!granted.contains(&perm) && !remote.contains(&perm) && !worker.contains(&perm), "{c} reaches a page other than Luna's bubble");
+            }
+            if popup.contains(&perm) {
+                assert_eq!(*c, "choose_widget_menu");
+                assert!(!granted.contains(&perm) && !remote.contains(&perm) && !worker.contains(&perm) && !approval.contains(&perm));
+            }
             if c.starts_with("approval_") {
                 assert!(approval.contains(&perm) && !granted.contains(&perm) && !remote.contains(&perm) && !worker.contains(&perm));
             }

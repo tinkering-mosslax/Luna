@@ -64,7 +64,10 @@ const UI = path.join(__dirname, '..', '..', 'ui');
             active = nextChat++;
             return { chat: active, chats: [B], selection: { ...here, conversation: '' }, busy: false, items: [] };
           }
-          return { chats: args.chat === A.id ? [B] : [] };
+          const chats = args.chat === A.id ? [B] : [];
+          // The native host publishes the new list before close_chat resolves.
+          window.__emit('chat', { chats });
+          return { chats };
         }
         if (cmd === 'get_snapshot') return { chat: 1, chats: [A, B], selection: A.selection, busy: true, running: true, unread: false, agentName: 'Pi', items: [{ id: 1, role: 'user', text: 'tidy the logs', meta: {} }] };
         if (cmd === 'show_chat' && args.chat === 2) {
@@ -112,7 +115,9 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   check('saved titles stay visible after switching worktrees, even before refresh',
     JSON.stringify(await titles()) === JSON.stringify(['Tidy the logs', 'Write the README']), await titles());
   await p.click('#btn-picker-close');
+  await p.waitForSelector('#context-summary[aria-expanded="false"]');
   await p.click('#context-summary');
+  await p.waitForSelector('#context-summary[aria-expanded="true"]');
   await p.evaluate(() => window.__staleTitles());
   await p.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   check('a superseded metadata lookup cannot replace the titles',
@@ -185,8 +190,35 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   await p.click(projectButton);
 
   const removeA = p.getByRole('button', { name: 'Remove Tidy the logs from Open chats' });
+  // Freeze the exit before its first frame. Check that fading and folding
+  // happen together, even when the host has already sent the new list.
+  await p.evaluate(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      const motion = animate.call(this, frames, options);
+      if (this.matches('#open-chats li') && frames.at(-1)?.height === '0px') motion.pause();
+      return motion;
+    };
+    window.__restoreRowAnimate = () => { Element.prototype.animate = animate; };
+  });
   await removeA.click();
+  await p.waitForFunction(() => document.getAnimations().some(a => a.id === 'chat-row-exit'));
+  const folding = await p.evaluate(() => {
+    const motion = document.getAnimations().find(a => a.id === 'chat-row-exit');
+    const row = motion.effect.target, next = row.nextElementSibling;
+    motion.currentTime = 0;
+    const start = [row.offsetHeight, next.offsetTop];
+    motion.currentTime = 90;
+    const half = [row.offsetHeight, next.offsetTop];
+    const opacity = parseFloat(getComputedStyle(row).opacity);
+    window.__restoreRowAnimate();
+    motion.finish();
+    return half[0] > 0 && half[0] < start[0] && half[1] < start[1] && opacity > 0 && opacity < 1;
+  });
+  check('removed chat fades as the row below glides up', folding);
   await removeA.waitFor({ state: 'detached' });
+  check('focus moves to the surviving chat',
+    await p.locator('#open-chats .open-chat-pick').evaluate(b => b === document.activeElement));
   check('a working chat can be removed without changing the shown transcript',
     (await calls('close_chat')).at(-1)?.chat === 1 && (await texts()).includes('Saved reply'), await texts());
   await p.getByRole('button', { name: 'Remove Write the README from Open chats' }).click();
@@ -248,6 +280,42 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   const selections = await calls('select');
   check('a late project lookup cannot select an old worktree', selections.length === 1 &&
     selections[0].selection.worktree === here.worktree, selections);
+
+  // The naming job can finish after the picker has been left open for a while.
+  await p.reload();
+  await p.click(picker);
+  const aRow = p.locator('#open-chats [data-chat="1"]');
+  const aTitle = aRow.locator('.bubble-name > span');
+  await aTitle.filter({ hasText: /^Tidy the logs$/ }).waitFor();
+  const aRemove = aRow.locator('.icon-btn');
+  await aRemove.focus();
+  const selection = { ...here, conversation: 'a.jsonl' };
+  await p.evaluate(selection => window.__emit('chat-title', {
+    selection: { ...selection, worktree: 'F:/Code/Notes' }, title: 'Wrong workspace',
+  }), selection);
+  check('a title event from a different worktree cannot rename the row', (await aTitle.textContent()) === 'Tidy the logs');
+  await p.evaluate(selection => window.__emit('chat-title', { selection, title: 'Review Log Retention' }), selection);
+  await aTitle.filter({ hasText: /^Review Log Retention$/ }).waitFor();
+  check('a finished title job renames only its exact row without resetting focus or Working',
+    JSON.stringify(await titles()) === JSON.stringify(['Review Log Retention', 'Write the README']) &&
+      await aRemove.evaluate(b => document.activeElement === b) &&
+      await aRemove.getAttribute('aria-label') === 'Remove Review Log Retention from Open chats' &&
+      await aRow.locator('.chat-state').textContent() === 'Working', await titles());
+
+  await p.emulateMedia({ reducedMotion: 'reduce' });
+  await p.reload();
+  await p.click(picker);
+  await p.evaluate(() => {
+    window.__rowAnimations = 0;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      if (this.matches('#open-chats li')) window.__rowAnimations++;
+      return animate.call(this, frames, options);
+    };
+  });
+  await removeA.click();
+  await removeA.waitFor({ state: 'detached' });
+  check('Reduced Motion removes the row without an animation', await p.evaluate(() => window.__rowAnimations === 0));
 
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));

@@ -70,7 +70,7 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
     await p.goto(pathToFileURL(page).href);
     await p.locator('#bubble.live').waitFor();
     await p.click('#context-summary');
-    await p.getByRole('button', { name: 'Add a project' }).waitFor();
+    await p.getByRole('button', { name: 'Add a Project' }).waitFor();
     assert.equal(await p.getByRole('button', { name: 'Open in Orca' }).count(), 0);
     await p.click('#btn-picker-close');
     console.log('PASS project picker works without an Orca action');

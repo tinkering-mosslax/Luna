@@ -145,12 +145,12 @@ fn run_check(cmd: &str) -> Option<(bool, Option<String>)> {
 fn run_tool(parts: &[String], cwd: Option<&std::path::Path>) -> Option<(bool, String, String)> {
     let (prog, args) = parts.split_first()?;
     let exe = crate::util::find_executable(prog, "")?;
-    let mut c = std::process::Command::new(exe);
+    let mut c = crate::write_scope::command(&exe, &[]);
     c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     if let Some(d) = cwd {
         c.current_dir(d);
     }
-    crate::util::hide_console(&mut c);
+    crate::util::in_background(&mut c);
     let mut child = c.spawn().ok()?;
     let start = std::time::Instant::now();
     loop {
@@ -344,9 +344,8 @@ pub(crate) fn agent_setup(app: AppHandle, id: String, step: String) -> R<()> {
         };
         return crate::util::open_with_windows(url);
     }
-    let app2 = app.clone();
     open_window(&agent, &step, move || {
-        let _ = app2.emit("agents-changed", ());
+        let _ = app.emit("agents-changed", ());
     })
 }
 

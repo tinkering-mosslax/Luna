@@ -55,6 +55,15 @@ pub struct Setting {
     is_mode: bool,
 }
 
+fn acp_model(acp: &Acp, models: &Value) -> Option<String> {
+    if let Some(s) = settings(acp).into_iter().find(|s| s.command == "model" && !s.current.is_empty()) {
+        return Some(s.choices.into_iter().find(|c| c.0 == s.current).map_or(s.current, |c| c.1));
+    }
+    let id = models["currentModelId"].as_str().filter(|id| !id.is_empty())?;
+    Some(models["availableModels"].as_array().into_iter().flatten().find(|m| m["modelId"] == id)
+        .and_then(|m| m["name"].as_str()).unwrap_or(id).to_owned())
+}
+
 /// The agent's settings, each named the way people say it (/model, /mode, /thinking).
 fn settings(acp: &Acp) -> Vec<Setting> {
     let mut out: Vec<Setting> = vec![];
@@ -355,7 +364,14 @@ impl Agent {
                 // something Luna doesn't offer (files, terminals): say so, so it carries on
                 let _ = write_line(g, &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Not available in Luna" } }));
             }
-            (None, "session/update") => self.acp_update(g, &v["params"]["update"]),
+            (None, "session/update") => {
+                let params = &v["params"];
+                let update = &params["update"];
+                let metric = matches!(update["sessionUpdate"].as_str(), Some("usage_update" | "config_option_update" | "current_model_update"));
+                if !metric || params["sessionId"].as_str().is_some_and(|id| g.acp.session.is_empty() || g.acp.session == id) {
+                    self.acp_update(g, update);
+                }
+            }
             (Some(id), _) => {
                 if let Some(call) = id.as_u64().and_then(|n| g.acp.calls.remove(&n)) {
                     self.acp_done(g, call, &v);
@@ -384,6 +400,7 @@ impl Agent {
                 g.acp.replaying = false;
                 if let Some(note) = g.acp.opening.take() {
                     g.items.retain(|i| i.id != note);
+                    g.transcript = fresh_generation(); // (the page can't be told of one line gone)
                 }
                 if let Some(e) = error {
                     if loading {
@@ -404,6 +421,7 @@ impl Agent {
                 g.acp.config = result["configOptions"].as_array().cloned().unwrap_or_default();
                 g.acp.modes = result["modes"].clone();
                 g.acp.open = true;
+                if let Some(model) = acp_model(&g.acp, &result["models"]) { g.reported_model = model; }
                 self.emit_reset(g); // its history, played back
                 self.remember_conversation(g, id);
                 // what you chose before, put back
@@ -446,6 +464,7 @@ impl Agent {
                 }
                 if let Some(c) = result["configOptions"].as_array() {
                     g.acp.config = c.clone();
+                    self.acp_metrics_model(g, &Value::Null);
                 }
                 if key == "mode" && g.acp.modes.is_object() {
                     g.acp.modes["currentModeId"] = json!(value);
@@ -487,6 +506,14 @@ impl Agent {
     }
 
     /// What the agent is doing: its words, its tools, and changes to what it offers.
+    fn acp_metrics_model(&self, g: &mut Inner, models: &Value) {
+        if let Some(model) = acp_model(&g.acp, models).filter(|m| *m != g.reported_model) {
+            g.reported_model = model;
+            g.context_usage = None;
+            self.emit_status(g);
+        }
+    }
+
     fn acp_update(&self, g: &mut Inner, u: &Value) {
         let text = || u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text").unwrap_or("").to_string();
         match u["sessionUpdate"].as_str().unwrap_or("") {
@@ -529,7 +556,23 @@ impl Agent {
             }
             "available_commands_update" => g.acp.commands = u["availableCommands"].as_array().cloned().unwrap_or_default(),
             "current_mode_update" if g.acp.modes.is_object() => g.acp.modes["currentModeId"] = u["currentModeId"].clone(),
-            "config_option_update" => g.acp.config = u["configOptions"].as_array().cloned().unwrap_or_default(),
+            "config_option_update" => {
+                g.acp.config = u["configOptions"].as_array().cloned().unwrap_or_default();
+                self.acp_metrics_model(g, &Value::Null);
+            }
+            "current_model_update" => {
+                if let Some(model) = u["currentModelId"].as_str().filter(|m| !m.is_empty() && *m != g.reported_model) {
+                    g.reported_model = model.to_owned();
+                    g.context_usage = None;
+                    self.emit_status(g);
+                }
+            }
+            "usage_update" => {
+                if let (Some(used), Some(limit)) = (u["used"].as_u64(), u["size"].as_u64().filter(|n| *n > 0)) {
+                    g.context_usage = Some(ContextUsage { used, limit });
+                    self.emit_status(g);
+                }
+            }
             _ => {}
         }
     }
@@ -541,23 +584,25 @@ fn played_back(g: &mut Inner, role: &str, text: &str) {
     if text.is_empty() {
         return;
     }
+    let rev = g.changed();
     if role != "tool" {
         if let Some(last) = g.items.last_mut().filter(|i| i.role == role && i.meta["history"] == true) {
             last.text.push_str(text);
+            last.rev = rev;
             return;
         }
     }
     let id = g.next_id;
     g.next_id += 1;
     let text = if role == "tool" { one_line(text, 200) } else { text.to_string() };
-    g.items.push(Item { id, role: role.into(), text, meta: json!({ "history": true }) });
+    g.items.push(Item { id, role: role.into(), text, meta: json!({ "history": true }), rev });
 }
 
 /// Ask an agent you added for all its conversations (in every folder), without disturbing a
 /// chat with it: a short run of its own. As it lists them: id, folder, title, when.
 pub fn list_everywhere(def: &CustomAgent) -> Result<Vec<Value>, String> {
     let exe = find_program(def)?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::write_scope::command(&exe, &[]);
     cmd.env("NO_COLOR", "1");
     let home = crate::util::home_dir().to_string_lossy().to_string();
     let mut child = start_piped(cmd, &crate::util::split_args(&def.args), &home).map_err(|e| e.to_string())?;
@@ -613,7 +658,7 @@ pub fn list_everywhere(def: &CustomAgent) -> Result<Vec<Value>, String> {
 /// current default model is answers.
 pub fn side_session_text(def: &CustomAgent, question: &str, secs: u64) -> Result<String, String> {
     let exe = find_program(def)?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::write_scope::command(&exe, &[]);
     cmd.env("NO_COLOR", "1");
     let temp = std::env::temp_dir().to_string_lossy().to_string();
     let own_way = !crate::setup::steps_for(def).delete.is_empty();
@@ -735,6 +780,32 @@ mod tests {
         assert!(setting(&acp, "thinking").is_some() && setting(&acp, "compact").is_none());
     }
 
+    #[test]
+    fn session_metrics_follow_the_agent_and_ignore_other_session_updates() {
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let mut g = lock(&a.inner);
+        g.acp.session = "active".into();
+        let update = |session: &str, update: Value| json!({
+            "method": "session/update", "params": { "sessionId": session, "update": update }
+        });
+        let offer = json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "b",
+             "options": [{"value": "b", "name": "Beta"}]}
+        ]});
+        a.on_acp(&mut g, update("active", offer));
+        assert_eq!(g.reported_model, "Beta");
+        a.on_acp(&mut g, update("other", json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})));
+        assert_eq!(g.context_usage, None);
+        a.on_acp(&mut g, update("active", json!({"sessionUpdate": "usage_update", "used": 7200, "size": 200000})));
+        assert_eq!(g.context_usage, Some(ContextUsage { used: 7200, limit: 200000 }));
+        a.on_acp(&mut g, update("active", json!({"sessionUpdate": "current_model_update", "currentModelId": "gamma"})));
+        assert_eq!(g.reported_model, "gamma");
+        assert_eq!(g.context_usage, None);
+        assert_eq!(acp_model(&Acp::default(), &json!({"currentModelId": "gamma", "availableModels": [
+            {"modelId": "gamma", "name": "Gamma"}
+        ]})).as_deref(), Some("Gamma"));
+    }
+
     /// A stand-in ACP agent (a Python script), to check the side conversation end to end.
     fn fake_agent(name: &str, can_delete: bool) -> Option<(CustomAgent, std::path::PathBuf)> {
         if Command::new("python3").arg("--version").output().is_err() {
@@ -789,7 +860,7 @@ for line in sys.stdin:
     #[test]
     fn an_added_agent_that_cannot_delete_is_cleaned_up_luna_s_own_way_when_that_exists() {
         let Some((def, log)) = fake_agent("own-way", false) else { return };
-        let mut child = start_piped(Command::new("python3"), &[def.args.clone()], &std::env::temp_dir().to_string_lossy()).unwrap();
+        let mut child = start_piped(Command::new("python3"), std::slice::from_ref(&def.args), &std::env::temp_dir().to_string_lossy()).unwrap();
         let temp = std::env::temp_dir().to_string_lossy().to_string();
         let (said, leftover) = side_session(&mut child, "Write a title", Instant::now() + Duration::from_secs(20), &temp, true).unwrap();
         kill_tree(&mut child);

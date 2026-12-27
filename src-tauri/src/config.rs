@@ -36,6 +36,53 @@ pub struct Shortcut {
     pub target: String,
     /// Empty for a link; otherwise the kind it is (its folder's name).
     pub kind: String,
+    /// Present only when a website or app has its own editable launch card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features: Option<WidgetFeatures>,
+    /// Its Customize folder under `widget-workspaces` (see widget_workspace.rs), once made.
+    /// Its chats live with the agents, by that folder, so it never moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// A widget page made from a website or app keeps where it came from: its Open button
+    /// and `luna.open()` open this instead of its saved file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
+    /// The preference namespace before this bubble switched to a private code revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preference_kind: Option<String>,
+}
+
+impl Shortcut {
+    pub(crate) fn preference_kind(&self) -> &str {
+        self.preference_kind.as_deref().unwrap_or(&self.kind)
+    }
+}
+
+/// Luna-owned controls only. None preserves the behavior of existing profiles.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetFeatures {
+    pub open_directly: Option<bool>,
+    pub open_button_label: Option<String>,
+    pub hide_destination: bool,
+    pub hide_open: bool,
+    /// Read once from older profiles (the built-in Music player's choices), then moved to
+    /// the YouTube Music widget's own `options` (see `migrate_music`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_turntable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_search: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_position: bool,
+    pub disable_preload: bool,
+    /// The widget's own on/off choices (kind.json `options`), by id; missing: its default.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, bool>,
+    /// A launch card's own text, shown above its open button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// You can add up to this many bubbles of your own (eight in all with Chat and Settings).
@@ -81,6 +128,9 @@ pub struct Config {
     pub idle_minutes: u64,
     /// Let the cat walk around the screen.
     pub wander: bool,
+    /// Recognize a pointer circle to call Luna (opt-in).
+    pub mouse_summon: bool,
+    pub summon_hotkey: String,
     /// Keep the cat on the bottom edge of the screen instead of anywhere.
     pub stay_on_floor: bool,
     /// Walking speed multiplier (0.5 – 2).
@@ -92,6 +142,11 @@ pub struct Config {
     /// The chat's size, as you dragged it (logical px; 0 = its own size).
     pub chat_width: f64,
     pub chat_height: f64,
+    /// The New Widget draft's own size after a manual drag (logical px; 0 = compact default).
+    pub widget_draft_width: f64,
+    pub widget_draft_height: f64,
+    /// Page geometry by host-owned page and stable widget identity, never row index.
+    pub page_sizes: std::collections::BTreeMap<String, [f64; 2]>,
     /// A site's player's own size, once you've sized it (0: as big as the player).
     pub player_width: f64,
     pub player_height: f64,
@@ -109,19 +164,22 @@ pub struct Config {
     pub shortcuts: Vec<Shortcut>,
     /// Removed shortcuts, kept for restoration. Never loaded as desktop widgets.
     pub archived_shortcuts: Vec<Shortcut>,
-    /// Widget downloads whose **New** mark you've seen (hovered), as "id@version".
-    pub seen_downloads: Vec<String>,
     /// The sites you allowed each installed widget to contact, by widget id (see kinds.rs
     /// `network`). A widget can reach only sites it asks for and you allowed.
     pub widget_grants: std::collections::BTreeMap<String, Vec<String>>,
+    /// The website each installed widget may work with signed in as you, by widget id
+    /// (see kinds.rs `site`): its origin, once you allowed it. Nothing runs there without.
+    pub widget_sites: std::collections::BTreeMap<String, String>,
+    /// Do not convert ordinary Music links created after the built-in player was removed.
+    pub music_package_migrated: bool,
     /// Widgets you allowed to keep their background page running while Luna runs (see
     /// background.rs), by id. Allowed with their sites; revoking those stops it too.
     pub widget_background: Vec<String>,
     /// The order of the bubbles in her menu, left to right, as you arranged them:
     /// "chat", "settings", or one of yours by its target.
     pub menu_order: Vec<String>,
-    /// Where each site widget's sign-in goes (its page label -> e.g. "accounts.google.com"),
-    /// so signing out can clear that too.
+    /// Retained for older Luna versions. The current host does not clear cookies at a
+    /// sign-in provider named in a page report.
     pub sign_in_hosts: std::collections::BTreeMap<String, String>,
     /// Remember the last choice so you can just open and type.
     pub last: Selection,
@@ -145,10 +203,9 @@ pub struct Config {
     /// running an older version never throws them away.
     #[serde(flatten)]
     pub unknown: Unknown,
-    /// Pi became the default agent; switch older settings over once.
-    /// (Missing in older settings files → false, so they get switched.)
+    /// Native Pi/Claude integrations the user connected. None marks a legacy profile.
     #[serde(default)]
-    pub pi_default_applied: bool,
+    pub connected_builtins: Option<Vec<String>>,
 }
 
 impl CustomAgent {
@@ -170,6 +227,18 @@ impl Config {
     }
 
     /// What an agent is called everywhere: in the chat, in what Luna says, on her hover lines.
+    pub fn builtin_connected(&self, id: &str) -> bool {
+        self.connected_builtins.as_ref().is_some_and(|agents| agents.iter().any(|agent| agent == id))
+    }
+
+    pub(crate) fn ensure_agent_connected(&self, id: &str) -> Result<(), String> {
+        if id.is_empty() || (matches!(id, "pi" | "claude") &&
+            self.connected_builtins.is_some() && !self.builtin_connected(id)) {
+            return Err("Connect an agent in Chat first.".into());
+        }
+        Ok(())
+    }
+
     pub fn agent_name(&self, id: &str) -> String {
         match id {
             "pi" => "Pi".into(),
@@ -204,9 +273,14 @@ impl Default for Config {
             stay_on_floor: true,
             speed: 1.0,
             cat_scale: 1.0,
+            mouse_summon: false,
+            summon_hotkey: "Ctrl+Alt+L".into(),
             theme: "system".into(),
             chat_width: 0.0,
             chat_height: 0.0,
+            widget_draft_width: 0.0,
+            widget_draft_height: 0.0,
+            page_sizes: Default::default(),
             player_width: 0.0,
             player_height: 0.0,
             extra_projects: vec![],
@@ -217,12 +291,13 @@ impl Default for Config {
             custom_agents: vec![],
             shortcuts: vec![],
             archived_shortcuts: vec![],
-            seen_downloads: vec![],
             widget_grants: Default::default(),
+            widget_sites: Default::default(),
+            music_package_migrated: false,
             widget_background: vec![],
             menu_order: vec![],
             sign_in_hosts: Default::default(),
-            last: Selection { agent: "pi".into(), ..Default::default() },
+            last: Selection::default(),
             cat_x: None,
             cat_y: None,
             autostart_initialized: false,
@@ -230,7 +305,7 @@ impl Default for Config {
             talk_greetings: true,
             talk_agent: true,
             talk_wellbeing: true,
-            pi_default_applied: true,
+            connected_builtins: None,
             update_told: String::new(),
             unknown: Default::default(),
         }
@@ -247,6 +322,25 @@ pub fn config_dir() -> Option<PathBuf> {
 
 fn config_path() -> PathBuf {
     config_dir().unwrap_or_default().join("config.json")
+}
+
+/// Forget a removed bubble's place in the menu and its saved size (Luna-only settings),
+/// never its target or site profile. Files and folders go in `forget_removed_bubbles`.
+pub(crate) fn forget_removed_shortcut_state(cfg: &mut Config, target: &str) {
+    if cfg.shortcuts.iter().chain(&cfg.archived_shortcuts).any(|s| s.target == target) { return; }
+    cfg.menu_order.retain(|key| key != target);
+    cfg.page_sizes.retain(|key, _| !page_size_key(key).is_some_and(|saved_target| saved_target == target));
+}
+
+/// A widget's one saved page size is keyed `["widget", kind, target]` (see `useSize` in
+/// chat.js); Luna's Settings is `luna-settings`. Returns the widget's target.
+fn page_size_key(key: &str) -> Option<String> {
+    serde_json::from_str::<[String; 3]>(key).ok().filter(|[page, ..]| page == "widget").map(|[.., target]| target)
+}
+
+/// Sizes this version reads; earlier previews' per-panel sizes are let go.
+fn current_page_size(key: &str) -> bool {
+    key == "luna-settings" || page_size_key(key).is_some()
 }
 
 /// The menu's order as item numbers (0 Chat, 1 Settings, 2.. your bubbles).
@@ -280,7 +374,7 @@ pub fn menu_order_keys(order: &[usize], shortcuts: &[Shortcut]) -> Vec<String> {
 pub struct Unknown(pub serde_json::Map<String, serde_json::Value>);
 
 /// Settings no version reads any more: dropped rather than carried forward.
-const RETIRED: &[&str] = &["hiddenBubbles"];
+const RETIRED: &[&str] = &["hiddenBubbles", "piDefaultApplied", "seenDownloads", "widgetEditAgents"];
 
 impl<'de> Deserialize<'de> for Unknown {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -323,6 +417,76 @@ fn recover(path: &Path, backup: &Path) -> Option<Config> {
     Some(c)
 }
 
+// Legacy profiles had implicit presets. Keep only integrations with evidence of
+// use/configuration. An explicit empty list must never reconnect an agent on load.
+fn migrate_agent_connections(c: &mut Config) -> bool {
+    if c.connected_builtins.is_some() { return false; }
+    let used = |id: &str| {
+        (c.last.agent == id && !c.last.conversation.is_empty()) ||
+            c.open_chats.iter().any(|chat| chat.selection.agent == id && !chat.selection.conversation.is_empty()) ||
+            !c.options(id).is_empty() ||
+            if id == "pi" { !c.pi_path.is_empty() } else { !c.claude_path.is_empty() }
+    };
+    c.connected_builtins = Some(["pi", "claude"].into_iter().filter(|id| used(id)).map(str::to_owned).collect());
+    if matches!(c.last.agent.as_str(), "pi" | "claude") && !c.builtin_connected(&c.last.agent) {
+        c.last.agent.clear();
+    }
+    true
+}
+
+#[test]
+fn agent_opt_in_migration_keeps_used_agents_not_implicit_defaults() {
+    let mut c = Config::default();
+    c.last.agent = "pi".into(); // implicit old default, with no conversation
+    c.claude_path = "Claude.exe".into();
+    assert!(migrate_agent_connections(&mut c));
+    assert!(c.last.agent.is_empty());
+    assert!(!c.builtin_connected("pi"));
+    assert!(c.builtin_connected("claude"));
+    assert!(c.ensure_agent_connected("pi").is_err());
+    assert!(c.ensure_agent_connected("claude").is_ok());
+    c.connected_builtins = Some(vec![]);
+    assert!(!migrate_agent_connections(&mut c));
+    assert!(!c.builtin_connected("claude"));
+}
+
+/// YouTube Music was a player built into Luna; it is now a widget of its own
+/// (`youtube-music`, installed like any other). A bubble that was the built-in player
+/// becomes one of that widget: same target (its address), workspace, chats and size,
+/// with its player choices moved to the widget's options. Nothing is allowed for the
+/// widget here: installing it asks, as for any widget.
+pub(crate) const MUSIC_KIND: &str = "youtube-music";
+fn migrate_music(c: &mut Config) -> bool {
+    if c.music_package_migrated { return false; }
+    c.music_package_migrated = true;
+    let is_music = |s: &Shortcut| s.kind.is_empty() && crate::widgets::is_youtube_music(s);
+    let mut moved: Vec<String> = Vec::new();
+    for s in c.shortcuts.iter_mut().chain(c.archived_shortcuts.iter_mut()).filter(|s| is_music(s)) {
+        s.kind = MUSIC_KIND.into();
+        s.launch_label = None;
+        if let Some(f) = s.features.as_mut() {
+            for (old, id) in [(f.hide_search, "search"), (f.hide_turntable, "turntable"), (f.hide_position, "position")] {
+                if old { f.options.insert(id.into(), false); }
+            }
+            (f.hide_search, f.hide_turntable, f.hide_position) = (false, false, false);
+        }
+        moved.push(s.target.clone());
+    }
+    for target in &moved {
+        let widget = serde_json::json!(["widget", MUSIC_KIND, target]).to_string();
+        for page in ["widget", "edit"] {
+            let old = serde_json::json!([page, "web", target]).to_string();
+            if let Some(size) = c.page_sizes.remove(&old) {
+                c.page_sizes.entry(widget.clone()).or_insert(size);
+            }
+        }
+        if c.player_width > 0.0 && c.player_height > 0.0 {
+            c.page_sizes.entry(widget).or_insert([c.player_width, c.player_height]);
+        }
+    }
+    true
+}
+
 pub fn load() -> Config {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok());
     // settings from older versions, brought up to date
@@ -348,18 +512,12 @@ pub fn load() -> Config {
                 updated = true;
             }
         }
-        if updated {
-            save(&c);
-        }
-        if !c.pi_default_applied {
-            // Pi is the default agent now. Switch once; after that the last choice sticks.
-            c.pi_default_applied = true;
-            if c.last.agent != "pi" {
-                c.last.agent = "pi".into();
-                c.last.conversation.clear();
-            }
-            save(&c);
-        }
+        updated |= migrate_agent_connections(&mut c);
+        updated |= migrate_music(&mut c);
+        let sizes = c.page_sizes.len();
+        c.page_sizes.retain(|key, _| current_page_size(key));
+        updated |= c.page_sizes.len() != sizes;
+        if updated { save(&c); }
         c
     };
     if let Some(c) = read(config_path()) {
@@ -381,7 +539,7 @@ pub fn load() -> Config {
         save(&c);
         return migrate(c);
     }
-    Config::default()
+    Config { connected_builtins: Some(vec![]), music_package_migrated: true, ..Config::default() }
 }
 
 pub fn save(cfg: &Config) {
@@ -406,11 +564,91 @@ fn persist_at(cfg: &Config, path: &Path, backup: &Path) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     crate::util::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())?;
+    // The settings commit remains the compatibility source until the registry
+    // takes ownership of writes; an old Luna can still load the same profile.
+    if let Some(dir) = path.parent() {
+        if let Err(e) = write_widget_registry(cfg, dir) {
+            crate::util::log(&format!("Widget registry not refreshed: {e}"));
+        }
+    }
     // The primary has committed. A backup error must not roll back memory alone.
     if let Err(e) = crate::util::write_atomic(backup, text.as_bytes()) {
         crate::util::log(&format!("Settings backup not saved: {e}"));
     }
     Ok(())
+}
+
+pub(crate) fn refresh_widget_registry(cfg: &Config) {
+    if let Some(dir) = config_dir() {
+        if let Err(e) = write_widget_registry(cfg, &dir) {
+            crate::util::log(&format!("Widget registry not refreshed: {e}"));
+        }
+    }
+}
+
+fn write_widget_registry(cfg: &Config, dir: &Path) -> Result<(), String> {
+    // Project the committed active/archive records, keyed by kind and the exact
+    // saved target. Never infer a widget's identity from its display name.
+    let project = |items: &[Shortcut]| items.iter().filter_map(|s| {
+        use crate::widgets::Widget;
+        let kind = match crate::widgets::widget_of(s) {
+            Widget::Kind { .. } => s.kind.as_str(),
+            Widget::LaunchCard { .. } => "launch-card",
+            _ => return None,
+        };
+        Some(serde_json::json!({ "kind": kind, "name": s.name, "target": s.target }))
+    }).collect::<Vec<_>>();
+    let registry = serde_json::json!({
+        "version": 1,
+        "active": project(&cfg.shortcuts),
+        "archived": project(&cfg.archived_shortcuts),
+    });
+    let bytes = serde_json::to_vec_pretty(&registry).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join("widgets.json");
+    if std::fs::read(&path).ok().as_deref() == Some(&bytes) { return Ok(()); }
+    crate::util::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+}
+
+#[test]
+fn widget_registry_projects_built_ins_and_archive_without_collecting_shortcuts() {
+    let dir = std::env::temp_dir().join(format!("luna-widget-registry-{}", std::process::id()));
+    let mut cfg = Config::default();
+    cfg.shortcuts.push(Shortcut { name: "Website".into(), target: "https://example.test".into(), ..Default::default() });
+    cfg.archived_shortcuts.push(Shortcut { name: "Tasks".into(), kind: "todo".into(), target: "Tasks.md".into(), ..Default::default() });
+    cfg.shortcuts.push(Shortcut { name: "My Music".into(), kind: MUSIC_KIND.into(), target: "https://music.youtube.com/library".into(), ..Default::default() });
+    cfg.shortcuts.push(Shortcut { name: "Reference".into(), target: "https://example.test/book".into(), launch_label: Some("Read".into()), ..Default::default() });
+    let before = cfg.shortcuts.clone();
+    write_widget_registry(&cfg, &dir).unwrap();
+    assert_eq!(cfg.shortcuts, before);
+    let path = dir.join("widgets.json");
+    let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(read()["active"][0]["kind"], "youtube-music");
+    assert_eq!(read()["active"][0]["target"], "https://music.youtube.com/library");
+    assert_eq!(read()["active"][1]["kind"], "launch-card");
+    assert_eq!(read()["active"].as_array().unwrap().len(), 2);
+    assert_eq!(read()["archived"][0]["target"], "Tasks.md");
+    cfg.shortcuts.push(cfg.archived_shortcuts.pop().unwrap());
+    write_widget_registry(&cfg, &dir).unwrap();
+    assert_eq!(read()["archived"], serde_json::json!([]));
+    assert_eq!(read()["active"][2]["kind"], "todo");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn widget_draft_size_defaults_and_round_trips_separately() {
+    let mut config: Config = serde_json::from_value(serde_json::json!({
+        "chatWidth": 380.0, "chatHeight": 450.0, "playerWidth": 520.0
+    })).unwrap();
+    assert_eq!((config.widget_draft_width, config.widget_draft_height), (0.0, 0.0));
+    config.widget_draft_width = 400.0;
+    config.widget_draft_height = 214.0;
+    let saved = serde_json::to_value(&config).unwrap();
+    assert_eq!(saved["widgetDraftWidth"], serde_json::json!(400.0));
+    assert_eq!(saved["widgetDraftHeight"], serde_json::json!(214.0));
+    let reopened: Config = serde_json::from_value(saved).unwrap();
+    assert_eq!((reopened.widget_draft_width, reopened.widget_draft_height), (400.0, 214.0));
+    assert_eq!((reopened.chat_width, reopened.chat_height, reopened.player_width), (380.0, 450.0, 520.0));
 }
 
 #[cfg(test)]
@@ -694,7 +932,7 @@ mod menu_order_tests {
 
     #[test]
     fn each_widget_has_one_bubble() {
-        let sc = |name: &str, kind: &str| Shortcut { name: name.into(), target: format!("C:/{name}.md"), kind: kind.into() };
+        let sc = |name: &str, kind: &str| Shortcut { name: name.into(), target: format!("C:/{name}.md"), kind: kind.into(), ..Default::default() };
         let before = Config { shortcuts: vec![sc("Groceries", "todo"), sc("YouTube", "")], ..Default::default() };
         // a second to-do list, on Luna or added straight to the faded ones: refused
         let mut after = before.clone();
@@ -822,6 +1060,50 @@ mod menu_order_tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         result.unwrap();
+    }
+
+    #[test]
+    fn earlier_previews_sizes_and_settings_are_let_go() {
+        let cfg: Config = serde_json::from_str(r#"{"seenDownloads":["todo@2"],"widgetEditAgents":["pi"],"future":1}"#).unwrap();
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert!(saved.get("seenDownloads").is_none() && saved.get("widgetEditAgents").is_none());
+        assert_eq!(saved["future"], 1, "a newer Luna's setting is still kept");
+        for (key, current) in [
+            ("luna-settings", true),
+            (r#"["widget","todo","C:/List.md"]"#, true),
+            (r#"["edit","web","https://music.youtube.com/"]"#, false),
+            (r#"["widget-settings","launchCard","https://example.test/"]"#, false),
+            ("settings", false),
+        ] {
+            assert_eq!(current_page_size(key), current, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_built_in_music_bubble_becomes_the_music_widget_keeping_everything() {
+        let target = "https://music.youtube.com/library";
+        let mut c = Config::default();
+        c.shortcuts.push(Shortcut { name: "Music".into(), target: target.into(), workspace: Some("w-1".into()),
+            features: Some(WidgetFeatures { hide_search: true, hide_position: true, hide_open: true, ..Default::default() }), ..Default::default() });
+        c.shortcuts.push(Shortcut { name: "Docs".into(), target: "https://example.test/".into(), ..Default::default() });
+        c.archived_shortcuts.push(Shortcut { name: "Old".into(), target: "music.youtube.com".into(), ..Default::default() });
+        c.page_sizes.insert(serde_json::json!(["widget", "web", target]).to_string(), [360.0, 300.0]);
+        assert!(migrate_music(&mut c));
+        let m = &c.shortcuts[0];
+        assert_eq!((m.kind.as_str(), m.target.as_str(), m.workspace.as_deref()), (MUSIC_KIND, target, Some("w-1")));
+        let f = m.features.as_ref().unwrap();
+        assert_eq!(f.options.get("search"), Some(&false));
+        assert_eq!(f.options.get("position"), Some(&false));
+        assert_eq!(f.options.get("turntable"), None, "untouched choices keep the widget's default");
+        assert!(f.hide_open, "the Open button stays Luna's own control");
+        assert!(!f.hide_search && !f.hide_position);
+        assert_eq!(c.archived_shortcuts[0].kind, MUSIC_KIND);
+        assert!(c.shortcuts[1].kind.is_empty(), "another website stays a website");
+        assert_eq!(c.page_sizes.get(&serde_json::json!(["widget", MUSIC_KIND, target]).to_string()), Some(&[360.0, 300.0]));
+        assert!(c.widget_sites.is_empty(), "installing the widget asks; nothing is allowed here");
+        let saved = serde_json::to_value(&c.shortcuts[0]).unwrap();
+        assert!(saved["features"].get("hideSearch").is_none(), "the old choices are not written back");
+        assert!(!migrate_music(&mut c), "once only");
     }
 
     #[test]

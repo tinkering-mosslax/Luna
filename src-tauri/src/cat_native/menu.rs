@@ -16,6 +16,16 @@ pub fn menu_order(saved: &[usize], n: usize) -> Vec<usize> {
     order
 }
 
+/// The dotted add slot is last and only exists when another optional bubble fits.
+pub fn launcher_order(saved: &[usize], optional: usize) -> Vec<usize> {
+    let add = 2 + optional;
+    let mut order = menu_order(saved, add);
+    if optional < crate::config::MAX_SHORTCUTS {
+        order.push(add);
+    }
+    order
+}
+
 /// A slot outside her order keeps its item ID but has no geometry. It must never
 /// affect the shared surface, pointer hit testing, or hover easing.
 pub fn has_geometry(x: f64, y: f64, radius: f64) -> bool {
@@ -58,6 +68,13 @@ pub fn menu_left_count(n: usize, cat: (f64, f64), area: (f64, f64), d: f64, gap:
 pub struct MenuSide {
     pub above: bool,
     pub beside: Option<usize>,
+}
+
+/// Where an open row should be, given where it is and where a fresh one would go. It never
+/// moves while the pointer is on it, and only moves at all when something needs its place:
+/// her chat closing doesn't send it back under her.
+pub fn settled_side(now: MenuSide, fresh: MenuSide, pointer_on_row: bool, still_clear: bool) -> MenuSide {
+    if pointer_on_row || still_clear { now } else { fresh }
 }
 
 /// Her menu turning to her other side: how long each bubble takes, and how far behind the
@@ -108,6 +125,20 @@ mod menu_order_tests {
     }
 
     #[test]
+    fn the_dotted_add_slot_disappears_at_capacity_and_returns_after_removal() {
+        let max = crate::config::MAX_SHORTCUTS;
+        let last = max + 1;
+        let saved = [last - 1, 0, 1];
+        let before = launcher_order(&saved, max - 1);
+        assert_eq!(before.last(), Some(&last));
+        let full = launcher_order(&saved, max);
+        assert_eq!(full.len(), max + 2);
+        assert!(!full.contains(&(last + 1)));
+        assert!(full.contains(&last)); // the sixth widget still has its own slot
+        assert_eq!(launcher_order(&saved, max - 1), before);
+    }
+
+    #[test]
     fn hidden_slot_cannot_expand_the_shared_surface() {
         let slots = [(85.0, 100.0, 12.0), (-1e9, -1e9, 0.0), (115.0, 100.0, 12.0)];
         let visible: Vec<_> = slots.into_iter().enumerate()
@@ -130,6 +161,18 @@ mod menu_order_tests {
         assert_eq!(nearest_place(&row, 100.0 + 61.0), 3);
         assert_eq!(nearest_place(&row, -500.0), 0);
         assert_eq!(nearest_place(&row, 101.0), 2);
+    }
+
+    #[test]
+    fn an_open_row_stays_put_under_the_pointer_and_until_its_place_is_needed() {
+        let over = MenuSide { above: true, beside: None };
+        let under = MenuSide { above: false, beside: None };
+        // her chat (under her) closed: a new row would go under her, but this one stays
+        assert_eq!(settled_side(over, under, true, true), over);
+        assert_eq!(settled_side(over, under, false, true), over);
+        // a pill takes its place: it waits for the pointer to leave, then makes room
+        assert_eq!(settled_side(over, under, true, false), over);
+        assert_eq!(settled_side(over, under, false, false), under);
     }
 
     #[test]

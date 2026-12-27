@@ -14,9 +14,9 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut, fetch: bool) -> cat_native
     use cat_native::{Icon, ShortcutBubble};
     // a kind: its icon.png (see kinds.rs)
     if !s.kind.is_empty() {
-        return ShortcutBubble { icon: Icon::Open, picture: kinds::icon(&s.kind), ..Default::default() };
+        return ShortcutBubble { icon: Icon::Open, widget: Some(s.clone()), picture: kinds::icon(&s.kind), ..Default::default() };
     }
-    match resolve_shortcut(s) {
+    let look = match resolve_shortcut(s) {
         // programs and installed apps show their own icon (in her line style)
         TargetKind::App(p) | TargetKind::Installed(p) => ShortcutBubble { icon: Icon::Open, exe: Some(p), ..Default::default() },
         // a site: its own icon (fetched the first time), a globe until it arrives
@@ -28,7 +28,8 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut, fetch: bool) -> cat_native
             ShortcutBubble { icon: Icon::Globe, picture, ..Default::default() }
         }
         TargetKind::Other => ShortcutBubble { icon: Icon::Open, ..Default::default() },
-    }
+    };
+    ShortcutBubble { widget: Some(s.clone()), ..look }
 }
 
 /// Hand Luna the bubbles you added (and the apps whose icons to show on them). Only active
@@ -37,21 +38,25 @@ fn bubble_look(app: &AppHandle, s: &config::Shortcut, fetch: bool) -> cat_native
 #[allow(unused_variables)]
 pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
     let list = &cfg.shortcuts;
-    // the widget bubbles that still exist: a page kept warm for any other is dropped
-    let kinds = list.iter().filter(|s| !s.kind.is_empty()).map(|s| json!({ "kind": s.kind, "target": s.target })).collect::<Vec<_>>();
+    // Archive keeps local widget state, but only active widgets may keep a live page.
+    let kinds = list.iter().map(|s| (s, false))
+        .chain(cfg.archived_shortcuts.iter().map(|s| (s, true)))
+        .filter(|(s, _)| !s.kind.is_empty())
+        .map(|(s, archived)| json!({ "kind": s.kind, "target": s.target, "archived": archived }))
+        .collect::<Vec<_>>();
     let _ = app.emit_to("chat", "widget-bubbles", kinds);
-    let active_sites = list.iter().filter_map(|sc| match widget_of(sc) {
-        widgets::Widget::Web { url } => Some(widgets::web_label(&url)),
-        _ => None,
-    }).collect::<Vec<_>>();
+    let active_sites = list.iter().filter_map(|sc| site_plan(cfg, sc).map(|p| p.label)).collect::<Vec<_>>();
     for (label, window) in app.windows() {
         if label.starts_with("web-") && !active_sites.contains(&label) {
+            page_put_away(app, &window);
+            stop_watching_sign_in(&label);
             let _ = window.close();
             if let Ok(mut states) = WIDGET_STATE.lock() {
                 if let Some(states) = states.as_mut() { states.remove(&label); }
             }
         }
     }
+    crate::widget_bubble::sync(app, cfg);
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
         // a removed bubble's (or deleted widget's) animation and words stop at once
@@ -70,6 +75,7 @@ pub(crate) fn sync_theme(app: &AppHandle, cfg: &Config) {
     let js = format!("window.__lunaTheme && window.__lunaTheme({})", json!(cfg.theme));
     for (label, w) in app.webviews() {
         if label.ends_with("-bar") {
+            crate::pages::wake(&w); // (asleep, it wouldn't hear)
             let _ = w.eval(&js);
         }
     }
@@ -80,21 +86,28 @@ pub(crate) fn sync_theme(app: &AppHandle, cfg: &Config) {
 /// PNG) or, until it has one, which of hers it shows ("globe", "open"). Removed sites use
 /// only an icon already saved; nothing is fetched for them.
 #[tauri::command]
-pub(crate) fn bubble_looks(app: AppHandle) -> serde_json::Value {
+pub(crate) async fn bubble_looks(app: AppHandle) -> serde_json::Value {
+    // (icons are read and redrawn: not on the thread Luna's windows run on)
+    tauri::async_runtime::spawn_blocking(move || looks(app)).await.unwrap_or_default()
+}
+
+fn looks(app: AppHandle) -> serde_json::Value {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     let look_for = |s: &config::Shortcut, fetch: bool| {
+        // (a widget working with a website: Settings calls it a widget, not a shortcut)
+        let music = site_plan(&cfg, s).is_some();
         #[cfg(windows)]
         {
             let look = bubble_look(&app, s, fetch);
             let icon = if matches!(look.icon, cat_native::Icon::Globe) { "globe" } else { "open" };
             let glyph = cat_native::glyph_of(&look).and_then(|(px, w, h)| png_data_url(&px, w, h));
-            json!({ "icon": icon, "glyph": glyph })
+            json!({ "icon": icon, "glyph": glyph, "music": music })
         }
         #[cfg(not(windows))]
         {
             let _ = fetch;
             let icon = if s.kind.is_empty() && matches!(resolve_shortcut(s), TargetKind::Web(_)) { "globe" } else { "open" };
-            json!({ "icon": icon, "glyph": null })
+            json!({ "icon": icon, "glyph": null, "music": music })
         }
     };
     let yours: Vec<_> = cfg.shortcuts.iter().map(|s| look_for(s, true)).collect();
@@ -154,6 +167,11 @@ pub(crate) async fn find_app(input: String) -> R<String> {
 
 /// Open a resolved shortcut, reporting failures through Luna without opening a panel.
 pub(crate) fn open_shortcut(app: &AppHandle, sc: &config::Shortcut) {
+    // a widget page made from a website or app opens where it came from
+    if let Some(opens) = sc.opens.as_ref().filter(|o| !sc.kind.is_empty() && !o.trim().is_empty()) {
+        let source = config::Shortcut { name: sc.name.clone(), target: opens.clone(), ..Default::default() };
+        return open_shortcut(app, &source);
+    }
     let t = sc.target.trim().trim_matches('"').to_string();
     let result = if !sc.kind.is_empty() {
         // a kind: its file, in whatever you open it with (there from the start, if need be)
@@ -179,7 +197,7 @@ pub(crate) fn open_shortcut(app: &AppHandle, sc: &config::Shortcut) {
     };
     if result.is_err() {
         let slot = app.state::<NativeSlot>().0.clone();
-        let name = if sc.name.is_empty() { t.clone() } else { sc.name.clone() };
+        let name = if sc.name.is_empty() { t } else { sc.name.clone() };
         say(&slot, format!("I couldn't open {name}."), Duration::from_secs(4));
     }
 }
@@ -197,23 +215,69 @@ pub(crate) fn shortcut_at(app: &AppHandle, k: usize) -> Option<config::Shortcut>
     app.state::<SharedAgent>().inner.lock().ok().and_then(|g| g.cfg.shortcuts.get(k).cloned())
 }
 
-/// Bubble `k` and, if it's a site, its address (None: not a site).
-fn site_bubble(app: &AppHandle, k: usize) -> R<(config::Shortcut, Option<String>)> {
-    let sc = shortcut_at(app, k).ok_or("That bubble was removed.")?;
-    let url = match widget_of(&sc) {
-        widgets::Widget::Web { url } => Some(url),
-        _ => None,
-    };
-    Ok((sc, url))
+/// What a bubble's widget runs on the website it works with (see kinds.rs `site`).
+pub(crate) struct SitePlan {
+    label: String,
+    /// Where its page window opens: the bubble's own address on that site, or its home.
+    pub url: String,
+    /// The site ("https://music.example.com"): the widget's script runs there only.
+    pub origin: String,
+    pub script: String,
 }
 
-/// The site bubble whose page this is: its number and address.
-fn site_by_label(app: &AppHandle, label: &str) -> Option<(usize, String)> {
-    let shortcuts = app.state::<SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
-    shortcuts.iter().enumerate().find_map(|(k, s)| match widget_of(s) {
-        widgets::Widget::Web { url } if widgets::web_label(&url) == label => Some((k, url)),
-        _ => None,
+/// A bubble's website plan: None unless its widget names a site, you allowed exactly that
+/// site for it, and its script is in its own folder.
+pub(crate) fn site_plan(cfg: &Config, sc: &config::Shortcut) -> Option<SitePlan> {
+    if sc.kind.is_empty() {
+        return None;
+    }
+    let kind = kinds::find(&sc.kind)?;
+    if kinds::needs_newer(&kind).is_some() { return None; }
+    let origin = kinds::site_home(&kind)?;
+    if cfg.widget_sites.get(&sc.kind) != Some(&origin) {
+        return None;
+    }
+    let script = kinds::site_script(&kind)?;
+    let url = if site_matches(&sc.target, &origin) { sc.target.trim().to_string() } else { kind.site.as_ref()?.home.trim().to_string() };
+    // No two packages (or two bubbles of one package) share an injected bridge.
+    // A changed bridge also retires its old page on the next shortcut sync.
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [&sc.kind, &sc.target, &url, &origin, &script] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let label = format!("web-{digest}");
+    Some(SitePlan { label, url, origin, script })
+}
+
+fn site_matches(input: &str, origin: &str) -> bool {
+    tauri::Url::parse(input.trim()).is_ok_and(|u| {
+        u.username().is_empty() && u.password().is_none() && u.origin().ascii_serialization() == origin
     })
+}
+
+/// Bubble `k` and, if its widget works with a website you allowed, that plan.
+fn site_bubble(app: &AppHandle, k: usize) -> R<(config::Shortcut, Option<SitePlan>)> {
+    let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+    let sc = cfg.shortcuts.get(k).cloned().ok_or("That bubble was removed.")?;
+    let plan = site_plan(&cfg, &sc);
+    Ok((sc, plan))
+}
+
+fn current_site_bubble(app: &AppHandle, index: usize, label: &str) -> R<(config::Shortcut, SitePlan)> {
+    let (shortcut, plan) = site_bubble(app, index)?;
+    let plan = plan.filter(|p| p.label == label)
+        .ok_or("This website widget changed or is no longer allowed. Open it again.")?;
+    Ok((shortcut, plan))
+}
+
+/// The site bubble whose page this is: its number and plan.
+fn site_by_label(app: &AppHandle, label: &str) -> Option<(usize, SitePlan)> {
+    let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+    cfg.shortcuts.iter().enumerate().find_map(|(k, s)| site_plan(&cfg, s)
+        .filter(|p| p.label == label).map(|p| (k, p)))
 }
 
 /// What a site's page last said (on its own site).
@@ -227,8 +291,9 @@ fn stop_watching_sign_in(label: &str) {
 
 /// The window a site widget's page runs in, made (hidden) the first time it's needed and
 /// kept while Luna runs, so music keeps playing while the widget is tucked away.
-pub(crate) fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri::Window, String> {
-    let label = widgets::web_label(url);
+pub(crate) fn web_window(app: &AppHandle, plan: &SitePlan, name: &str) -> Result<tauri::Window, String> {
+    let url = plan.url.as_str();
+    let label = plan.label.clone();
     if let Some(w) = app.get_window(&label) {
         return Ok(w);
     }
@@ -246,22 +311,27 @@ pub(crate) fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri
         .map_err(|e| e.to_string())?;
     let theme = lock(&app.state::<SharedAgent>().inner).cfg.theme.clone();
     let bar = format!("window.__LUNA_PAGE = {};", json!({ "label": label, "site": widgets::site_of(url), "name": name, "theme": theme }));
-    win.add_child(
+    let children = win.add_child(
         WebviewBuilder::new(format!("{label}-bar"), WebviewUrl::App("widgetbar.html".into()))
             .initialization_script(&bar)
             .additional_browser_args(BROWSER_ARGS),
         tauri::LogicalPosition::new(0.0, 0.0),
         tauri::LogicalSize::new(PAGE_W, PAGE_BAR),
     )
-    .map_err(|e| e.to_string())?;
-    win.add_child(
+    .and_then(|_| win.add_child(
         WebviewBuilder::new(label.clone(), WebviewUrl::External(page))
-            .initialization_script(widgets::bridge_for(&label))
+            .initialization_script(widgets::site_init(&label, &plan.origin, &plan.script))
             .additional_browser_args(BROWSER_ARGS),
         tauri::LogicalPosition::new(0.0, PAGE_BAR),
         tauri::LogicalSize::new(PAGE_W, PAGE_H - PAGE_BAR),
-    )
-    .map_err(|e| e.to_string())?;
+    ));
+    // A partial window must not be reused as a working site on the next open.
+    if let Err(e) = children {
+        if let Err(cleanup) = win.destroy() {
+            crate::util::log(&format!("Couldn't remove the incomplete site window: {cleanup}"));
+        }
+        return Err(e.to_string());
+    }
     // softly rounded, with only a shadow like her other panels: no coloured outline
     // (Windows draws one in your accent colour around the window you're using)
     #[cfg(windows)]
@@ -293,12 +363,13 @@ pub(crate) fn web_window(app: &AppHandle, url: &str, name: &str) -> Result<tauri
 
 /// The page went somewhere else (a sign-in you didn't finish, a link): back to the site,
 /// so the widget's search, player and sign-in work again.
-fn bring_page_home(app: &AppHandle, url: &str) {
-    let label = widgets::web_label(url);
-    let Some(page) = app.get_window(&label).and_then(|w| w.get_webview(&label)) else { return };
+fn bring_page_home(app: &AppHandle, plan: &SitePlan) {
+    let label = &plan.label;
+    let Some(page) = app.get_window(label).and_then(|w| w.get_webview(label)) else { return };
     if let Ok(now) = page.url() {
-        if !widgets::same_site(now.as_str(), url) {
-            if let Ok(home) = url.parse() {
+        if !site_matches(now.as_str(), &plan.origin) {
+            if let Ok(home) = plan.url.parse() {
+                crate::pages::wake(&page);
                 let _ = page.navigate(home);
             }
         }
@@ -310,7 +381,7 @@ fn bring_page_home(app: &AppHandle, url: &str) {
 pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
     let sc = shortcut_at(&app, index).ok_or("That bubble was removed.")?;
     let widget = widget_of(&sc);
-    let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget });
+    let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget, "features": sc.features, "opens": sc.opens, "workspace": sc.workspace });
     if let widgets::Widget::Kind { id, .. } = &widget {
         let kind = kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
         if let Some(why) = kinds::needs_newer_message(&kind) {
@@ -318,21 +389,33 @@ pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> 
         }
         v["kindVersion"] = json!(kind.version);
         v["lunaVersion"] = json!(kinds::LUNA_VERSION);
-        v["preload"] = json!(kind.preload);
+        v["canPreload"] = json!(kind.preload);
+        v["preload"] = json!(kind.preload && !sc.features.as_ref().is_some_and(|features| features.disable_preload));
         // (whether Luna shows notices left for it while it's closed: Windows only)
         v["desktopNotices"] = json!(cfg!(windows) && kind.desktop_notices);
     }
-    if let widgets::Widget::Web { url } = &widget {
-        let label = widgets::web_label(url);
-        // its page isn't on show: make sure it's on its own site
-        if !app.get_window(&label).and_then(|w| w.is_visible().ok()).unwrap_or(false) {
-            bring_page_home(&app, url);
-        }
-        let state = last_state(&label);
-        v["label"] = json!(label);
-        v["state"] = state.unwrap_or(serde_json::Value::Null);
-        if sc.name.trim().is_empty() {
-            v["name"] = json!(widgets::site_of(url));
+    if let widgets::Widget::Kind { id, .. } = &widget {
+        let kind = kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
+        let chosen = sc.features.as_ref().map(|f| &f.options);
+        v["options"] = json!(kinds::options(&kind).into_iter().map(|o| json!({
+            "id": o.id, "label": o.label, "on": chosen.and_then(|c| c.get(&o.id)).copied().unwrap_or(o.default),
+        })).collect::<Vec<_>>());
+        v["fitContent"] = json!(kind.fit_content);
+        // A widget that works with a website: whether you allowed it, and what its page
+        // last reported (only once allowed: nothing of the site is open before).
+        if let Some(origin) = kinds::site_home(&kind) {
+            let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
+            let plan = site_plan(&cfg, &sc);
+            v["site"] = json!({ "host": origin.trim_start_matches("https://"), "allowed": plan.is_some() });
+            if let Some(plan) = plan {
+                let label = &plan.label;
+                // its page isn't on show: make sure it's on its own site
+                if !app.get_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false) {
+                    bring_page_home(&app, &plan);
+                }
+                v["label"] = json!(label);
+                v["state"] = last_state(label).unwrap_or(serde_json::Value::Null);
+            }
         }
     }
     Ok(v)
@@ -342,34 +425,30 @@ pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> 
 /// what to play: suggest and search (`text`), pick (a result's number); or report (ask the
 /// page for its state now).
 #[tauri::command]
-pub(crate) fn widget_act(app: AppHandle, index: usize, action: String, value: Option<f64>, text: Option<String>) -> R<()> {
-    let (sc, Some(url)) = site_bubble(&app, index)? else { return Ok(()) };
-    let win = web_window(&app, &url, &sc.name)?;
-    let Some(page) = win.get_webview(&widgets::web_label(&url)) else { return Ok(()) };
-    let js = match action.as_str() {
-        "report" => "window.__luna && window.__luna.report(true)".to_string(),
-        "search" | "suggest" => {
-            let q = json!(text.unwrap_or_default().chars().take(200).collect::<String>());
-            format!("window.__luna && window.__luna.{action}({q})")
-        }
-        "signin" => {
-            watch_sign_in(&app, &widgets::web_label(&url));
-            "window.__luna && window.__luna.signIn()".to_string()
-        }
-        "pick" => format!("window.__luna && window.__luna.pick({})", value.filter(|v| v.is_finite()).unwrap_or(0.0) as usize),
-        "play" | "pause" | "next" | "prev" | "seek" | "volume" => {
-            format!("window.__luna && window.__luna.act({}, {})", json!(action), value.filter(|v| v.is_finite()).unwrap_or(0.0))
-        }
-        _ => return Err("Unknown action".into()),
-    };
-    page.eval(&js).map_err(|e| e.to_string())
+pub(crate) fn widget_act(app: AppHandle, index: usize, label: String, message: serde_json::Value) -> R<()> {
+    let (sc, plan) = current_site_bubble(&app, index, &label)?;
+    // An opaque message from the widget's page to its own script on its own site, small.
+    let text = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+    if !message.is_object() || text.len() > 4096 {
+        return Err("That message is too large.".into());
+    }
+    let label = &plan.label;
+    // (Luna watches a sign-in the widget starts, to bring the widget back once it's done)
+    if message.get("action").and_then(|a| a.as_str()) == Some("signin") {
+        watch_sign_in(&app, label);
+    }
+    let win = web_window(&app, &plan, &sc.name)?;
+    let Some(page) = win.get_webview(label) else { return Ok(()) };
+    crate::pages::wake(&page);
+    let origin = json!(plan.origin);
+    page.eval(format!("location.origin === {origin} && window.__luna?.receive?.({text})")).map_err(|e| e.to_string())
 }
 
 /// Show a site widget's whole page, by Luna, in place of the widget.
 #[tauri::command]
-pub(crate) fn widget_page(app: AppHandle, index: usize) -> R<()> {
-    let (sc, Some(url)) = site_bubble(&app, index)? else { return Ok(()) };
-    let win = web_window(&app, &url, &sc.name)?;
+pub(crate) fn widget_page(app: AppHandle, index: usize, label: String) -> R<()> {
+    let (sc, plan) = current_site_bubble(&app, index, &label)?;
+    let win = web_window(&app, &plan, &sc.name)?;
     if let Some((cx, cy, cw, ch, work, _)) = cat_geometry(&app) {
         let sys = util::system_scale();
         let (x, y, above) = util::bubble_spot((cx, cy, cw, ch), work, sys, PAGE_W * sys, PAGE_H * sys, None);
@@ -383,10 +462,12 @@ pub(crate) fn widget_page(app: AppHandle, index: usize) -> R<()> {
     if let (Some(n), Ok(h), Ok(sz)) = (native_cat(&app), win.hwnd(), win.outer_size()) {
         n.attach_window(h.0 as isize, (sz.width as i32, sz.height as i32), (8.0 * util::system_scale()) as i32);
     }
+    for page in win.webviews() { crate::pages::wake(&page); }
     sync_cat_chat_open(&app, true);
     let _ = win.show();
+    PANELS.nudge();
     let _ = win.set_focus();
-    if let Some(page) = win.get_webview(&widgets::web_label(&url)) {
+    if let Some(page) = win.get_webview(&plan.label) {
         let _ = page.set_focus();
     }
     Ok(())
@@ -417,8 +498,8 @@ pub(crate) fn widget_back(app: AppHandle, label: String) -> R<()> {
     // you came back without finishing: stop waiting for it
     stop_watching_sign_in(&label);
     match site_by_label(&app, &label) {
-        Some((k, url)) => {
-            bring_page_home(&app, &url);
+        Some((k, plan)) => {
+            bring_page_home(&app, &plan);
             open_bubble(&app, &format!("widget:{k}"))
         }
         None => Ok(()),
@@ -445,7 +526,7 @@ fn watch_sign_in(app: &AppHandle, label: &str) {
                 return;
             }
             if let Some(page) = app.get_window(&label).and_then(|w| w.get_webview(&label)) {
-                let _ = page.eval("window.__luna && window.__luna.report(true)");
+                let _ = page.eval(ASK_FOR_REPORT);
             }
         }
         stop_watching_sign_in(&label);
@@ -480,58 +561,45 @@ fn sign_in_progress(app: &AppHandle, label: &str, signed_out: bool) {
     }
 }
 
-/// A site's page reporting what it shows and plays (from the bridge in `widgets`).
+/// What Luna asks a site widget's script for when she needs its state now: the one message
+/// of hers it should answer (with `luna.report`), whatever else it understands.
+const ASK_FOR_REPORT: &str = r#"window.__luna && window.__luna.receive({ "action": "report", "force": true })"#;
+
+/// A site's page reporting what it shows (from the widget's script: see `widgets::site_init`).
+/// Only a site page window may report, and only for itself, whatever label it names.
 #[tauri::command]
-pub(crate) fn widget_state(app: AppHandle, label: String, state: serde_json::Value) {
-    // while the page is on another site (a sign-in), keep what its own site last said
-    let home = site_by_label(&app, &label).map(|(_, url)| url);
-    let site = state.get("site").and_then(|s| s.as_str()).unwrap_or("");
-    if let Some(home) = &home {
-        if !site.is_empty() && !widgets::same_site(&format!("https://{site}/"), home) {
-            return;
-        }
+pub(crate) fn widget_state(app: AppHandle, webview: tauri::Webview, label: String, state: serde_json::Value) {
+    if webview.label() != label || !label.starts_with("web-") {
+        return;
     }
-    // remember where its sign-in goes, for signing out later
-    if let (Some(host), Some(home)) = (state.get("signInHost").and_then(|h| h.as_str()).filter(|h| !h.is_empty()), &home) {
-        if !widgets::same_site(&format!("https://{host}/"), home) {
-            let agent = app.state::<SharedAgent>();
-            let mut g = lock(&agent.inner);
-            if g.cfg.sign_in_hosts.get(&label).map(String::as_str) != Some(host) {
-                g.cfg.sign_in_hosts.insert(label.clone(), host.to_string());
-                config::save(&g.cfg);
-            }
-        }
+    if serde_json::to_string(&state).map_or(true, |s| s.len() > 64 * 1024) {
+        return;
+    }
+    let Some((_, plan)) = site_by_label(&app, &label) else { return };
+    if !webview.url().is_ok_and(|url| site_matches(url.as_str(), &plan.origin)) {
+        return;
     }
     if let Ok(mut m) = WIDGET_STATE.lock() {
         m.get_or_insert_with(Default::default).insert(label.clone(), state.clone());
     }
     let _ = app.emit_to("chat", "widget-state", json!({ "label": label, "state": state }));
-    // only the site's own address counts (not, say, a consent page on the same domain)
-    let exact = home.as_deref().map(|h| site.trim_start_matches("www.") == widgets::site_of(h).trim_start_matches("www.")).unwrap_or(false);
-    if exact {
-        sign_in_progress(&app, &label, state.get("signIn").and_then(|v| v.as_bool()).unwrap_or(false));
+    if let Some(signed_out) = state.get("signIn").and_then(|v| v.as_bool()) {
+        sign_in_progress(&app, &label, signed_out);
     }
 }
 
-/// Sign out of a site widget: its sign-in cookies go (the site's own, and its sign-in
-/// provider's), and the page reloads signed out. If the site still shows you signed in
-/// after that, Luna's built-in browser forgets everything instead.
+/// Sign out of this site's page without clearing the shared browser profile or deleting
+/// cookies from a sign-in provider named by untrusted page data.
 #[tauri::command]
-pub(crate) async fn widget_sign_out(app: AppHandle, index: usize) -> R<()> {
-    let (sc, Some(url)) = site_bubble(&app, index)? else { return Ok(()) };
-    let label = widgets::web_label(&url);
-    let provider = lock(&app.state::<SharedAgent>().inner).cfg.sign_in_hosts.get(&label).cloned();
-    let page = web_window(&app, &url, &sc.name)?.get_webview(&label).ok_or("The page isn't open.")?;
-    let home: tauri::Url = url.parse().map_err(|_| "That address doesn't look right.".to_string())?;
+pub(crate) async fn widget_sign_out(app: AppHandle, index: usize, label: String) -> R<()> {
+    let (sc, plan) = current_site_bubble(&app, index, &label)?;
+    let page = web_window(&app, &plan, &sc.name)?.get_webview(&label).ok_or("The page isn't open.")?;
+    crate::pages::wake(&page);
+    let home: tauri::Url = plan.url.parse().map_err(|_| "That address doesn't look right.".to_string())?;
     // cookies can only be read off the main thread (WebView2 would otherwise lock up)
     tauri::async_runtime::spawn_blocking(move || -> R<()> {
-        let mut domains = vec![widgets::site_tail(&url)];
-        domains.extend(provider.map(|h| widgets::site_tail(&format!("https://{h}/"))));
-        for c in page.cookies().map_err(|e| e.to_string())? {
-            let d = c.domain().unwrap_or("").trim_start_matches('.').to_lowercase();
-            if domains.iter().any(|t| d == *t || d.ends_with(&format!(".{t}"))) {
-                let _ = page.delete_cookie(c);
-            }
+        for cookie in page.cookies_for_url(home.clone()).map_err(|e| e.to_string())? {
+            page.delete_cookie(cookie).map_err(|e| e.to_string())?;
         }
         if let Ok(mut m) = WIDGET_STATE.lock() {
             if let Some(m) = m.as_mut() {
@@ -542,14 +610,13 @@ pub(crate) async fn widget_sign_out(app: AppHandle, index: usize) -> R<()> {
         // signed out? the site offers "Sign in" again within a few seconds
         for _ in 0..16 {
             std::thread::sleep(Duration::from_millis(500));
-            let _ = page.eval("window.__luna && window.__luna.report(true)");
+            let _ = page.eval(ASK_FOR_REPORT);
             let state = last_state(&label);
             if state.and_then(|s| s.get("signIn").and_then(|v| v.as_bool())) == Some(true) {
                 return Ok(());
             }
         }
-        page.clear_all_browsing_data().map_err(|e| e.to_string())?;
-        page.navigate(home).map_err(|e| e.to_string())
+        Err("The website did not confirm sign-out. Open its full page to sign out there.".into())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -557,7 +624,14 @@ pub(crate) async fn widget_sign_out(app: AppHandle, index: usize) -> R<()> {
 
 /// A site's own icon (PNG), kept for its bubble in Luna's menu.
 #[tauri::command]
-pub(crate) fn widget_icon(app: AppHandle, label: String, png: String) {
+pub(crate) fn widget_icon(app: AppHandle, webview: tauri::Webview, label: String, png: String) {
+    if webview.label() != label || png.len() > 350_000 {
+        return;
+    }
+    let Some((_, plan)) = site_by_label(&app, &label) else { return };
+    if !webview.url().is_ok_and(|url| site_matches(url.as_str(), &plan.origin)) {
+        return;
+    }
     use base64::Engine;
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(png.as_bytes()) else { return };
     if bytes.len() > 256 * 1024 || !bytes.starts_with(b"\x89PNG") || !label.starts_with("web-") || !label[4..].chars().all(|c| c.is_ascii_hexdigit()) {
@@ -577,13 +651,20 @@ pub(crate) fn widget_icon(app: AppHandle, label: String, png: String) {
 
 // ---------- kinds of bubble ----------
 
-/// The kinds there are, for "Add a bubble" in Settings, with the ending of the file each
+/// The installed kinds available as widget starting points, with the ending of the file each
 /// keeps; where bubbles keep their files unless you choose (`keepIn`); and the folder kinds
 /// are in (where you, or an agent, make a new one).
 #[tauri::command]
-pub(crate) fn list_kinds() -> serde_json::Value {
+pub(crate) async fn list_kinds(app: AppHandle) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || installed_kinds(&app)).await.unwrap_or_default()
+}
+
+fn installed_kinds(app: &AppHandle) -> serde_json::Value {
+    let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     let kinds: Vec<serde_json::Value> = kinds::list()
         .into_iter()
+        .filter(|k| !kind_package::private_revision(&k.id) ||
+            cfg.shortcuts.iter().chain(&cfg.archived_shortcuts).any(|s| s.kind == k.id))
         .map(|k| {
             let version = kind_package::installed_version(&k.id).unwrap_or(0);
             let caps = kinds::capabilities(&k, kinds::has_animations(&k.id));
@@ -593,9 +674,19 @@ pub(crate) fn list_kinds() -> serde_json::Value {
     json!({ "kinds": kinds, "keepIn": kinds::keep_dir(), "folder": kinds::dir() })
 }
 
-/// A kind's picture in her line style (as on its bubble), for the gallery in Settings.
+/// A kind's picture in her line style, as shown on its bubble.
 fn kind_glyph(id: &str) -> Option<String> {
-    png_glyph(&std::fs::read(kinds::icon(id)?).ok()?)
+    // (redrawn only when the file changes: this is asked for each time Settings opens)
+    type Drawn = std::collections::HashMap<std::path::PathBuf, (u64, Option<String>)>;
+    static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
+    let path = kinds::icon(id)?;
+    let stamp = kinds::stamp(&path);
+    let mut drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner());
+    let drawn = drawn.get_or_insert_with(Default::default);
+    if let Some((_, glyph)) = drawn.get(&path).filter(|(s, _)| *s == stamp) { return glyph.clone(); }
+    let glyph = std::fs::read(&path).ok().and_then(|b| png_glyph(&b));
+    drawn.insert(path, (stamp, glyph.clone()));
+    glyph
 }
 
 /// A PNG in her line style, as a picture the page can show.
@@ -611,55 +702,307 @@ fn png_glyph(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Recycle the installed widget first; only then forget its bubbles and update Luna's menu.
+/// Archive by identity, not the menu index (which may change while the popup is open).
+#[cfg(windows)]
+pub(crate) fn archive_widget(app: &AppHandle, widget: &config::Shortcut) -> R<()> {
+    let agent = app.state::<SharedAgent>();
+    let cfg = {
+        let mut g = lock(&agent.inner);
+        let mut cfg = g.cfg.clone();
+        if !archive_matching(&mut cfg, widget) { return Ok(()); }
+        config::persist(&cfg).map_err(|e| format!("Settings not saved: {e}"))?;
+        g.cfg = cfg.clone();
+        cfg
+    };
+    sync_shortcuts(app, &cfg);
+    let _ = app.emit_to("chat", "settings-changed", get_settings(agent.clone()));
+    agent.emit_status(&lock(&agent.inner));
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn archive_matching(cfg: &mut Config, widget: &config::Shortcut) -> bool {
+    let Some(i) = cfg.shortcuts.iter().position(|s| s == widget) else { return false; };
+    cfg.archived_shortcuts.push(cfg.shortcuts.remove(i));
+    true
+}
+
+#[test]
+fn native_archive_moves_only_the_exact_active_widget() {
+    let widget = config::Shortcut { name: "List".into(), kind: "todo".into(), target: "List.md".into(), ..Default::default() };
+    let other = config::Shortcut { target: "Other.md".into(), ..widget.clone() };
+    let mut cfg = Config { shortcuts: vec![other.clone(), widget.clone()], menu_order: vec![widget.target.clone()], ..Default::default() };
+    assert!(archive_matching(&mut cfg, &widget));
+    assert!(!archive_matching(&mut cfg, &widget));
+    assert_eq!(cfg.shortcuts, vec![other]);
+    assert_eq!(cfg.archived_shortcuts, vec![widget.clone()]);
+    assert_eq!(cfg.menu_order, vec![widget.target]);
+}
+
+// Non-package widgets own a Luna record, not their destination or WebView2 profile.
+#[cfg(any(windows, test))]
+fn delete_shortcut_matching(cfg: &mut Config, shortcut: &config::Shortcut) -> bool {
+    if !shortcut.kind.is_empty() { return false; }
+    let Some(index) = cfg.shortcuts.iter().position(|s| s == shortcut) else { return false; };
+    cfg.shortcuts.remove(index);
+    config::forget_removed_shortcut_state(cfg, &shortcut.target);
+    true
+}
+
+#[cfg(windows)]
+pub(crate) fn delete_shortcut(app: &AppHandle, shortcut: &config::Shortcut) -> R<()> {
+    let agent = app.state::<SharedAgent>();
+    let cfg = {
+        let mut g = lock(&agent.inner);
+        let mut cfg = g.cfg.clone();
+        if !delete_shortcut_matching(&mut cfg, shortcut) {
+            return Err("That bubble is no longer on Luna’s menu.".into());
+        }
+        config::persist(&cfg).map_err(|e| format!("Settings not saved: {e}"))?;
+        forget_removed_bubbles(&g.cfg, &cfg);
+        g.cfg = cfg.clone();
+        cfg
+    };
+    agent.close_orphaned_chats();
+    sync_shortcuts(app, &cfg);
+    let _ = app.emit_to("chat", "settings-changed", get_settings(agent));
+    Ok(())
+}
+
+#[test]
+fn built_in_and_launch_card_lifecycle_uses_exact_identity_and_keeps_destinations() {
+    let music = config::Shortcut { name: "Music".into(), target: "https://music.youtube.com/".into(), ..Default::default() };
+    let launch = config::Shortcut { name: "Reference".into(), target: "https://example.test/".into(), launch_label: Some("Read".into()), ..Default::default() };
+    let music_size = r#"["widget","web","https://music.youtube.com/"]"#.to_owned();
+    let launch_size = r#"["widget","launchCard","https://example.test/"]"#.to_owned();
+    let mut cfg = Config { shortcuts: vec![music.clone(), launch.clone()], menu_order: vec![music.target.clone(), launch.target.clone()], ..Default::default() };
+    cfg.page_sizes.entry(music_size.clone()).or_default();
+    cfg.page_sizes.entry(launch_size.clone()).or_default();
+    cfg.page_sizes.entry("luna-settings".into()).or_default();
+    assert!(archive_matching(&mut cfg, &music));
+    assert!(cfg.page_sizes.contains_key(&music_size));
+    assert!(!delete_shortcut_matching(&mut cfg, &music));
+    cfg.shortcuts.push(cfg.archived_shortcuts.pop().unwrap());
+    let stale = config::Shortcut { name: "Old Name".into(), ..music.clone() };
+    assert!(!delete_shortcut_matching(&mut cfg, &stale));
+    assert!(delete_shortcut_matching(&mut cfg, &music));
+    assert_eq!(cfg.shortcuts, vec![launch.clone()]);
+    assert_eq!(cfg.menu_order, vec![launch.target]);
+    assert!(!cfg.page_sizes.contains_key(&music_size));
+    assert!(cfg.page_sizes.contains_key(&launch_size) && cfg.page_sizes.contains_key("luna-settings"));
+}
+
+/// Bubbles gone for good (not archived) take the Luna-only state kept for them: a widget's
+/// preferences and last error, the bubble's Customize folder, and a site's cached icon once
+/// no other bubble shows that site. Never a bubble's file or destination, or a site's
+/// sign-in. Every removal path calls this once, after the new settings are saved.
+pub(crate) fn forget_removed_bubbles(before: &Config, after: &Config) {
+    use std::collections::HashSet;
+    let all = |c: &Config| c.shortcuts.iter().chain(&c.archived_shortcuts).cloned().collect::<Vec<_>>();
+    let (before_all, after_all) = (all(before), all(after));
+    let widgets = |list: &[config::Shortcut]| list.iter().filter(|s| !s.kind.is_empty())
+        .map(|s| (s.kind.clone(), s.target.clone())).collect::<HashSet<_>>();
+    let preferences = |list: &[config::Shortcut]| list.iter().filter(|s| !s.kind.is_empty())
+        .map(|s| (s.preference_kind().to_owned(), s.target.clone())).collect::<HashSet<_>>();
+    if let Some(root) = config::config_dir() {
+        for (kind, target) in preferences(&before_all).difference(&preferences(&after_all)) {
+            kinds::forget_preferences(&root, kind, target);
+        }
+    }
+    for (kind, target) in widgets(&before_all).difference(&widgets(&after_all)) {
+        forget_error(kind, target);
+    }
+    crate::widget_workspace::forget_removed(before, after);
+    let icons = |list: &[config::Shortcut]| list.iter().filter(|s| s.kind.is_empty())
+        .filter_map(|s| match resolve_shortcut(s) { TargetKind::Web(url) => widgets::icon_path(&url), _ => None })
+        .collect::<HashSet<_>>();
+    for icon in icons(&before_all).difference(&icons(&after_all)) {
+        if std::fs::symlink_metadata(icon).is_ok_and(|m| m.is_file()) { let _ = std::fs::remove_file(icon); }
+    }
+}
+
+#[test]
+fn removing_a_bubble_forgets_only_its_own_luna_state() {
+    let _env = crate::tests::env_lock();
+    let root = std::env::temp_dir().join(format!("luna-forget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let previous = std::env::var_os("XDG_CONFIG_HOME");
+    std::env::set_var("XDG_CONFIG_HOME", &root);
+    let profile = config::config_dir().unwrap();
+    let site = |name: &str, url: &str| config::Shortcut { name: name.into(), target: url.into(), ..Default::default() };
+    let (gone, archived, shared) = (site("Gone", "https://gone.test/"), site("Kept", "https://kept.test/"), site("Shared", "https://shared.test/a"));
+    let twin = site("Twin", "https://shared.test/b");
+    let list = config::Shortcut { name: "List".into(), kind: "todo".into(), target: root.join("List.md").to_string_lossy().into(), ..Default::default() };
+    let before = Config { shortcuts: vec![gone.clone(), shared.clone(), twin.clone(), list.clone()], archived_shortcuts: vec![archived.clone()], ..Default::default() };
+    for s in [&gone, &archived, &shared] {
+        let icon = widgets::icon_path(&s.target).unwrap();
+        std::fs::create_dir_all(icon.parent().unwrap()).unwrap();
+        std::fs::write(icon, b"png").unwrap();
+    }
+    kinds::preferences(&profile, &list.kind, &list.target, Some("{}")).unwrap();
+    let after = Config { shortcuts: vec![twin.clone()], archived_shortcuts: vec![archived.clone()], ..Default::default() };
+    forget_removed_bubbles(&before, &after);
+    assert!(!widgets::icon_path(&gone.target).unwrap().exists(), "a removed site's icon goes");
+    assert!(widgets::icon_path(&archived.target).unwrap().exists(), "archiving keeps it");
+    assert!(widgets::icon_path(&twin.target).unwrap().exists(), "another bubble on the same site keeps it");
+    assert_eq!(kinds::preferences(&profile, &list.kind, &list.target, None).unwrap(), "", "a removed widget's preferences go");
+    match previous { Some(v) => std::env::set_var("XDG_CONFIG_HOME", v), None => std::env::remove_var("XDG_CONFIG_HOME") }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Commit the new settings before an irreversible shell effect. If recycling fails,
+/// restore the previous settings. If that write also fails, memory must still agree
+/// with the last successful commit and the caller must report the partial result.
+enum PackageRemoval {
+    Removed,
+    Unchanged(String),
+    SettingsOnly(String),
+}
+
+fn commit_package_removal(
+    before: &Config,
+    next: &Config,
+    mut save: impl FnMut(&Config) -> R<()>,
+    recycle: impl FnOnce() -> R<()>,
+) -> PackageRemoval {
+    if let Err(e) = save(next) {
+        return PackageRemoval::Unchanged(format!("Settings not saved: {e}"));
+    }
+    if let Err(e) = recycle() {
+        return match save(before) {
+            Ok(()) => PackageRemoval::Unchanged(e),
+            Err(restore) => PackageRemoval::SettingsOnly(format!(
+                "The package could not be recycled ({e}), and its bubbles could not be restored ({restore}). Widget data was kept."
+            )),
+        };
+    }
+    PackageRemoval::Removed
+}
+
+/// Remove the installed package and its bubbles, without deleting the user's files.
 #[tauri::command]
 pub(crate) async fn delete_kind(app: AppHandle, id: String) -> R<Value> {
+    delete_kind_matching(app, id, None).await
+}
+
+pub(crate) async fn delete_kind_matching(app: AppHandle, id: String, active: Option<config::Shortcut>) -> R<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let agent = app.state::<SharedAgent>();
-        let cfg = {
+        let (cfg, warning) = {
             let mut g = lock(&agent.inner);
+            if active.as_ref().is_some_and(|s| s.kind != id || !g.cfg.shortcuts.contains(s)) {
+                return Err("That widget is no longer on Luna’s menu.".into());
+            }
             let all = || g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts);
-            kinds::delete(&id, all().filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str()))?;
-            let targets: std::collections::HashSet<_> = all()
-                .filter(|s| s.kind == id).map(|s| s.target.clone()).collect();
-            // its bubbles are gone for good: so are their preferences
-            if let Some(root) = config::config_dir() {
-                for target in &targets {
-                    kinds::forget_preferences(&root, &id, target);
-                }
-            }
+            let package = kinds::prepare_delete(&id, all().filter(|s| !s.kind.is_empty()).map(|s| s.target.as_str()))?;
+            let targets: Vec<_> = all().filter(|s| s.kind == id).map(|s| s.target.clone()).collect();
+            let mut next = g.cfg.clone();
+            next.shortcuts.retain(|s| s.kind != id);
+            next.archived_shortcuts.retain(|s| s.kind != id);
+            next.widget_grants.remove(&id);
+            next.widget_sites.remove(&id);
+            next.widget_background.retain(|k| *k != id);
             for target in &targets {
-                forget_error(&id, target);
+                config::forget_removed_shortcut_state(&mut next, target);
             }
-            g.cfg.shortcuts.retain(|s| s.kind != id);
-            g.cfg.archived_shortcuts.retain(|s| s.kind != id);
-            g.cfg.widget_grants.remove(&id);
-            g.cfg.widget_background.retain(|k| *k != id);
-            g.cfg.menu_order.retain(|key| !targets.contains(key));
-            let prefix = format!("{id}@");
-            g.cfg.seen_downloads.retain(|key| !key.starts_with(&prefix));
-            config::save(&g.cfg);
-            g.cfg.clone()
+            let warning = match commit_package_removal(&g.cfg, &next, config::persist, || package.recycle()) {
+                PackageRemoval::Removed => {
+                    forget_removed_bubbles(&g.cfg, &next);
+                    None
+                }
+                PackageRemoval::Unchanged(e) => return Err(e),
+                PackageRemoval::SettingsOnly(e) => {
+                    crate::util::log(&e);
+                    Some(e)
+                }
+            };
+            g.cfg = next.clone();
+            (next, warning)
         };
+        agent.close_orphaned_chats();
         sync_shortcuts(&app, &cfg);
-        Ok(get_settings(agent))
+        let prefs = get_settings(agent);
+        let _ = app.emit_to("chat", "settings-changed", &prefs);
+        warning.map_or(Ok(prefs), Err)
     }).await.map_err(|e| e.to_string())?
 }
 
-/// Widget downloads waiting in the Downloads folder, for **Add a bubble** (see
-/// kind_package.rs): what each says about itself, its version, and its picture.
+#[test]
+fn widget_removal_does_not_recycle_until_the_settings_commit_and_can_restore_them() {
+    let before = Config {
+        shortcuts: vec![config::Shortcut { kind: "test-widget".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let next = Config::default();
+    let result = commit_package_removal(&before, &next, |_| Err("forced save failure".into()), || {
+        panic!("the package must survive a failed settings save");
+    });
+    assert!(matches!(result, PackageRemoval::Unchanged(e) if e.contains("forced save failure")));
+
+    let saved = std::cell::Cell::new(1);
+    let result = commit_package_removal(&before, &next, |cfg| {
+        saved.set(cfg.shortcuts.len());
+        Ok(())
+    }, || {
+        assert_eq!(saved.get(), 0, "settings commit before recycling");
+        Err("recycle failed".into())
+    });
+    assert!(matches!(result, PackageRemoval::Unchanged(e) if e == "recycle failed"));
+    assert_eq!(saved.get(), 1, "the failed recycle restores the prior settings");
+
+    let result = commit_package_removal(&before, &next, |cfg| {
+        if cfg.shortcuts.is_empty() { Ok(()) } else { Err("restore failed".into()) }
+    }, || Err("recycle failed".into()));
+    assert!(matches!(result, PackageRemoval::SettingsOnly(e)
+        if e.contains("recycle failed") && e.contains("restore failed")));
+
+    let result = commit_package_removal(&before, &next, |_| Ok(()), || Ok(()));
+    assert!(matches!(result, PackageRemoval::Removed));
+}
+
+fn download_info(d: kind_package::Download) -> Value {
+    let glyph = d.icon.as_deref().and_then(png_glyph);
+    json!({ "file": d.path, "id": d.kind.id, "name": d.kind.name, "about": d.kind.about,
+            "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph, "fingerprint": d.fingerprint,
+            "caps": kinds::capabilities(&d.kind, d.animations) })
+}
+
+/// Pick one downloaded widget to inspect before installation. Picking does not
+/// install it; the install command rechecks the path and content fingerprint.
+#[tauri::command]
+pub(crate) async fn pick_widget_download(window: tauri::WebviewWindow) -> R<Option<Value>> {
+    if window.label() != "chat" { return Err("Only Luna's Settings can choose a widget file.".into()); }
+    #[cfg(windows)]
+    {
+        let dir = kind_package::downloads_dir().ok_or("Couldn't locate Downloads.")?;
+        let picked = rfd::AsyncFileDialog::new().set_title("Install a widget from Downloads")
+            .set_directory(dir).add_filter("Luna widget", &["lunawidget"]).pick_file().await;
+        let Some(picked) = picked else { return Ok(None) };
+        let path = picked.path().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            kind_package::download_at(path).map(download_info).map(Some)
+                .ok_or_else(|| "Choose a valid .lunawidget file directly in Downloads.".to_string())
+        }).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    { Ok(None) }
+}
+
+/// Widget downloads waiting in Downloads, checked against installed widgets for updates.
+/// The last look at Downloads. The Library looks about once a second, and unpacking every
+/// file each time would be a lot of work to find nothing new.
+type Listed = (Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)>, Vec<Value>);
+static DOWNLOADS: Mutex<Option<Listed>> = Mutex::new(None);
+
 #[tauri::command]
 pub(crate) async fn list_downloads() -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(|| {
-        kind_package::downloads()
-            .into_iter()
-            .map(|d| {
-                let glyph = d.icon.as_deref().and_then(png_glyph);
-                json!({ "file": d.path, "id": d.kind.id, "name": d.kind.name, "about": d.kind.about,
-                        "ext": kinds::extension(&d.kind), "version": d.version, "glyph": glyph, "fingerprint": d.fingerprint,
-                        "caps": kinds::capabilities(&d.kind, d.animations) })
-            })
-            .collect::<Vec<_>>()
+        let stamp = kind_package::downloads_stamp();
+        let mut last = DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, list)) = last.as_ref().filter(|(s, _)| *s == stamp) { return list.clone(); }
+        let list: Vec<Value> = kind_package::downloads().into_iter().map(download_info).collect();
+        *last = Some((stamp, list.clone()));
+        list
     })
     .await
     .map(serde_json::Value::from)
@@ -675,6 +1018,8 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
         if !kind_package::is_download(&path) {
             return Err("That isn't a widget download.".to_string());
         }
+        // (installed or refused as changed: either way, look at the files afresh)
+        *DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
         let kept = g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts)
@@ -689,25 +1034,16 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
             }
         }
         // (nor starts a background page you didn't allow: a new one asks first)
-        if kinds::background_page(&k).is_none() || !g.cfg.widget_grants.contains_key(&k.id) {
+        if kinds::background_page(&k).is_none() || (!hosts.is_empty() && !g.cfg.widget_grants.contains_key(&k.id)) {
             g.cfg.widget_background.retain(|id| *id != k.id);
         }
+        // A replaced package must be allowed again before working on a signed-in website.
+        g.cfg.widget_sites.remove(&k.id);
         config::save(&g.cfg);
+        let cfg = g.cfg.clone();
+        drop(g);
+        sync_shortcuts(&app, &cfg);
         Ok(k.id)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Move a widget download you don't want to the Recycle Bin (Settings: the gallery's ⋯).
-#[tauri::command]
-pub(crate) async fn discard_download(file: String, fingerprint: String) -> R<()> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = std::path::PathBuf::from(file);
-        if !kind_package::is_download(&path) {
-            return Err("That isn't a widget download.".to_string());
-        }
-        kind_package::discard(&path, &fingerprint)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -728,11 +1064,19 @@ fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf
     Ok((target.into(), manifest.reminders == "checklist"))
 }
 
+fn widget_data_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf, bool)> {
+    let file = kept_file(app, kind, target)?;
+    if kinds::find(kind).is_some_and(|k| k.site.is_some() && k.file.trim().is_empty()) {
+        return Err("This website widget does not keep a file.".into());
+    }
+    Ok(file)
+}
+
 /// A kind's page reading its bubble's file.
 #[tauri::command]
 pub(crate) fn widget_read(window: tauri::Window, app: AppHandle, kind: String, target: String) -> R<kinds::Kept> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
-    let (path, checklist) = kept_file(&app, &kind, &target)?;
+    let (path, checklist) = widget_data_file(&app, &kind, &target)?;
     if checklist {
         reminders::today(&path)
     } else {
@@ -744,7 +1088,7 @@ pub(crate) fn widget_read(window: tauri::Window, app: AppHandle, kind: String, t
 #[tauri::command]
 pub(crate) fn widget_write(window: tauri::Window, app: AppHandle, kind: String, target: String, text: String) -> R<u64> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
-    let (path, checklist) = kept_file(&app, &kind, &target)?;
+    let (path, checklist) = widget_data_file(&app, &kind, &target)?;
     let stamp = kinds::keep(&path, &text)?;
     // Only checklist writes change reminders; the periodic scan is unchanged.
     if checklist {
@@ -758,14 +1102,17 @@ pub(crate) fn widget_write(window: tauri::Window, app: AppHandle, kind: String, 
 pub(crate) fn widget_preferences(window: tauri::Window, app: AppHandle, kind: String, target: String, text: Option<String>) -> R<String> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
     kept_file(&app, &kind, &target)?;
+    let agent = app.state::<SharedAgent>();
+    let g = lock(&agent.inner);
+    let sc = g.cfg.shortcuts.iter().find(|s| s.kind == kind && s.target == target).ok_or("That bubble was removed.")?;
     let root = crate::config::config_dir().ok_or("Luna's profile is unavailable.")?;
-    kinds::preferences(&root, &kind, &target, text.as_deref())
+    kinds::preferences(&root, sc.preference_kind(), &target, text.as_deref())
 }
 
 /// ...and whether it has changed elsewhere since (its stamp now).
 #[tauri::command]
 pub(crate) fn widget_stamp(app: AppHandle, kind: String, target: String) -> R<u64> {
-    let (path, _) = kept_file(&app, &kind, &target)?;
+    let (path, _) = widget_data_file(&app, &kind, &target)?;
     Ok(kinds::stamp(&path))
 }
 
@@ -784,25 +1131,63 @@ pub(crate) fn widget_hop(app: AppHandle) {
 #[tauri::command]
 pub(crate) fn grant_widget(app: AppHandle, id: String, sites: Vec<String>, background: bool) -> R<Value> {
     let kind = kinds::find(&id).ok_or("That widget isn't installed.")?;
-    if !sites.is_empty() && (sites != kinds::network_hosts(&kind) || kinds::needs_newer(&kind).is_some()
+    if (background || !sites.is_empty()) && (sites != kinds::network_hosts(&kind) || kinds::needs_newer(&kind).is_some()
         || background != kinds::background_page(&kind).is_some()) {
         return Err("The widget's permissions changed. Review them again.".into());
     }
     let agent = app.state::<SharedAgent>();
-    {
+    let cfg = {
         let mut g = lock(&agent.inner);
-        // a background page is allowed with the sites it may contact, and stops with them
+        if kind_package::private_revision(&id) && !g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts).any(|s| s.kind == id) {
+            return Err("That widget revision is not active or archived.".into());
+        }
+        // a background page is allowed with any sites it may contact, and stops with them
         g.cfg.widget_background.retain(|k| *k != id);
+        if background {
+            g.cfg.widget_background.push(id.clone());
+        }
         if sites.is_empty() {
             g.cfg.widget_grants.remove(&id);
         } else {
-            if background {
-                g.cfg.widget_background.push(id.clone());
-            }
             g.cfg.widget_grants.insert(id, sites);
         }
         config::save(&g.cfg);
+        g.cfg.clone()
+    };
+    crate::widget_bubble::sync(&app, &cfg);
+    // (who minds its list's times may have changed)
+    let check = app.clone();
+    std::thread::spawn(move || reminders::check(&check));
+    Ok(get_settings(agent))
+}
+
+/// Allow a widget to work with the website it names (`site`: exactly the one shown), signed
+/// in as you, or stop it (None). Stopping closes its site window at once.
+#[tauri::command]
+pub(crate) fn grant_widget_site(app: AppHandle, id: String, site: Option<String>) -> R<Value> {
+    let kind = kinds::find(&id).ok_or("That widget isn't installed.")?;
+    let origin = kinds::site_home(&kind);
+    if let Some(asked) = &site {
+        if origin.as_deref().map(|o| o.trim_start_matches("https://")) != Some(asked.as_str()) || kinds::needs_newer(&kind).is_some() {
+            return Err("The widget's permissions changed. Review them again.".into());
+        }
     }
+    let agent = app.state::<SharedAgent>();
+    let cfg = {
+        let mut g = lock(&agent.inner);
+        if kind_package::private_revision(&id) && !g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts).any(|s| s.kind == id) {
+            return Err("That widget revision is not active or archived.".into());
+        }
+        let mut next = g.cfg.clone();
+        match (site, origin) {
+            (Some(_), Some(origin)) => { next.widget_sites.insert(id, origin); }
+            _ => { next.widget_sites.remove(&id); }
+        }
+        config::persist(&next).map_err(|e| format!("Settings not saved: {e}"))?;
+        g.cfg = next.clone();
+        next
+    };
+    sync_shortcuts(&app, &cfg);
     Ok(get_settings(agent))
 }
 
@@ -903,8 +1288,8 @@ pub(crate) fn widget_animate(app: AppHandle, kind: String, target: String, name:
 
 /// Open what a widget points at the usual way (a program, a file, the folder itself).
 #[tauri::command]
-pub(crate) fn widget_launch(app: AppHandle, index: usize) {
-    if let Some(sc) = shortcut_at(&app, index) {
+pub(crate) fn widget_launch(app: AppHandle, index: usize, scope: [String; 2]) {
+    if let Some(sc) = shortcut_at(&app, index).filter(|sc| sc.kind == scope[0] && sc.target == scope[1]) {
         open_shortcut(&app, &sc);
     }
 }
@@ -926,5 +1311,109 @@ mod sign_in_tests {
         assert!(w.is_empty());
         // a page nobody's signing in to is ignored
         assert!(!sign_in_tick(&mut w, "web-2", false));
+    }
+}
+
+#[cfg(test)]
+mod site_tests {
+    use super::*;
+
+    fn install(root: &std::path::Path, id: &str, kind_json: &str, script: Option<&str>) {
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kind.json"), kind_json).unwrap();
+        std::fs::write(dir.join("view.html"), "<p>page</p>").unwrap();
+        if let Some(s) = script { std::fs::write(dir.join("bridge.js"), s).unwrap(); }
+    }
+
+    /// A widget's website: nothing runs there until you allow exactly that site, and only
+    /// with the widget's own script, on that site, from its own folder.
+    #[test]
+    fn a_site_widget_runs_only_once_allowed_and_only_on_its_own_site() {
+        let _env = crate::tests::env_lock();
+        let root = std::env::temp_dir().join(format!("luna-site-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::env::set_var("LUNA_KINDS", &root);
+        let manifest = r#"{"name":"Music","file":"","version":1,"site":{"home":"https://Music.Example.com/start","script":"bridge.js"}}"#;
+        install(&root, "music", manifest, Some("window.__luna = { receive() {} };"));
+        let sc = config::Shortcut { name: "Music".into(), kind: "music".into(), target: "https://music.example.com/library".into(), ..Default::default() };
+        let mut cfg = Config::default();
+        assert!(site_plan(&cfg, &sc).is_none(), "not allowed yet: nothing opens");
+        cfg.widget_sites.insert("music".into(), "https://other.example.com".into());
+        assert!(site_plan(&cfg, &sc).is_none(), "allowed for another site: still nothing");
+        cfg.widget_sites.insert("music".into(), "https://music.example.com".into());
+        let plan = site_plan(&cfg, &sc).expect("allowed");
+        assert_eq!((plan.origin.as_str(), plan.url.as_str()), ("https://music.example.com", "https://music.example.com/library"));
+        // a target off the site starts at the site's home instead
+        for target in ["https://evil.example.net/", "https://music.example.com:9443/", "https://user@music.example.com/"] {
+            let off = config::Shortcut { target: target.into(), ..sc.clone() };
+            assert_eq!(site_plan(&cfg, &off).unwrap().url, "https://Music.Example.com/start");
+        }
+        install(&root, "another", manifest, Some("window.__luna = { receive() {} };"));
+        cfg.widget_sites.insert("another".into(), plan.origin.clone());
+        let another = config::Shortcut { kind: "another".into(), ..sc.clone() };
+        assert_ne!(site_plan(&cfg, &another).unwrap().label, plan.label, "same site, different package");
+        let second = config::Shortcut { target: "https://music.example.com/other".into(), ..sc.clone() };
+        assert_ne!(site_plan(&cfg, &second).unwrap().label, plan.label, "same package, different bubble");
+        install(&root, "music", manifest, Some("window.__luna = { receive() { return 2; } };"));
+        assert_ne!(site_plan(&cfg, &sc).unwrap().label, plan.label, "new script retires the old bridge");
+        // the injected script: guarded to its own origin, given only report and icon
+        let init = widgets::site_init("web-1", &plan.origin, &plan.script);
+        assert!(init.contains(r#"location.origin !== "https://music.example.com""#));
+        assert!(init.contains("widget_state") && init.contains("widget_icon") && init.contains("window.__luna = { receive() {} };"));
+        // a missing script, a non-https site, a port or a script outside the folder: none
+        for bad in [
+            r#"{"name":"M","file":"","version":1,"site":{"home":"http://music.example.com/","script":"bridge.js"}}"#,
+            r#"{"name":"M","file":"","version":1,"site":{"home":"https://music.example.com:8443/","script":"bridge.js"}}"#,
+            r#"{"name":"M","file":"","version":1,"site":{"home":"https://user@music.example.com/","script":"bridge.js"}}"#,
+            r#"{"name":"M","file":"","version":1,"site":{"home":"https://music.example.com/","script":"../bridge.js"}}"#,
+            r#"{"name":"M","file":"","version":1,"site":{"home":"https://music.example.com/","script":"bridge.txt"}}"#,
+        ] {
+            install(&root, "bad", bad, Some("x"));
+            let k = kinds::find("bad").unwrap();
+            assert!(kinds::site_home(&k).is_none(), "{bad}");
+        }
+        install(&root, "noscript", manifest, None);
+        let k = kinds::find("noscript").unwrap();
+        assert!(kinds::site_home(&k).is_some() && kinds::site_script(&k).is_none(), "the script must be there");
+        // an oversized script isn't run
+        install(&root, "huge", manifest, Some(&"x".repeat(kinds::MAX_SITE_SCRIPT as usize + 1)));
+        assert!(kinds::site_script(&kinds::find("huge").unwrap()).is_none());
+        // a widget without a site never gets a plan, whatever is allowed
+        install(&root, "plain", r#"{"name":"P","file":"P.md","version":1}"#, None);
+        cfg.widget_sites.insert("plain".into(), "https://music.example.com".into());
+        assert!(site_plan(&cfg, &config::Shortcut { kind: "plain".into(), target: "P.md".into(), ..Default::default() }).is_none());
+        std::env::remove_var("LUNA_KINDS");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A widget page may show pictures from the sites it lists and you allowed, no others.
+    #[test]
+    fn pictures_only_from_allowed_listed_sites() {
+        let _env = crate::tests::env_lock();
+        let root = std::env::temp_dir().join(format!("luna-policy-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::env::set_var("LUNA_KINDS", &root);
+        install(&root, "art", r#"{"name":"A","file":"A.json","version":1,"network":["img.example.com","api.example.com"]}"#, None);
+        assert_eq!(kinds::page_policy("art", &[]), None);
+        let p = kinds::page_policy("art", &["img.example.com".into(), "not-listed.example.com".into()]).unwrap();
+        assert!(p.contains("img-src 'self' data: https://img.example.com;"), "{p}");
+        assert!(!p.contains("not-listed") && !p.contains("api.example.com") && p.contains("connect-src 'none'"));
+        assert_eq!(kinds::page_policy("../art", &["img.example.com".into()]), None);
+        std::env::remove_var("LUNA_KINDS");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn widget_options_are_valid_and_unique() {
+        let k = kinds::Kind { options: vec![
+            kinds::KindOption { id: "search".into(), label: "Search".into(), default: true },
+            kinds::KindOption { id: "search".into(), label: "Again".into(), default: false },
+            kinds::KindOption { id: "Bad Id".into(), label: "X".into(), default: false },
+            kinds::KindOption { id: "blank".into(), label: "  ".into(), default: false },
+        ], ..Default::default() };
+        let o = kinds::options(&k);
+        assert_eq!(o.len(), 1);
+        assert_eq!((o[0].id.as_str(), o[0].default), ("search", true));
     }
 }

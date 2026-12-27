@@ -26,9 +26,13 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     });
     const calls = (name) => (window.__calls || []).filter((c) => c[0] === name).length;
     const f = () => {
-      const cs = getComputedStyle(b), m = /inset\(([\d.]+)px/.exec(cs.clipPath);
+      const shape = getComputedStyle(b);
+      const anim = b.getAnimations().find(a => a.animationName === 'morph-out');
+      // (once it has ended, the page is parked and the animation is gone: count it as done)
+      const progress = anim?.effect.getComputedTiming().progress ?? (motionEnd != null ? 1 : 0);
+      const glass = document.querySelector('#glass');
       const now = Math.round(performance.now() - t0);
-      out.push([now, m ? +m[1] : -40, +(+cs.opacity).toFixed(2), calls('show_luna_menu'), calls('back_to_menu')]);
+      out.push([now, progress, +(+shape.opacity).toFixed(2), calls('show_luna_menu'), calls('back_to_menu'), glass.offsetWidth, glass.offsetHeight]);
       const gone = out.find((r) => r[4] > 0);
       if (now < 3000 && !(gone && now > gone[0] + 60)) requestAnimationFrame(f);
       else res({ trace: out, motionEnd });
@@ -39,17 +43,17 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   console.log(trace.map((r) => r.join(' ')).join('\n'), '\nmotion ends', motionEnd);
   const tops = trace.map((r) => r[1]);
   const steps = tops.slice(1).map((v, i) => v - tops[i]);
-  check('it shrinks into her steadily: never back out, no sudden jump', steps.every((s) => s >= -0.01) && Math.max(...steps) < 110, steps.map(Math.round));
+  check('the close animation advances without reversing', steps.every(s => s >= -0.001) && Math.max(...tops) > 0.9, tops);
+  check('the panel keeps its opening dismissal dimensions', trace.every(r => r[5] === trace[0][5] && r[6] === trace[0][6]), trace.map(r => r.slice(5)));
   const menuAt = trace.find((r) => r[3] > 0), goneAt = trace.find((r) => r[4] > 0);
-  check('her bubbles start coming out as it reaches her (not at once, before it is in)',
-    menuAt && menuAt[0] > 200 && motionEnd !== null && menuAt[0] <= motionEnd, { menuAt, motionEnd });
+  check('no separate menu request can start the row before its panel closes', !menuAt, { menuAt, motionEnd });
   check('its window goes once it is all the way in (and faded), not on a late guess',
     goneAt && motionEnd !== null && goneAt[0] >= motionEnd && goneAt[0] - motionEnd < 100 && trace.find((r) => r[0] >= goneAt[0] - 20)[2] < 0.1,
     { goneAt, motionEnd });
-  // Opening an embedded website uses the same exit: a busy frame must not make
+  // Opening a website widget's full page uses the same exit: a busy frame must not make
   // the separate page replace the bubble before the bubble has finished shrinking.
   await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0', showing: 2,
-    ready: { widget: { name: 'Music', widget: { kind: 'web', url: 'https://music.youtube.com/' } } } }));
+    ready: { widget: { name: "Music", target: "https://music.example.com/", label: "web-1", site: { host: "music.example.com", allowed: true }, widget: { kind: "kind", id: "music", url: "about:blank" } } } }));
   await p.locator('#bubble.live:not(.pop) #btn-widget-open').waitFor();
   const handoff = await p.evaluate(() => new Promise(resolve => {
     const b = document.getElementById('bubble');
@@ -65,6 +69,29 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     requestAnimationFrame(frame);
   }));
   check('Open full page waits for the same sink animation to finish', handoff.ended, handoff);
+  await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings', showing: 3,
+    anchor: { side: 'below', tail: 340, room: 800 } }));
+  await p.locator('#bubble.live:not(.pop) #settings:not([hidden]) #btn-settings-close').waitFor();
+  const below = await p.evaluate(() => new Promise(resolve => {
+    const glass = document.querySelector('#glass'), frames = [];
+    const before = [glass.offsetWidth, glass.offsetHeight];
+    const start = window.__calls.length;
+    const end = performance.now() + 2500;
+    document.querySelector('#btn-settings-close').click();
+    // A settings refresh that would otherwise re-size the open panel.
+    window.__emit('settings-changed', { chatWidth: 510, chatHeight: 620, maxShortcuts: 6 });
+    const frame = () => {
+      frames.push([glass.offsetWidth, glass.offsetHeight]);
+      const calls = window.__calls.slice(start).map(([cmd]) => cmd);
+      if (calls.includes('back_to_menu') || performance.now() > end) resolve({ before, frames, calls });
+      else requestAnimationFrame(frame);
+    };
+    frame();
+  }));
+  check('Settings below Luna holds its dimensions even if its settings change on close',
+    below.frames.every(([w, h]) => w === below.before[0] && h === below.before[1]), below);
+  check('Settings returns to the row only through the final dismissal',
+    below.calls.includes('back_to_menu') && !below.calls.includes('show_luna_menu'), below.calls);
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');

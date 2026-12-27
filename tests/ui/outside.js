@@ -13,14 +13,20 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     fs.writeFileSync(UI + '/__ou.html', fs.readFileSync(UI + '/chat.html', 'utf8').replace('<script src="chat.js"></script>', `<script>window.__MOCK={handle:${handle}};window.__LUNA_ANCHOR={side:'above',tail:190};window.__LUNA_MODE='${mode}';${mock}</script><script src="chat.js"></script>`));
     const p = await (await b.newContext({ viewport: { width: 380, height: 520 } })).newPage();
     const errs = []; p.on('pageerror', (e) => errs.push(e.message));
-    await p.goto('file://' + UI + '/__ou.html'); await p.waitForTimeout(1000);
+    await p.goto('file://' + UI + '/__ou.html');
+    // (opened and done with its entrance before it's clicked)
+    await p.locator('#bubble.live:not(.pop)').waitFor({ timeout: 10000 });
+    await p.waitForTimeout(200);
     const tucked = () => p.evaluate(() => window.__calls.filter((c) => c[0] === 'tuck_away').length);
     // on the bubble: stays
     const box = await p.evaluate(() => { const r = document.getElementById('glass').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 30 }; });
     await p.mouse.click(box.x, box.y); await p.waitForTimeout(600);
     const stayed = (await tucked()) === 0;
     // in the clear space above it: closes
-    await p.mouse.click(6, 300); await p.waitForTimeout(700);
+    await p.mouse.click(6, 300);
+    // (it tucks away once its closing motion ends: wait for that, bounded)
+    await p.waitForFunction(() => window.__calls.filter((c) => c[0] === 'tuck_away').length >= 1, null, { timeout: 5000 }).catch(() => {});
+    await p.waitForTimeout(200);
     const closed = (await tucked()) === 1;
     results.push(stayed && closed);
     console.log(mode.padEnd(10), 'click on it stays:', stayed, '| click beside it closes:', closed, '| errors', errs);

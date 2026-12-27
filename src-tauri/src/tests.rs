@@ -242,6 +242,68 @@ for line in sys.stdin:
     a.shutdown();
 }
 
+/// An agent that ends while nobody waits for it isn't a reply; one that dies mid-answer is news.
+#[cfg(unix)]
+#[test]
+fn only_an_agent_that_stops_mid_answer_leaves_something_unread() {
+    let _env = isolate_config();
+    let work = temp_dir("fakepi-exit");
+    let cwd = work.to_string_lossy().into_owned();
+    let script = work.join("fake-pi");
+    write_executable_fixture(&script, r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    c = json.loads(line)
+    if c['type'] == 'prompt':
+        print(json.dumps({'type': 'response', 'command': 'prompt', 'id': c['id'], 'success': True}), flush=True)
+        if 'quiet' in c['message']:
+            print(json.dumps({'type': 'agent_start'}), flush=True)
+            print(json.dumps({'type': 'agent_end', 'messages': [], 'willRetry': False}), flush=True)
+            print(json.dumps({'type': 'agent_settled', 'aborted': False}), flush=True)
+            time.sleep(0.5)
+        sys.exit(3)
+"#);
+    let a = new_agent(Config { pi_path: script.to_string_lossy().into_owned(), ..Default::default() });
+    a.select(Selection { project: cwd.clone(), worktree: cwd, agent: "pi".into(), ..Default::default() });
+    a.send("quiet".into(), vec![]).unwrap();
+    let s = wait_until(&a, 10, |s| s.items.iter().any(|i| i.role == "error"));
+    assert!(!s.unread, "it ended after its turn: {:?}", s.items);
+    a.send("die".into(), vec![]).unwrap();
+    let s = wait_until(&a, 10, |s| s.items.iter().filter(|i| i.role == "error").count() == 2);
+    assert!(s.unread, "you were waiting for this one");
+    a.shutdown();
+}
+
+/// Looking at a chat starts nothing; beginning to type starts Pi, which is asked for both
+/// readings at once, without a prompt.
+#[cfg(unix)]
+#[test]
+fn pi_gets_ready_as_you_type_and_reports_both_readings() {
+    let _env = isolate_config();
+    let work = temp_dir("fakepi-footer");
+    let cwd = work.to_string_lossy().into_owned();
+    let script = work.join("fake-pi");
+    write_executable_fixture(&script, r#"#!/usr/bin/env python3
+import json, sys
+state = json.loads(sys.stdin.readline())
+stats = json.loads(sys.stdin.readline())
+assert [state['type'], stats['type']] == ['get_state', 'get_session_stats']
+for call, data in [(state, {'model': {'name': 'Example Model'}}),
+                   (stats, {'contextUsage': {'tokens': 12000, 'contextWindow': 200000}})]:
+    print(json.dumps({'type': 'response', 'command': call['type'], 'id': call['id'], 'success': True, 'data': data}), flush=True)
+for line in sys.stdin:
+    raise AssertionError(line)
+"#);
+    let a = new_agent(Config { pi_path: script.to_string_lossy().into_owned(), ..Default::default() });
+    let s = a.select(Selection { project: cwd.clone(), worktree: cwd, agent: "pi".into(), ..Default::default() });
+    a.mark_read(Some(s.chat), Some(s.chat));
+    assert!(!a.snapshot().running);
+    a.detect_pi_metrics(s.chat);
+    let s = wait_until(&a, 5, |s| s.model == "Example Model" && s.context.is_some());
+    assert!(s.items.is_empty());
+    a.shutdown();
+}
+
 /// Pi's "/" list is Pi's: its built-in commands (as its RPC calls, with its models and
 /// thinking levels to choose from) and its own skills, templates and extension commands.
 #[cfg(unix)]
@@ -1170,8 +1232,7 @@ for line in lines:
     a.shutdown();
 }
 
-/// One search over every conversation: Pi's and Claude Code's by what was said (in any
-/// folder), an agent you added by the titles it lists.
+/// One title search across Pi, Claude Code and agents added through ACP.
 #[cfg(unix)]
 #[test]
 fn search_finds_conversations_everywhere() {
@@ -1194,16 +1255,14 @@ fn search_finds_conversations_everywhere() {
         r#"{"type":"user","cwd":"/work/shop","message":{"role":"user","content":"Fix the checkout total"}}"#,
         r#"{"type":"assistant","cwd":"/work/shop","message":{"role":"assistant","content":[{"type":"text","text":"The total forgot the shipping fee; fixed in cart.rs."}]}}"#,
     ].join("\n")).unwrap();
-    // what was said, any case, every word
-    let f = sessions::search("RECIPES kitchen");
+    let f = sessions::search_titles("NOTES tidy");
     assert_eq!(f.len(), 1);
     assert_eq!((f[0].agent.as_str(), f[0].cwd.as_str(), f[0].title.as_str()), ("pi", "/work/notes", "Tidy my notes"));
-    assert!(f[0].snippet.contains("recipes into a Kitchen"), "{}", f[0].snippet);
-    let f = sessions::search("shipping");
+    let f = sessions::search_titles("checkout");
     assert_eq!((f[0].agent.as_str(), f[0].id.as_str(), f[0].cwd.as_str()), ("claude", "c-1", "/work/shop"));
-    // a title match needs no snippet
-    assert_eq!(sessions::search("checkout")[0].snippet, "");
-    assert!(sessions::search("recipes shipping").is_empty(), "every word, in one conversation");
+    assert!(sessions::search_titles("recipes").is_empty());
+    assert!(sessions::search_titles("shipping").is_empty());
+    assert!(sessions::search_titles("checkout shipping").is_empty(), "every word must be in the title");
     // an agent you added: its own list, from every folder
     let work = temp_dir("search-acp");
     let script = custom_agent_script(&work, r#"
@@ -1235,6 +1294,27 @@ fn a_newer_release_is_only_a_higher_version() {
     // not a version at all: never offered
     assert!(!is_newer("latest", "0.1.0"));
     assert!(!is_newer("1.2.3.4", "0.1.0"));
+}
+
+#[test]
+fn widget_reply_badges_are_keyed_by_owner_and_only_for_reachable_unread_replies() {
+    let _config = isolate_config();
+    let root = crate::widget_workspace::root();
+    let a = "w-000000000000000000000031";
+    let b = "w-000000000000000000000032";
+    let chat = |path: &std::path::Path, unread, available| serde_json::json!({
+        "unread": unread, "replyAvailable": available,
+        "selection": { "worktree": path },
+    });
+    let chats = [
+        chat(&root.join(a), true, true),
+        chat(&root.join(a), true, true), // two replies, one dot
+        chat(&root.join(b), false, true),
+        chat(&root.join(b), true, false), // archived or deleted
+        chat(std::path::Path::new("main"), true, true),
+    ];
+    assert_eq!(crate::widget_reply_scopes(&chats), std::collections::HashSet::from([a.to_string()]));
+    assert!(crate::widget_reply_scopes(&chats[2..]).is_empty(), "reading A clears only its dot");
 }
 
 /// A reply left unread before quitting: what Luna herself is told at start-up (her Chat

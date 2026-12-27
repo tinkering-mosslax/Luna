@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Widget actions</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="chat.css">
+<link rel="stylesheet" href="widget-menu.css">
+<script defer src="widget-menu.js"></script>
+</head>
+<body class="parked">
+<div class="widget-context" id="widget-actions" role="menu" tabindex="-1" aria-label="Widget actions">
+  <button type="button" role="menuitem" data-action="settings">Widget Settings</button>
+  <button type="button" role="menuitem" data-action="archive">Archive</button>
+  <button type="button" role="menuitem" data-action="delete" class="danger">Delete…</button>
+</div>
+<div class="widget-context widget-confirm" id="widget-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+  <strong id="confirm-title">Delete Widget?</strong>
+  <p id="confirm-detail"></p>
+  <div><button type="button" data-confirm="keep">Keep</button><button type="button" data-confirm="delete" class="danger">Delete Widget</button></div>
+</div>
+</body>
+</html>

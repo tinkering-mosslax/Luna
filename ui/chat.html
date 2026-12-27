@@ -27,11 +27,26 @@
       </button>
       <div class="head-end">
         <span class="status" id="status" role="status"></span>
+        <button class="chat-unread" id="chat-unread" title="Jump to the latest reply" aria-label="Unread reply — jump to latest" hidden></button>
         <button class="icon-btn" id="btn-new" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 20h8"/><path d="M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
       </div>
     </header>
 
-    <main class="messages" id="messages" aria-live="polite"></main>
+    <div class="messages-wrap">
+      <main class="messages" id="messages" aria-live="polite"></main>
+      <div class="chat-find" id="chat-find" role="search" aria-label="Find in conversation" hidden>
+        <svg class="find-glass" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>
+        <input type="text" id="chat-find-query" placeholder="Find in chat" aria-label="Find in conversation" aria-keyshortcuts="Control+F" autocomplete="off" spellcheck="false" maxlength="512">
+        <span class="chat-find-status" id="chat-find-status" role="status"></span>
+        <button class="icon-btn" id="chat-find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+        <button class="icon-btn" id="chat-find-next" title="Next match (Enter)" aria-label="Next match" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <button class="icon-btn" id="chat-find-close" title="Close Find (Esc)" aria-label="Close Find"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="messages find-history" id="chat-find-history" tabindex="0" aria-label="Earlier messages in this conversation" hidden></div>
+      <button type="button" class="jump-latest" id="jump-latest" aria-label="Jump to latest" title="Jump to latest" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg><span></span>
+      </button>
+    </div>
     <button type="button" class="btn message-copy" id="message-copy" popover="manual">Copy message</button>
 
     <!-- "/" lists your skills and commands, right above where you type -->
@@ -39,6 +54,16 @@
 
     <!-- an agent you added that isn't ready yet: what's missing, and the one step to fix it -->
     <div class="agent-setup" id="agent-setup" hidden><span id="agent-setup-text"></span><button class="btn tiny" id="agent-setup-btn"></button></div>
+
+    <!-- a widget's Customize chat: what its draft would change, and Keep or Keep Original -->
+    <section class="widget-review" id="widget-review" aria-label="Widget Draft" aria-live="polite" hidden></section>
+    <!-- the draft widget page, running with disposable data until it's kept -->
+    <section class="widget-preview" id="widget-preview" aria-label="Draft Preview" hidden>
+      <div class="sheet-head"><button type="button" class="back-btn" id="btn-preview-close" aria-label="Back to Chat"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button><h2 id="widget-preview-title"></h2><span class="widget-preview-tag">Preview</span></div>
+      <div class="widget-preview-body" id="widget-preview-body"></div>
+      <!-- decide right here, with the change in view -->
+      <div class="widget-preview-foot"><span>Not saved yet</span><button type="button" class="btn tiny" id="btn-preview-discard"></button><button type="button" class="btn tiny primary" id="btn-preview-keep"></button></div>
+    </section>
 
     <footer class="composer">
       <!-- what goes with your message: pasted pictures, files dropped on the chat or on Luna -->
@@ -50,10 +75,15 @@
         </button>
       </div>
       <div class="note-line" id="composer-note" aria-live="polite"></div>
+      <!-- read-only: where, with whom and which model; change them with the chip or /model -->
+      <div class="chat-footer" id="chat-footer" aria-label="Conversation Information">
+        <div class="chat-metrics"><span id="chat-project">No Project</span><span id="chat-model">Model: —</span></div>
+        <div class="chat-context"><span id="chat-context">Context: —</span><div class="chat-context-reading"><progress id="chat-context-bar" aria-label="Context Usage" max="1" hidden></progress><span id="chat-context-tokens" hidden></span></div></div>
+      </div>
     </footer>
   </div>
 
-  <section class="sheet context" id="context" aria-label="Chat with">
+  <section class="sheet context" id="context" aria-label="Chat with" inert>
     <div class="sheet-head">
       <button class="back-btn" id="btn-picker-close" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
       <h2 id="picker-title">Chat with</h2>
@@ -70,9 +100,69 @@
         </div>
       </div>
 
-      <p class="group-title">Agent</p>
+      <!-- An installed widget’s Customize chat lists only its own saved chats. -->
+      <div class="widget-chats-box" id="widget-chats-box" hidden>
+        <p class="group-title" id="widget-chats-title">Chats</p>
+        <div class="group">
+          <p class="open-chats-empty" id="widget-chats-empty" hidden>No saved chats yet</p>
+          <ul class="folder-list open-chats" id="widget-chats" aria-label="Chats"></ul>
+        </div>
+      </div>
+
+      <p class="group-title" id="project-title">Project</p>
+      <div class="group conversation-group">
+        <label class="item project-only"><span class="item-label">Project</span><select id="sel-project"></select></label>
+        <label class="item project-only"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
+        <label class="item" id="conversation-row"><span class="item-label">Conversation</span><select id="sel-conversation"></select></label>
+        <button class="item item-action project-only" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Add a Project</button>
+      </div>
+
+      <p class="group-title" id="agent-title">Agent</p>
       <div class="group">
-        <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup"></div></div>
+        <div id="agent-pill-row">
+          <div class="item"><div class="agent-pills" id="sel-agent" role="radiogroup" aria-label="Agent" aria-describedby="agent-menu-hint"></div></div>
+          <p id="agent-menu-hint" class="group-note" hidden>Right-click an agent, or press Shift+F10, to manage it.</p>
+        </div>
+        <section id="chat-agent-management" aria-label="Agent Management">
+          <div class="group">
+          <label class="item"><span class="item-label">Close when idle for</span><span class="item-value"><input type="number" id="set-idle" min="0" max="240" step="1" /> min</span></label>
+          <!-- only when Luna can't find one by herself -->
+          <label class="item" id="claude-path-row" hidden><span class="item-label">Claude Code</span><input type="text" id="set-claude-path" placeholder="Paste where claude.exe is" /></label>
+          <label class="item" id="pi-path-row" hidden><span class="item-label">Pi</span><input type="text" id="set-pi-path" placeholder="Paste where pi is" /></label>
+        </div>
+
+        <p class="group-title">Connect an Agent</p>
+        <div class="group">
+          <p class="group-note">Choose a preset to add it to Luna.</p>
+          <div class="item preset-row" id="agent-presets">
+            <button class="btn tiny" data-builtin="pi">Pi</button>
+            <button class="btn tiny" data-builtin="claude">Claude Code</button>
+            <button class="btn tiny" data-name="Codex" data-cmd="codex-acp" data-args="">Codex</button>
+            <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="--acp">Gemini CLI</button>
+            <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="acp">OpenCode</button>
+            <button class="btn tiny" data-name="Qwen Code" data-cmd="qwen" data-args="--acp">Qwen Code</button>
+            <button class="btn tiny" data-name="Kimi CLI" data-cmd="kimi" data-args="acp">Kimi CLI</button>
+            <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
+            <button class="btn tiny" data-cmd="goose" data-args="acp">goose</button>
+            <button class="btn tiny" data-cmd="vibe-acp" data-args="">Mistral Vibe</button>
+            <button class="btn tiny" data-cmd="auggie" data-args="--acp">Auggie</button>
+            <button class="btn tiny" data-cmd="cursor-agent" data-args="acp">Cursor</button>
+            <button class="btn tiny" data-cmd="copilot" data-args="--acp">GitHub Copilot</button>
+            <button class="btn tiny" data-cmd="cline" data-args="--acp">Cline</button>
+          </div>
+          <section class="custom-agent" aria-labelledby="custom-agent-title">
+            <h3 id="custom-agent-title">Connect Your Own Agent</h3>
+            <form class="item-form custom-agent-form" id="custom-agent-form">
+              <label>Display Name<input type="text" id="new-agent-name" placeholder="My Agent" required /></label>
+              <label>Command or Executable Path<input type="text" id="new-agent-cmd" placeholder="my-agent" required /></label>
+              <label><span>Arguments <small>(Optional)</small></span><input type="text" id="new-agent-args" placeholder="--acp" /></label>
+              <p class="group-note">Use your agent’s ACP command. For a one-shot CLI, put <code>{prompt}</code> where it accepts your message.</p>
+              <button class="btn" id="btn-add-agent">Connect Agent</button>
+            </form>
+          </section>
+          <p class="group-note" id="agent-note" aria-live="polite"></p>
+        </div>
+        </section>
       </div>
 
       <!-- with Claude Code: how much it may do without asking (applies at once) -->
@@ -85,13 +175,6 @@
         </div>
       </div>
 
-      <p class="group-title">Project</p>
-      <div class="group">
-        <label class="item"><span class="item-label">Project</span><select id="sel-project"></select></label>
-        <label class="item"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
-        <label class="item" id="conversation-row"><span class="item-label">Conversation</span><select id="sel-conversation"></select></label>
-        <button class="item item-action" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a project</button>
-      </div>
     </div>
     <div class="note-line" aria-live="polite"></div>
   </section>
@@ -102,11 +185,21 @@
       <h2>Settings</h2>
     </div>
     <div class="sheet-body">
-      <p class="group-title">Luna</p>
+      <p class="group-title">Summon</p>
+      <div class="group">
+        <div class="item summon-shortcut"><span class="item-label">Summon Shortcut</span><div class="summon-keys"><button type="button" class="btn tiny" id="summon-shortcut" aria-label="Change Summon Shortcut">Ctrl+Alt+L</button><button type="button" class="link-btn" id="summon-shortcut-reset" aria-label="Reset Summon Shortcut">Reset</button></div></div>
+        <label class="item summon-gesture"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 8a8 8 0 1 0 1 7M19 3v5h-5"/></svg><span class="item-label">Draw a Circle to Summon</span><input type="checkbox" class="toggle" id="set-mouse-summon" /></label>
+        <p class="group-note summon-hint" id="summon-hint" aria-live="polite" hidden></p>
+      </div>
+      <p class="group-title">Movement</p>
       <div class="group">
         <label class="item"><span class="item-label">Roam</span><input type="checkbox" class="toggle" id="set-wander" /></label>
-        <label class="item"><span class="item-label">Sit on windows</span><input type="checkbox" class="toggle" id="set-perch" /></label>
+        <label class="item"><span class="item-label">Sit on Windows</span><input type="checkbox" class="toggle" id="set-perch" /></label>
         <label class="item"><span class="item-label">Speed</span><input type="range" class="track" id="set-speed" min="0.4" max="2.5" step="0.1" /></label>
+        <button class="item item-action" id="btn-home"><svg viewBox="0 0 24 24"><path d="M7 7l10 10"/><path d="M17 9v8H9"/></svg>Move Luna Back to the Corner</button>
+      </div>
+      <p class="group-title">Appearance</p>
+      <div class="group">
         <div class="item"><span class="item-label">Size</span>
           <div class="segmented small" id="set-size" role="radiogroup">
             <button data-size="0.75" role="radio">Small</button>
@@ -114,14 +207,13 @@
             <button data-size="1.25" role="radio">Large</button>
           </div>
         </div>
-        <div class="item"><span class="item-label">Appearance</span>
+        <div class="item"><span class="item-label">Theme</span>
           <div class="segmented small" id="set-theme" role="radiogroup">
             <button data-theme="system" role="radio">System</button>
             <button data-theme="light" role="radio">Light</button>
             <button data-theme="dark" role="radio">Dark</button>
           </div>
         </div>
-        <button class="item item-action" id="btn-home"><svg viewBox="0 0 24 24"><path d="M7 7l10 10"/><path d="M17 9v8H9"/></svg>Move her back to the corner</button>
       </div>
 
       <p class="group-title">Chatter</p>
@@ -131,41 +223,9 @@
         <label class="item"><span class="item-label">Wellbeing nudges</span><input type="checkbox" class="toggle" id="set-talk-wellbeing" /></label>
       </div>
 
-      <p class="group-title">Bubbles</p>
-      <!-- her menu, as it is: drag one to move it, tap one to see it, + to add one -->
-      <div class="group bubbles">
-        <ul class="menu-row" id="menu-row" aria-label="Her bubbles"></ul>
-        <div class="bubble-card" id="bubble-card" hidden></div>
-      </div>
-      <p class="group-note" id="shortcut-cap"></p>
-
-      <p class="group-title">Agents</p>
-      <div class="group">
-        <label class="item"><span class="item-label">Close when idle for</span><span class="item-value"><input type="number" id="set-idle" min="0" max="240" step="1" /> min</span></label>
-        <!-- only when Luna can't find one by herself -->
-        <label class="item" id="claude-path-row" hidden><span class="item-label">Claude Code</span><input type="text" id="set-claude-path" placeholder="Paste where claude.exe is" /></label>
-        <label class="item" id="pi-path-row" hidden><span class="item-label">Pi</span><input type="text" id="set-pi-path" placeholder="Paste where pi is" /></label>
-      </div>
-
-      <p class="group-title">Your agents</p>
-      <div class="group">
-        <ul class="folder-list" id="custom-agent-list"></ul>
-        <div class="item preset-row" id="agent-presets">
-          <button class="btn tiny" data-name="Codex" data-cmd="codex-acp" data-args="">Codex</button>
-          <button class="btn tiny" data-name="Gemini" data-cmd="gemini" data-args="--acp">Gemini CLI</button>
-          <button class="btn tiny" data-name="OpenCode" data-cmd="opencode" data-args="acp">OpenCode</button>
-          <button class="btn tiny" data-name="Aider" data-cmd="aider" data-args="--message {prompt}">Aider</button>
-        </div>
-        <div class="item item-form">
-          <input type="text" id="new-agent-name" placeholder="Name" />
-          <input type="text" id="new-agent-cmd" placeholder="Command" />
-          <input type="text" id="new-agent-args" placeholder="Arguments" />
-          <button class="btn" id="btn-add-agent">Add</button>
-        </div>
-      </div>
-      <p class="group-note" id="agent-note">Tap one to add it, or add any agent that speaks ACP. For another tool, put {prompt} where your message goes.</p>
 
       <div class="group group-last">
+        <button type="button" class="item item-action" id="settings-widget-library" hidden>Widget Library</button>
         <div class="item"><span class="item-label">Version</span><span class="item-value" id="version"></span></div>
         <!-- only when her releases have a newer one -->
         <button class="item item-action" id="btn-update" hidden><svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/></svg><span id="update-text"></span></button>
@@ -174,6 +234,40 @@
     </div>
   <div class="note-line" aria-live="polite"></div>
   </div>
+
+  <!-- New Widget: its choices and naming. Customizing a widget happens in Chat itself. -->
+  <section class="sheet fit" id="widget-draft" aria-labelledby="draft-title" hidden>
+    <div class="sheet-head">
+      <button class="back-btn" type="button" id="draft-back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
+      <h2 id="draft-title" tabindex="-1">New Widget</h2>
+    </div>
+    <div id="draft-body"></div>
+    <div id="widget-tools" class="sheet-body" hidden>
+      <div class="widget-tool-list">
+        <button type="button" class="item item-action" id="open-draft-chats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v9H9l-4 4Z"/></svg><span><strong>Chats</strong><small>Pick up where you left off</small></span></button>
+        <button type="button" class="item item-action" id="create-widget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg><span><strong>New Widget</strong><small>Build your own</small></span></button>
+
+        <button type="button" class="item item-action" id="add-website" aria-label="Add Website…"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span><strong>Add Website…</strong><small>Open a site from Luna</small></span></button>
+        <button type="button" class="item item-action" id="add-app" aria-label="Add App…"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 9h16"/></svg><span><strong>Add App…</strong><small>Launch an app from Luna</small></span></button>
+        <button type="button" class="item item-action" id="widget-library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span><strong>Widget Library</strong><small>Manage or restore widgets</small></span></button>
+      </div>
+      <section id="draft-chats" aria-label="Chats" hidden>
+        <div class="group">
+          <p id="draft-chats-empty" class="open-chats-empty" hidden>No unfinished widget chats yet.</p>
+          <ul id="draft-chat-list" class="folder-list open-chats" aria-label="Unfinished Widget Chats"></ul>
+        </div>
+      </section>
+      <section id="widget-library-page" aria-label="Widget Library" hidden>
+        <ul id="library-updates" class="library-list" aria-label="Widget Updates" hidden></ul>
+        <ul id="menu-row" class="library-list" aria-label="Active and Archived Widgets"></ul>
+        <button type="button" class="btn" id="install-widget-file">Install Widget File…</button>
+        <section id="library-downloads" aria-label="Downloads" hidden><p class="group-title">Downloads</p><ul class="library-list" id="library-download-list"></ul></section>
+        <p class="group-note" id="shortcut-cap"></p>
+      </section>
+      <div class="bubble-card" id="bubble-card" hidden></div>
+    </div>
+    <div class="note-line" aria-live="polite"></div>
+  </section>
 
   <!-- The floating Review request window reuses the pending cards. -->
   <div class="sheet fit" id="approve" hidden>
@@ -190,12 +284,13 @@
       <button class="back-btn" id="btn-widget-back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg><span>Back</span></button>
       <h2 id="widget-title"></h2>
       <div class="head-end">
-        <button class="icon-btn" id="btn-widget-account" title="Signed in" aria-label="Account" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/></svg></button>
-        <button class="icon-btn" id="btn-widget-volume" title="Volume" aria-label="Volume" hidden><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4Z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></svg></button>
+        <button class="icon-btn" id="btn-widget-account" title="Account" aria-label="Account" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/></svg></button>
+        <button class="icon-btn" id="btn-widget-settings" title="Widget Settings" aria-label="Widget Settings" aria-controls="widget-prefs" aria-expanded="false" hidden><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg></button>
         <button class="icon-btn" id="btn-widget-open" title="Open" aria-label="Open"><svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg></button>
       </div>
     </div>
     <div class="widget-body" id="widget-body"></div>
+    <div class="widget-body" id="widget-prefs" role="region" aria-label="Widget Settings" hidden></div>
     <div class="note-line" aria-live="polite"></div>
   </div>
 
@@ -203,6 +298,7 @@
 </div>
 </div>
 </div>
-  <script src="chat.js"></script>
+  <script src="new-widget.js"></script>
+<script src="chat.js"></script>
 </body>
 </html>

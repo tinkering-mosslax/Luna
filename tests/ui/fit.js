@@ -27,12 +27,14 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.goto('file://' + page);
     await p.waitForTimeout(900);
     // is the header inside the bubble's glass (not cut off at the top)?
-    const fits = () => p.evaluate(() => {
+    // (an invariant once it settles: polled per frame, bounded, so a slow machine's
+    // late frame can't fail it and a broken layout still does)
+    const fits = () => p.waitForFunction(() => {
       const g = document.getElementById('glass').getBoundingClientRect();
       const h = document.querySelector('.chat-head').getBoundingClientRect();
       const box = document.querySelector('.composer-box').getBoundingClientRect();
       return h.top >= g.top - 1 && box.bottom <= g.bottom + 1;
-    });
+    }, null, { polling: 'raf', timeout: 5000 }).then(() => true, () => false);
     check('long chat: header and box both in the bubble', await fits(), '');
     await p.type('#input', '/model ');
     await p.waitForTimeout(400);
