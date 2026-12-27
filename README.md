@@ -44,7 +44,6 @@ can turn that off in the tray menu).
 |---|---|
 | Open her bubbles | Rest the pointer on Luna, or click her: **Chat**, **Settings** and any you added pop out around her |
 | Call Luna beside the pointer, without opening a panel | **Ctrl+Alt+L** by default, or enable **Draw a circle to summon** in **Settings → Luna** |
-| Call Luna without typing (opt in under **Settings → Luna**) | Move the pointer side to side in four quick sweeps, without holding a mouse button |
 | Go back | **‹ Back**, or **Esc**: one step at a time, back to Luna |
 | Tuck everything away | Click anywhere else (clicking Luna keeps the chat open) |
 | Rearrange her bubbles | Hold one and drag it; the order is kept |
@@ -245,7 +244,7 @@ and website/app bubbles it never removes the actual destination or shared sign-i
 ## To-do lists
 
 To-do is a separate add-on from [Luna Widgets](https://github.com/tinkering-mosslax/Luna-widgets).
-[Download `todo.lunawidget`](https://github.com/tinkering-mosslax/Luna-widgets/releases/download/todo-v15/todo.lunawidget)
+[Download `todo.lunawidget`](https://github.com/tinkering-mosslax/Luna-widgets/releases/download/todo-v16/todo.lunawidget)
 to Downloads, then choose **Widget Library → Install Widget File…**, select the file, and click **Add**.
 Existing local copies and lists are kept in place.
 

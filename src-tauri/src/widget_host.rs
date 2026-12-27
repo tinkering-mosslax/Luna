@@ -376,6 +376,23 @@ fn bring_page_home(app: &AppHandle, plan: &SitePlan) {
     }
 }
 
+/// What a bubble says while its widget isn't installed. (YouTube Music was part of Luna up to
+/// 0.1.14: a bubble from then lands here until its widget is added.)
+fn not_installed(id: &str) -> String {
+    if id == config::MUSIC_KIND {
+        "YouTube Music is a separate widget now. Download it from github.com/tinkering-mosslax/Luna-widgets, then install it from Widget Library.".into()
+    } else {
+        "This widget isn't installed any more. You can add it again from Widget Library.".into()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn an_old_music_bubble_says_where_its_widget_is() {
+    assert!(not_installed(config::MUSIC_KIND).contains("Luna-widgets"));
+    assert!(!not_installed("todo").contains("YouTube"));
+}
+
 /// What a widget shows: its name, what it is, and (for sites) what the page last reported.
 #[tauri::command]
 pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> {
@@ -383,7 +400,7 @@ pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> 
     let widget = widget_of(&sc);
     let mut v = json!({ "name": sc.name, "target": sc.target, "widget": widget, "features": sc.features, "opens": sc.opens, "workspace": sc.workspace });
     if let widgets::Widget::Kind { id, .. } = &widget {
-        let kind = kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
+        let kind = kinds::find(id).ok_or_else(|| not_installed(id))?;
         if let Some(why) = kinds::needs_newer_message(&kind) {
             return Err(why);
         }
@@ -395,7 +412,7 @@ pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> 
         v["desktopNotices"] = json!(cfg!(windows) && kind.desktop_notices);
     }
     if let widgets::Widget::Kind { id, .. } = &widget {
-        let kind = kinds::find(id).ok_or("That kind of bubble isn't there any more.")?;
+        let kind = kinds::find(id).ok_or_else(|| not_installed(id))?;
         let chosen = sc.features.as_ref().map(|f| &f.options);
         v["options"] = json!(kinds::options(&kind).into_iter().map(|o| json!({
             "id": o.id, "label": o.label, "on": chosen.and_then(|c| c.get(&o.id)).copied().unwrap_or(o.default),

@@ -28,30 +28,34 @@ UPDATE
   announcement jumps there; only Get version opens the release page.
   Luna waits for a clear moment before showing the announcement.
 
-OPTIONAL TO-DO WIDGET
-  To-do is no longer bundled. Your existing widget and lists stay.
-  Download todo.lunawidget to Downloads from:
-  https://github.com/tinkering-mosslax/Luna-widgets/releases/tag/todo-v15
-  In Luna, open Settings > Bubbles > Add a bubble, then choose To-do list.
-  Add installs it. A newer download offers Update and keeps your lists.
+OPTIONAL WIDGETS
+  To-do, YouTube Music and Matchday are separate downloads:
+  https://github.com/tinkering-mosslax/Luna-widgets
+  Save the .lunawidget file to Downloads. In Luna, click the dotted + beside
+  her, choose Widget Library, and install it. A newer download offers Update and keeps your lists and settings.
+
+  Coming from Luna 0.1? YouTube Music is no longer built in. Your Music bubble
+  stays; install youtube-music.lunawidget and choose Allow and install to
+  connect it again. Your to-do lists and other widgets stay as they are.
 
 USE
   - Hover over Luna      -> Chat, Settings, and any bubbles you added pop out.
                             They tuck away when you move off
                             (click her again or elsewhere to tuck them away)
   - Chat and Settings cannot be removed. Removing a shortcut keeps its files.
-  - Ctrl+Alt+L           -> straight to the chat
+  - Ctrl+Alt+L           -> Luna comes to your pointer, without opening
+                            anything (change it in Settings > Luna)
   - "<" Back or Esc      -> one step back (ends at her menu)
-  - Your own bubbles     -> a website opens in your browser (YouTube Music
-                            plays inside Luna), an app launches, a
-                            widget such as a to-do list opens in Luna
+  - Your own bubbles     -> a website opens in your browser, an app
+                            launches, a widget opens in Luna
+  - Right-click a bubble -> its settings, archive or delete
   - Hold and drag one    -> rearrange her bubbles
   - Drag Luna            -> put her anywhere, on any monitor (let go over a
                             window's top edge and she'll sit on it).
                             Flick her and she glides to a stop.
   - Rest the mouse on her -> she purrs; her status shows in words
   - "Pi . Project" at the top of the chat -> pick Agent, then Project >
-                            Worktree > Conversation (Pi is the default)
+                            Worktree > Conversation
   - Type / in the chat   -> everything your agent offers: its skills and
                             commands, and its settings (/model, /thinking...)
   - Paste a picture, or drop files on the chat or on Luna -> they go with
@@ -63,8 +67,8 @@ USE
     start with Windows, quit.
   - Closing the bubble keeps Luna running. Quit from the tray.
 
-  Other agents (Codex, Gemini CLI, OpenCode, Aider, ...): add them in
-  Settings > Your agents, then pick them in the chat. Agents that speak
+  Agents (Pi, Claude Code, Codex, Gemini CLI, OpenCode, Aider, ...): add
+  them in the chat under Connect an Agent, then pick one. Agents that speak
   ACP bring their own commands, settings and conversations.
 
   Click "..." to open the chat that's working, or the most recently viewed
@@ -73,8 +77,7 @@ USE
   chat list. "Review request" opens the pending approval on hover or click.
   Move away to dismiss it, or answer in the chat. Hovering doesn't approve anything.
   Switching agents returns to that agent's last open chat in the current
-  worktree. Start a fresh chat with New Conversation. YouTube Music keeps
-  the volume you chose with Luna's slider across tracks and restarts.
+  worktree. Start a fresh chat with New Conversation.
   She also greets you, tells you when your agent is done, and gently
   reminds you to stretch now and then (each can be switched off in
   Settings > Chatter). She stays visible over full-screen
