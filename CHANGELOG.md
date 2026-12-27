@@ -1,5 +1,21 @@
 # Luna changelog
 
+## 0.2.1
+
+**Before you update:** YouTube Music is no longer built in. Your Music bubble stays, but it needs the separate [YouTube Music widget](https://github.com/tinkering-mosslax/Luna-widgets#youtube-music): download it, open **+ → Widget Library** and choose **Allow and install**. To-do lists, other widgets, settings and conversations stay as they are.
+
+- **Make widgets by chatting.** The dotted **+** beside Luna opens **New Widget**: describe what you want to Pi or Claude Code, try it in a preview with made-up data, and add it when it's right. **Customize** does the same for a widget you have. Nothing changes until you choose **Keep Changes**, and saved data is left alone.
+- **Widget Library** (under **+**) installs, updates, archives and restores widgets. Right-click a bubble for its settings, **Archive** or **Delete**. If Luna can't save a deletion, the widget stays.
+- **Every place has its own chats.** Main Chat, New Widget and each widget keep separate chats, unsent words and attachments. **Reply** and the working dots open the exact chat.
+- **Ctrl+F** searches the whole open conversation. Chat shows the model and how much context is used, when the agent reports them.
+- **Agents live in Chat.** Add, choose and disconnect them under **Connect an Agent** instead of in Settings.
+- **Smoother Luna.** The dots, **Reply**, **Review request** and messages grow out of Luna and sink back into her, and keep clear of open panels and of her bubbles. **Working** breathes smoothly.
+- **Lighter Luna.** Pages you aren't looking at rest, and wake before you see them. On a test PC with three widgets, idle memory fell from about 450 MB to 185 MB.
+- **Ctrl+Alt+L** (or drawing a circle with the pointer, if you turn it on) brings Luna to your pointer. It no longer opens Chat. The shortcut can be changed in **Settings → Luna**.
+- When a game takes exclusive full screen, Luna hops to another monitor if there is one.
+- Widgets can keep a short message over Luna's head, such as To-do's **Due** (To-do v16).
+- On Windows, agents can't directly change Luna's settings, installed widgets or widget packages in your projects. This is a guard, not a full sandbox: see the [limits](docs/architecture.md#what-agents-can-change).
+
 ## 0.1.14
 
 - On a widget's Settings card, **Allow** (a site waiting for your OK) and **Clear** (its last error) are now buttons at the end of their line, in the same place, with **Allow** highlighted. They were easy-to-miss underlined words.

@@ -1,5 +1,5 @@
-// Pack a widget folder into one .lunawidget file, the download Luna lists in Settings →
-// Add a bubble (see src-tauri/src/kind_package.rs, which reads it with the same rules).
+// Pack a widget folder into one .lunawidget file, the download Luna lists under + →
+// Widget Library (see src-tauri/src/kind_package.rs, which reads it with the same rules).
 //   node tools/pack-widget.js <widget folder> [output folder]
 // The folder's name is the widget's id. It needs kind.json and view.html; every other
 // file beside them (scripts, styles, pictures, fonts in subfolders) goes in too, except
