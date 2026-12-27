@@ -27,7 +27,9 @@ mod questions;
 use crate::config::{self, Config, CustomAgent, SavedOpenChat, Selection};
 use crate::sessions;
 use crate::titles;
-use crate::util::{find_executable, hide_console, now_ms, one_line};
+#[cfg(windows)]
+use crate::util::hide_console;
+use crate::util::{find_executable, now_ms, one_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -47,6 +49,18 @@ pub struct Item {
     pub text: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub meta: Value,
+    /// When it last changed, by its chat's own count (see `Have`).
+    #[serde(skip)]
+    rev: u64,
+}
+
+/// A transcript the page still has from showing a chat before: only what changed since `rev`
+/// needs sending again. A long conversation is megabytes, and switching chats should be instant.
+#[derive(serde::Deserialize, Clone, Copy, Debug)]
+pub struct Have {
+    chat: u64,
+    transcript: u64,
+    rev: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -58,14 +72,59 @@ pub struct Snapshot {
     pub chats: Vec<ChatInfo>,
     pub selection: Selection,
     pub items: Vec<Item>,
+    /// Which transcript this is (a new number when it's loaded afresh) and how far it goes.
+    pub transcript: u64,
+    pub rev: u64,
+    /// `items` holds only what changed after this; the page has the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// An answer to the page without `items`: whether they went as a "reset" event (which
+    /// arrives in order with everything else said in that chat).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent: Option<bool>,
     pub busy: bool,
+    pub compacting: bool,
     pub any_working: bool,
     pub working_elsewhere: bool,
     pub waiting_elsewhere: bool,
+    /// The chat whose transcript is on screen: a reply in it needs no "Reply" beside Luna.
+    pub transcript_chat: Option<u64>,
     pub running: bool,
     pub unread: bool,
     /// What Luna calls the chosen agent (as in the chat's "Ask Claude").
     pub agent_name: String,
+    /// Model and context as reported by this chat's agent, not estimates from the transcript.
+    pub model: String,
+    pub context: Option<ContextUsage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ContextUsage {
+    pub(crate) used: u64,
+    pub(crate) limit: u64,
+}
+
+pub(crate) fn claude_message_tokens(usage: &Value) -> Option<u64> {
+    ["cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
+        .into_iter().try_fold(usage["input_tokens"].as_u64()?, |sum, key| {
+            sum.checked_add(usage[key].as_u64().unwrap_or(0))
+        })
+}
+
+#[test]
+fn claude_context_counts_cached_input_once() {
+    assert_eq!(claude_message_tokens(&json!({
+        "input_tokens": 4, "cache_creation_input_tokens": 20,
+        "cache_read_input_tokens": 80, "output_tokens": 6
+    })), Some(110));
+    assert_eq!(claude_message_tokens(&json!({ "output_tokens": 4 })), None);
+}
+
+pub(crate) fn pi_context(stats: &Value) -> Option<ContextUsage> {
+    let usage = &stats["contextUsage"];
+    let used = usage["tokens"].as_u64()?;
+    let limit = usage["contextWindow"].as_u64()?;
+    (limit > 0).then_some(ContextUsage { used, limit })
 }
 
 /// An open chat, as the picker's "Open chats" shows it.
@@ -78,8 +137,11 @@ pub struct ChatInfo {
     pub title: String,
     pub agent_name: String,
     pub busy: bool,
+    pub compacting: bool,
     pub unread: bool,
     pub waiting_for_you: bool,
+    /// Unread is retained for an archived widget, but it has no desktop reply target.
+    pub reply_available: bool,
 }
 
 /// A title for a listed file-backed conversation, scoped independently of selection.
@@ -173,8 +235,12 @@ pub struct Chat {
     saved_title: Option<String>,
     last_shown: usize,
     sent: bool,
+    /// Change it only through `push`, `update` and `append_assistant`, or number it anew.
     items: Vec<Item>,
+    transcript: u64,
+    rev: u64,
     pub busy: bool,
+    compacting: bool,
     proc: Option<Proc>,
     generation: u64,
     streaming: Option<u64>,
@@ -193,6 +259,10 @@ pub struct Chat {
     answers: HashMap<String, Value>,
     /// Pi's built-in commands on their way (request id -> the command), to say how they went.
     pi_acts: HashMap<String, String>,
+    /// Metadata from this chat's agent process, isolated from other open chats.
+    reported_model: String,
+    context_usage: Option<ContextUsage>,
+    claude_last_usage: Option<u64>,
     /// What Claude Code said about itself: its commands and models.
     claude_init: Option<Value>,
     acp: acp::Acp,
@@ -210,7 +280,10 @@ impl Chat {
             last_shown: 0,
             sent: false,
             items: vec![],
+            transcript: fresh_generation(),
+            rev: 0,
             busy: false,
+            compacting: false,
             proc: None,
             generation: 0,
             streaming: None,
@@ -224,6 +297,9 @@ impl Chat {
             req_counter: 0,
             answers: HashMap::new(),
             pi_acts: HashMap::new(),
+            reported_model: String::new(),
+            context_usage: None,
+            claude_last_usage: None,
             claude_init: None,
             acp: Default::default(),
             restart: false,
@@ -243,6 +319,12 @@ impl Chat {
 
     fn waiting_for_you(&self) -> bool {
         !self.pending_perms.is_empty() || !self.questions.is_empty()
+    }
+
+    /// The transcript is changing: the number for what changed.
+    fn changed(&mut self) -> u64 {
+        self.rev += 1;
+        self.rev
     }
 
     /// Worth keeping open when you leave it: it's working, waiting for you, has a reply you
@@ -277,6 +359,9 @@ pub struct Inner {
     /// The chat being worked on: the one on screen, except while a background chat's agent
     /// is heard (see `enter_run`) or you act in a particular chat (see `enter`).
     cur: u64,
+    /// While answering the page: the transcripts it has, and whether one went to it.
+    have: Vec<Have>,
+    sent_transcript: bool,
 }
 
 /// `g.items`, `g.busy`, ... are the current chat's.
@@ -327,10 +412,13 @@ impl Inner {
 
     fn save_chats(&mut self) {
         let shown = &self.chats[&self.shown];
-        self.cfg.last = shown.sel.clone();
-        // Only a listed conversation should be restored as selected on restart.
-        if !shown.listed {
-            self.cfg.last.conversation.clear();
+        // A widget's Customize chat isn't where Chat reopens.
+        if !crate::widget_workspace::owns(&shown.sel.worktree) {
+            self.cfg.last = shown.sel.clone();
+            // Only a listed conversation should be restored as selected on restart.
+            if !shown.listed {
+                self.cfg.last.conversation.clear();
+            }
         }
         self.cfg.open_chats = self.saved_open_chats();
         config::save(&self.cfg);
@@ -393,8 +481,10 @@ impl Inner {
                 title: c.title(),
                 agent_name: self.cfg.spoken_name(&c.sel.agent),
                 busy: c.busy,
+                compacting: c.busy && c.compacting,
                 unread: c.unread,
                 waiting_for_you: c.waiting_for_you(),
+                reply_available: !c.unread || crate::widget_workspace::can_offer_reply(&self.cfg, &c.sel.worktree),
             })
             .collect()
     }
@@ -410,11 +500,12 @@ fn fresh_generation() -> u64 {
 }
 
 /// Sends an event to the UI windows (a closure so the logic can be tested without a window).
-pub type EmitFn = Box<dyn Fn(&str, Value) + Send + Sync>;
+type Emitter = dyn Fn(&str, Value) + Send + Sync;
+pub type EmitFn = Box<Emitter>;
 
 pub struct Agent {
     pub inner: Mutex<Inner>,
-    emit: EmitFn,
+    emit: Arc<Emitter>,
     /// A reply's words waiting to go to the chat (chat, item, words): everything that streams
     /// in within one frame goes as one message (an agent sends a word or two at a time).
     outbox: Mutex<Option<(u64, u64, String)>>,
@@ -431,13 +522,17 @@ pub fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 
 impl Agent {
     pub fn new(emit: EmitFn, cfg: Config) -> SharedAgent {
-        let mut last = Chat::new(cfg.last.clone());
+        // Main Chat must not start in an old widget selection, even if a previous
+        // version saved one as the ordinary startup selection.
+        let selection = if crate::widget_workspace::owns(&cfg.last.worktree) { Selection::default() } else { cfg.last.clone() };
+        let mut last = Chat::new(selection);
         last.listed = !last.sel.conversation.is_empty();
         last.lazy = last.listed && proto_of(&cfg, &last.sel.agent) == Proto::Acp;
         let mut chats = BTreeMap::from([(1, last)]);
         let mut next_chat = 2;
         for (visit, saved) in cfg.open_chats.iter().enumerate() {
-            if saved.selection.conversation.is_empty() {
+            // (nor a chat whose widget or New Widget draft was deleted)
+            if saved.selection.conversation.is_empty() || crate::widget_workspace::orphaned(&cfg, &saved.selection.worktree) {
                 continue;
             }
             if let Some(chat) = chats.values_mut().find(|c| same_conversation(&c.sel, &saved.selection)) {
@@ -471,8 +566,10 @@ impl Agent {
                 next_visit,
                 shown: 1,
                 cur: 1,
+                have: vec![],
+                sent_transcript: false,
             }),
-            emit,
+            emit: emit.into(),
             outbox: Mutex::new(None),
             outbox_ready: std::sync::Condvar::new(),
             heard: std::sync::Condvar::new(),
@@ -488,7 +585,9 @@ impl Agent {
             };
             drop(a);
             if waiting {
-                std::thread::sleep(Duration::from_millis(16));
+                // (out of sight, a few times a second is plenty)
+                let seen = weak.upgrade().is_some_and(|a| lock(&a.inner).chat_open);
+                std::thread::sleep(Duration::from_millis(if seen { 16 } else { 250 }));
                 if let Some(a) = weak.upgrade() {
                     a.send_words(&mut a.outbox.lock().unwrap_or_else(|e| e.into_inner()));
                 }
@@ -567,22 +666,32 @@ impl Agent {
             "chat": g.cur,
             "shown": g.cur == g.shown,
             "busy": g.busy,
+            "compacting": g.busy && g.compacting,
             "anyWorking": g.any_working(),
             "workingElsewhere": g.working_elsewhere(),
             "completedReply": completed_reply,
             "unread": g.unread,
             "waitingForYou": g.waiting_for_you(),
             "waitingElsewhere": g.approval_target().is_some(),
+            "transcriptChat": g.transcript_chat,
             "selection": g.sel,
             "agentName": g.cfg.spoken_name(&g.sel.agent),
+            "model": g.reported_model,
+            "context": g.context_usage,
             "chats": g.chat_list(),
         }));
     }
 
-    /// The chat on screen, all over again (only ever the one on screen).
-    fn emit_reset(&self, g: &Inner) {
+    /// The chat on screen, all over again (only ever the one on screen), or what changed in it
+    /// since the page last had it.
+    fn emit_reset(&self, g: &mut Inner) {
         if g.cur == g.shown {
-            self.tell_chat(json!({ "kind": "reset", "chat": g.cur, "snapshot": snapshot(g) }));
+            let had = g.have.iter().find(|h| h.chat == g.cur && h.transcript == g.transcript && h.rev <= g.rev).map(|h| h.rev);
+            let mut snap = snapshot_without_items(g);
+            snap.since = had;
+            snap.items = g.items.iter().filter(|i| had.is_none_or(|rev| i.rev > rev)).cloned().collect();
+            g.sent_transcript = true;
+            self.tell_chat(json!({ "kind": "reset", "chat": g.cur, "snapshot": snap }));
         }
     }
 
@@ -592,21 +701,17 @@ impl Agent {
         if role == "assistant" && !text.trim().is_empty() {
             g.turn_reply = Some(id);
         }
-        let item = Item { id, role: role.into(), text, meta };
+        let item = Item { id, role: role.into(), text, meta, rev: g.changed() };
         self.emit_item(g.cur, &item);
         g.items.push(item);
-        // Keep memory bounded for very long chats.
-        if g.items.len() > 400 {
-            let drop = g.items.len() - 400;
-            g.items.drain(0..drop);
-        }
         id
     }
 
     fn update<F: FnOnce(&mut Item)>(&self, g: &mut Inner, id: u64, f: F) {
-        let chat = g.cur;
+        let (chat, rev) = (g.cur, g.changed());
         if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
             f(item);
+            item.rev = rev;
             let copy = item.clone();
             self.emit_item(chat, &copy);
         }
@@ -617,9 +722,10 @@ impl Agent {
             Some(id) => {
                 // Send only the new text; the UI appends it. Re-sending the whole
                 // message on every token made long replies cost O(n²).
-                let chat = g.cur;
+                let (chat, rev) = (g.cur, g.changed());
                 if let Some(item) = g.items.iter_mut().rev().find(|i| i.id == id) {
                     item.text.push_str(delta);
+                    item.rev = rev;
                     if !delta.trim().is_empty() {
                         g.turn_reply = Some(id);
                     }
@@ -639,6 +745,7 @@ impl Agent {
         let notify = completed_reply && !g.seen();
         note_own_write(g);
         g.busy = false;
+        g.compacting = false;
         g.streaming = None;
         if notify {
             g.unread = true;
@@ -650,11 +757,16 @@ impl Agent {
         }
         if notify {
             // Use this turn's own reply, not the last text seen across all open chats.
-            let preview = g.items.iter().rev().find(|item| Some(item.id) == reply)
-                .and_then(|item| crate::companion::reply_preview(&item.text));
+            let preview = if crate::widget_workspace::owns(&g.sel.worktree) { None } else {
+                g.items.iter().rev().find(|item| Some(item.id) == reply)
+                    .and_then(|item| crate::companion::reply_preview(&item.text))
+            };
+            // A widget's chat is named by its widget, so the notice says where it is.
+            let speaker = crate::widget_workspace::chat_place(&g.cfg, &g.sel.worktree)
+                .map(|place| place.speaker()).unwrap_or_else(|| g.cfg.spoken_name(&g.sel.agent));
             self.tell_chat(json!({
                 "kind": "finished", "chat": g.cur,
-                "replyAgent": g.cfg.spoken_name(&g.sel.agent), "preview": preview,
+                "replyAgent": speaker, "preview": preview,
             }));
         }
     }
@@ -663,6 +775,8 @@ impl Agent {
     /// answered), hand Luna's title writer the job (see `titles`). Whichever agent it is, it asks
     /// that agent first. This only describes the job: it waits for nothing and can't change the chat.
     fn title_new_conversation(&self, g: &Inner) {
+        // (a widget's chat is named by its own agent too, in a request of its own)
+        let widget = crate::widget_workspace::owns(&g.sel.worktree);
         let chosen = |agent: &str| g.cfg.options(agent).get("model").cloned().unwrap_or_default();
         let own = match proto_of(&g.cfg, &g.sel.agent) {
             Proto::Claude => titles::Writer::Claude { path: g.cfg.claude_path.clone(), model: chosen(&g.sel.agent) },
@@ -674,12 +788,25 @@ impl Agent {
             Proto::OneShot => return, // keeps no conversation to reopen
         };
         let mut said = g.items.iter().filter(|i| i.role == "user" && !i.text.trim().is_empty());
-        let (Some(first), None) = (said.next(), said.next()) else { return }; // only the first turn
+        let Some(first) = said.next() else { return };
+        // only the first turn (a widget chat from before they had names gets one at its next)
+        if said.next().is_some() && !widget { return; }
+        let selection = g.sel.clone();
+        let emit = Arc::clone(&self.emit);
         titles::start(titles::Job {
             agent: g.sel.agent.clone(),
             id: g.sel.conversation.clone(),
             first_said: first.text.clone(),
-            writers: titles::chain(own, &g.cfg.claude_path, &g.cfg.pi_path),
+            writers: titles::chain(own,
+                g.cfg.builtin_connected("claude").then_some(&g.cfg.claude_path),
+                g.cfg.builtin_connected("pi").then_some(&g.cfg.pi_path),
+            ),
+        }, move |written| {
+            // Built-in histories may have been named while the job was running.
+            // Use the same precedence as the saved list, not just the AI result.
+            let title = sessions::conversation_title(&selection.agent, &selection.worktree, &selection.conversation)
+                .unwrap_or_else(|| written.to_owned());
+            emit("chat-title", json!({ "selection": selection, "title": title }));
         });
     }
 
@@ -687,6 +814,7 @@ impl Agent {
 
     fn load_selection_history(&self, g: &mut Inner) {
         g.items.clear();
+        g.transcript = fresh_generation();
         g.streaming = None;
         g.turn_reply = None;
         g.tool_items.clear();
@@ -696,31 +824,60 @@ impl Agent {
             return;
         }
         let kind = crate::setup::conversation_kind(&g.cfg, &sel.agent);
-        let history = sessions::load_history(kind, &sel.worktree, &sel.conversation, 40);
+        let history = sessions::load_history(kind, &sel.worktree, &sel.conversation, usize::MAX);
         for h in history {
             let id = g.next_id;
             g.next_id += 1;
-            g.items.push(Item { id, role: h.role, text: h.text, meta: json!({ "history": true }) });
+            let rev = g.changed();
+            g.items.push(Item { id, role: h.role, text: h.text, meta: json!({ "history": true }), rev });
         }
     }
 
+    /// Read a conversation about to be shown before taking the chat's lock: a long one
+    /// takes a moment, and nothing else (an opening, a status) should wait for it.
+    fn warm_selection(&self, sel: &Selection) {
+        if sel.worktree.is_empty() || sel.conversation.is_empty() {
+            return;
+        }
+        let kind = {
+            let g = lock(&self.inner);
+            if g.chats.values().any(|c| same_conversation(&c.sel, sel)) {
+                return; // already open: shown as it is, not read again
+            }
+            crate::setup::conversation_kind(&g.cfg, &sel.agent)
+        };
+        sessions::warm_history(kind, &sel.worktree, &sel.conversation);
+    }
+
+    #[cfg(test)]
     pub fn select(self: &Arc<Self>, sel: Selection) -> Snapshot {
-        let mut g = lock(&self.inner);
-        g.leave();
-        self.reselect(&mut g, sel);
-        snapshot(&g)
+        self.select_for_page(sel, false, vec![]);
+        snapshot(&lock(&self.inner))
     }
 
-    /// On an agent switch, return to its last open chat in this worktree if there is one.
-    pub fn select_agent(self: &Arc<Self>, sel: Selection) -> Snapshot {
+    /// The page asked for a chat. The transcript goes to it as an event, less what it has.
+    /// `resume`: on an agent switch, return to its last open chat in this worktree if there is one.
+    pub fn select_for_page(self: &Arc<Self>, sel: Selection, resume: bool, have: Vec<Have>) -> Snapshot {
+        self.warm_selection(&sel);
         let mut g = lock(&self.inner);
         g.leave();
-        if let Some(id) = g.recent_chat(&sel) {
-            self.switch_to(&mut g, id);
-        } else {
-            self.reselect(&mut g, sel);
-        }
-        snapshot(&g)
+        self.answer_page(&mut g, have, |me, g| match g.recent_chat(&sel).filter(|_| resume) {
+            Some(id) => me.switch_to(g, id),
+            None => me.reselect(g, sel),
+        })
+    }
+
+    fn answer_page(self: &Arc<Self>, g: &mut Inner, have: Vec<Have>, work: impl FnOnce(&Arc<Self>, &mut Inner)) -> Snapshot {
+        (g.have, g.sent_transcript) = (have, false);
+        work(self, g);
+        g.have.clear();
+        Snapshot { sent: Some(g.sent_transcript), ..snapshot_without_items(g) }
+    }
+
+    #[cfg(test)]
+    pub fn select_agent(self: &Arc<Self>, sel: Selection) -> Snapshot {
+        self.select_for_page(sel, true, vec![]);
+        snapshot(&lock(&self.inner))
     }
 
     /// Show another project, agent or conversation (`/new` and `/resume` too). The chat you
@@ -768,13 +925,21 @@ impl Agent {
         lock(&self.inner).working_target()
     }
 
+    /// The widget (its place in her menu) an open chat is about, if it's about one.
+    pub fn widget_of_chat(&self, chat: u64) -> Option<usize> {
+        let g = lock(&self.inner);
+        let workspace = crate::widget_workspace::workspace_of(&g.chats.get(&chat)?.sel.worktree)?;
+        g.cfg.shortcuts.iter().position(|s| s.workspace.as_deref() == Some(workspace.as_str()))
+    }
+
     /// Show an open chat by its id. Restored entries open only when selected.
     #[cfg(test)]
     pub fn show_chat(self: &Arc<Self>, chat: u64) -> Result<Snapshot, String> {
-        self.show_chat_for(chat, false, || true)
+        self.show_chat_for(chat, false, vec![], || true)?;
+        Ok(snapshot(&lock(&self.inner)))
     }
 
-    pub fn show_chat_for(self: &Arc<Self>, chat: u64, notice: bool, still_current: impl FnOnce() -> bool) -> Result<Snapshot, String> {
+    pub fn show_chat_for(self: &Arc<Self>, chat: u64, notice: bool, have: Vec<Have>, still_current: impl FnOnce() -> bool) -> Result<Snapshot, String> {
         let mut g = lock(&self.inner);
         // Check after acquiring the chat lock so time spent waiting for it cannot
         // turn a superseded notice into a persisted selection. Don't hold the
@@ -785,8 +950,15 @@ impl Agent {
         if !g.chats.get(&chat).is_some_and(|entry| !notice || entry.listed) {
             return Err(CLOSED.into());
         }
-        self.switch_to(&mut g, chat);
-        Ok(snapshot(&g))
+        // Already the chat on screen (a desktop pill for the chat you just left, say): the
+        // page has its transcript. Don't resend and re-render it (a `reset` rebuilds every
+        // row, costing a full-history copy and IPC on each opening), or save the list.
+        if chat == g.shown && chat == g.cur && !g.lazy {
+            g.visit(chat);
+            self.emit_status(&g);
+            return Ok(Snapshot { sent: Some(false), ..snapshot_without_items(&g) });
+        }
+        Ok(self.answer_page(&mut g, have, |me, g| me.switch_to(g, chat)))
     }
 
     fn switch_to(self: &Arc<Self>, g: &mut Inner, chat: u64) {
@@ -803,18 +975,18 @@ impl Agent {
     pub fn unlist_chat(self: &Arc<Self>, chat: u64) -> Snapshot {
         let mut g = lock(&self.inner);
         g.leave();
-        if let Some(entry) = g.chats.get_mut(&chat) {
+        self.answer_page(&mut g, vec![], |me, g| {
+            let Some(entry) = g.chats.get_mut(&chat) else { return };
             entry.listed = false;
             if chat == g.shown {
                 let sel = Selection { conversation: String::new(), ..g.sel.clone() };
-                self.reselect(&mut g, sel);
+                me.reselect(g, sel);
             } else {
-                self.drop_if_idle(&mut g, chat);
+                me.drop_if_idle(g, chat);
                 g.save_chats();
-                self.emit_status(&g);
+                me.emit_status(g);
             }
-        }
-        snapshot(&g)
+        })
     }
 
     /// Close every open chat in this conversation (it's being deleted, say). True if one was.
@@ -835,6 +1007,25 @@ impl Agent {
     /// Is one of the open chats in this conversation still working?
     pub fn conversation_busy(&self, agent: &str, id: &str) -> bool {
         lock(&self.inner).chats.values().any(|c| c.busy && c.sel.agent == agent && c.sel.conversation == id)
+    }
+
+    /// A widget or New Widget draft was deleted: its chats close (the one on screen is
+    /// only unlisted, since it is being left) and they're no longer saved or offered.
+    pub fn close_orphaned_chats(self: &Arc<Self>) {
+        let mut g = lock(&self.inner);
+        let ids: Vec<u64> = g.chats.iter()
+            .filter(|(_, c)| crate::widget_workspace::orphaned(&g.cfg, &c.sel.worktree)).map(|(id, _)| *id).collect();
+        if ids.is_empty() { return; }
+        for id in ids {
+            if id == g.shown {
+                if let Some(c) = g.chats.get_mut(&id) { c.listed = false; }
+            } else {
+                self.stop_chat(&mut g, id);
+                g.chats.remove(&id);
+            }
+        }
+        g.save_chats();
+        self.emit_status(&g);
     }
 
     fn close(self: &Arc<Self>, g: &mut Inner, chat: u64) {
@@ -877,7 +1068,7 @@ impl Agent {
             let kind = crate::setup::conversation_kind(&g.cfg, &g.sel.agent);
             let mtime = sessions::conversation_mtime(kind, &g.sel.worktree, &g.sel.conversation).unwrap_or(0);
             let age_ms = now_ms().saturating_sub(mtime);
-            if mtime != 0 && age_ms < 120_000 && !luna_wrote_last(mtime, g.own_writes.get(&g.sel.conversation).copied()) {
+            if mtime != 0 && age_ms < 120_000 && !sessions::is_authored(&g.sel.conversation) && !luna_wrote_last(mtime, g.own_writes.get(&g.sel.conversation).copied()) {
                 self.push(g, "info", "This conversation was active in the last 2 minutes. If it's still open in another app or terminal, close it there first so both copies don't write to the same conversation.".into(), json!({ "warn": true }));
             }
         }
@@ -891,6 +1082,19 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// You've begun typing: have Pi ready by the time you send (it takes seconds to start, and
+    /// reads the whole conversation), and hear its model and context meanwhile. Opening Chat
+    /// never starts it: looking costs nothing. Never a widget or a background chat.
+    pub fn detect_pi_metrics(self: &Arc<Self>, chat: u64) {
+        let mut g = lock(&self.inner);
+        if g.cur != chat || g.shown != chat || crate::widget_workspace::owns(&g.sel.worktree)
+            || g.sel.agent != "pi" || g.sel.worktree.is_empty() || g.proc.is_some() {
+            return;
+        }
+        g.last_activity = Instant::now(); // (or it would count as idle since your last message)
+        let _ = self.spawn(&mut g);
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -935,6 +1139,7 @@ impl Agent {
         let mut g = lock(&self.inner);
         let had_dots = g.working_elsewhere();
         let had_approval = g.approval_target().is_some();
+        let had = g.transcript_chat;
         g.transcript_chat = transcript.filter(|id| *id == g.shown);
         g.visible_chat = chat.filter(|id| Some(*id) == g.transcript_chat);
         g.leave();
@@ -943,7 +1148,8 @@ impl Agent {
             g.unread = false;
             g.save_chats();
         }
-        if read || had_dots != g.working_elsewhere() || had_approval != g.approval_target().is_some() {
+        // (which chat is on screen decides what shows beside Luna)
+        if read || had != g.transcript_chat || had_dots != g.working_elsewhere() || had_approval != g.approval_target().is_some() {
             self.emit_status(&g);
         }
         g.transcript_chat
@@ -988,6 +1194,7 @@ impl Agent {
             });
         }
         g.busy = false;
+        g.compacting = false;
         g.streaming = None;
         g.turn_reply = None;
         self.expire_permissions(g);
@@ -1022,6 +1229,10 @@ impl Agent {
 
     fn spawn(self: &Arc<Self>, g: &mut Inner) -> Result<(), String> {
         let sel = g.sel.clone();
+        if crate::widget_workspace::restricted_path(&sel.worktree) {
+            return Err("The ordinary runner is unavailable in Widget Customize.".into());
+        }
+        g.cfg.ensure_agent_connected(&sel.agent)?;
         if sel.worktree.is_empty() {
             return Err("Pick a project first.".into());
         }
@@ -1031,20 +1242,23 @@ impl Agent {
         let proto = proto_of(&g.cfg, &sel.agent);
         let options = g.cfg.options(&sel.agent);
         let opt = |k: &str| options.get(k).filter(|v| !v.is_empty());
+        let limited = |exe: &std::path::Path| limited(&g.cfg, &sel, exe);
         let mut args: Vec<String> = vec![];
         let cmd = match proto {
             Proto::OneShot => return Err("This agent runs one message at a time.".into()),
             Proto::Acp => {
                 let def = self.custom_def(g)?;
                 args = crate::util::split_args(&def.args);
-                let mut c = Command::new(find_program(&def)?);
+                let mut c = limited(&find_program(&def)?);
                 c.env("NO_COLOR", "1");
                 c
             }
             Proto::Pi | Proto::Claude => {
                 let (name, path) = if proto == Proto::Pi { ("pi", &g.cfg.pi_path) } else { ("claude", &g.cfg.claude_path) };
                 let exe = find_executable(name, path).ok_or_else(|| format!("Couldn't find `{name}`. Install it, or set its full path in Settings."))?;
-                Command::new(exe)
+                let mut cmd = limited(&exe);
+                sessions::apply_storage_env(&mut cmd, name);
+                cmd
             }
         };
         if proto == Proto::Pi {
@@ -1109,12 +1323,19 @@ impl Agent {
         g.proc = Some(Proc { proto, child, stdin, stderr_tail });
         g.answers.clear();
         g.pi_acts.clear();
+        g.reported_model.clear();
+        g.context_usage = None;
+        g.claude_last_usage = None;
         g.claude_init = None;
         g.acp = Default::default();
         match proto {
             // which session file Pi is using, so it can be resumed later
-            Proto::Pi => write_line(g, &json!({ "id": "luna-state", "type": "get_state" }))?,
-            // what Claude Code can do: its commands and models
+            Proto::Pi => {
+                write_line(g, &json!({ "id": "luna-opening-state", "type": "get_state" }))?;
+                // Queue both reads before Pi starts answering; there is no dependency
+                // between them and another round-trip delays the footer.
+                write_line(g, &json!({ "id": "luna-context", "type": "get_session_stats" }))?;
+            }            // what Claude Code can do: its commands and models
             Proto::Claude => write_line(g, &json!({ "type": "control_request", "request_id": "luna-init", "request": { "subtype": "initialize" } }))?,
             Proto::Acp => self.acp_start(g)?,
             Proto::OneShot => {}
@@ -1186,12 +1407,131 @@ impl Agent {
         if !g.enter(chat) {
             return Err(CLOSED.into());
         }
+        if crate::widget_workspace::restricted_path(&g.sel.worktree) {
+            let id = crate::widget_workspace::workspace_of(&g.sel.worktree);
+            let Some(id) = id else { g.leave(); return Err("Open the widget in Customize before editing.".into()) };
+            if g.cur != g.shown || !files.is_empty() || text.is_empty() || text.starts_with('/') {
+                g.leave();
+                return Err("In Customize, send plain text from the open chat, with no attachments or commands.".into());
+            }
+            if g.busy {
+                g.leave();
+                return Err("This widget is already drafting an edit. Wait or press Stop.".into());
+            }
+            let connection = match crate::widget_edit::Connection::configured(&g.cfg, &g.sel.agent) {
+                Ok(connection) => connection,
+                Err(e) => { g.leave(); return Err(e) }
+            };
+            let cfg = g.cfg.clone();
+            let generation = fresh_generation();
+            g.generation = generation;
+            g.sent = true;
+            g.listed = true;
+            g.busy = true;
+            let talk = authoring_talk(&g.items);
+            self.push(&mut g, "user", text.clone(), Value::Null);
+            // kept from the first message on, so the chat is under this widget's Chats, and
+            // still there after Luna restarts
+            let sel = g.sel.clone();
+            if let Some(kept) = sessions::keep_authored(&sel.agent, &sel.worktree, &sel.conversation, &talk, true, &text) {
+                self.remember_conversation(&mut g, kept);
+            }
+            let place = (id, g.sel.conversation.clone());
+            self.emit_status(&g);
+            g.leave();
+            drop(g);
+            let me = self.clone();
+            std::thread::spawn(move || me.author_widget(cfg, place, generation, connection, &text, talk));
+            return Ok(());
+        }
         let result = self.send_here(&mut g, text, files);
         g.leave();
         result
     }
 
+    /// One Customize turn: the agent writes text (it has no tools), and Luna puts what it wrote
+    /// into the draft. If Luna can't use the result, the agent gets one more look at why.
+    fn author_widget(&self, cfg: Config, place: (String, String), generation: u64, connection: crate::widget_edit::Connection, brief: &str, mut talk: Vec<(bool, String)>) {
+        const KIT: &str = include_str!("../../ui/kinds/README.md");
+        let mut asked = brief.to_string();
+        let mut changed = false;
+        let mut result = Err("The agent's changes couldn't be used.".to_string());
+        for last in [false, true] {
+            let (say, wrong) = match self.author_once(&cfg, &place, generation, &connection, KIT, &talk, &asked, &mut changed) {
+                Ok((say, wrong)) if wrong.is_empty() || last => { result = Ok(say); break; }
+                Ok((say, wrong)) => (say, wrong.join("\n- ")),
+                Err((Some(say), e)) if !last => (say, e),
+                Err((_, e)) => { result = Err(e); break; }
+            };
+            talk.push((true, std::mem::take(&mut asked)));
+            talk.push((false, say));
+            asked = format!("(From Luna, not the person.) Your last reply couldn't be used as it is:\n- {wrong}\nFix exactly that. Then tell the person what you changed for their request, without mentioning this.");
+        }
+        let mut g = lock(&self.inner);
+        if !g.enter_run(generation) { return; } // stopped or closed
+        match result {
+            Ok(say) => {
+                let say = if say.is_empty() { "Done.".to_string() } else { say };
+                let sel = g.sel.clone();
+                if sessions::is_authored(&sel.conversation) {
+                    sessions::keep_authored(&sel.agent, &sel.worktree, &sel.conversation, &[], false, &say);
+                }
+                self.push(&mut g, "assistant", say, Value::Null);
+                if changed { self.push(&mut g, "info", "Draft updated. Preview it, then choose whether to keep it.".into(), Value::Null); }
+            }
+            Err(e) => { self.push(&mut g, "error", e, Value::Null); }
+        }
+        self.finish_turn(&mut g);
+        g.leave();
+    }
+
+    /// One request and reply in a widget's chat (workspace ID, conversation): its words, and what Luna can't use in the draft now. An error
+    /// with the reply's words is one the agent may fix.
+    #[allow(clippy::too_many_arguments)]
+    fn author_once(&self, cfg: &Config, (id, chat): &(String, String), generation: u64, connection: &crate::widget_edit::Connection, kit: &str,
+        talk: &[(bool, String)], asked: &str, changed: &mut bool) -> Result<(String, Vec<String>), (Option<String>, String)> {
+        use crate::widget_workspace::{begin, capture_edit, draft_problems, lock_drafts, stage_edit};
+        let fatal = |e: String| (None, e);
+        let draft = {
+            let _guard = lock_drafts().map_err(fatal)?;
+            begin(cfg, id, chat).map_err(fatal)?;
+            capture_edit(cfg, id, chat).map_err(fatal)?
+        };
+        let request = crate::widget_edit::request(&draft.guide, kit, &draft.files, &draft.problems, talk, asked).map_err(fatal)?;
+        let said = connection.write(&request, || {
+            let mut g = lock(&self.inner);
+            let on = g.enter_run(generation);
+            g.leave();
+            !on
+        }).map_err(fatal)?;
+        {
+            let mut g = lock(&self.inner);
+            if g.enter_run(generation) {
+                if let Some(model) = said.model { g.reported_model = model; }
+                g.context_usage = said.context;
+            }
+            g.leave();
+        }
+        let reply = crate::widget_edit::Reply::parse(&said.text).map_err(|e| (Some("(a reply that couldn't be read)".into()), e))?;
+        if !reply.changes_anything() { return Ok((reply.say, vec![])); }
+        let _guard = lock_drafts().map_err(fatal)?;
+        let now = {
+            let mut g = lock(&self.inner);
+            // stopped or closed meanwhile: its reply changes nothing
+            if !g.enter_run(generation) { return Err(fatal("Stopped.".into())); }
+            // (staged under the lock, so Stop can't fall between the check and the change)
+            let staged = stage_edit(&g.cfg, &draft, &reply);
+            let now = g.cfg.clone();
+            g.leave();
+            staged.map_err(|e| (Some(reply.say.clone()), e))?;
+            now
+        };
+        *changed = true;
+        Ok((reply.say, draft_problems(&now, id, chat)))
+    }
+
     fn send_here(self: &Arc<Self>, g: &mut Inner, text: String, files: Vec<Attachment>) -> Result<(), String> {
+        g.cfg.ensure_agent_connected(&g.sel.agent)?;
         if !g.sent && !g.listed {
             g.listed = true;
             // Agent command discovery can assign a session ID before the first send.
@@ -1203,7 +1543,8 @@ impl Agent {
         let proto = proto_of(&g.cfg, &g.sel.agent);
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         let meta = if names.is_empty() { Value::Null } else { json!({ "files": names }) };
-        let native = g.busy && g.proc.is_some() && command_in(&text).is_none() && matches!(proto, Proto::Pi | Proto::Claude);
+        let native = g.busy && g.proc.is_some() && command_in(&text).is_none()
+            && matches!(proto, Proto::Pi | Proto::Claude) && !pi_compact_pending(g);
         if g.busy && !native {
             let mut meta = meta;
             meta["queued"] = json!(true);
@@ -1223,7 +1564,9 @@ impl Agent {
         if !g.busy {
             g.turn_reply = None;
         }
-        let result = if proto == Proto::OneShot {
+        let result = if crate::widget_workspace::restricted_path(&g.sel.worktree) {
+            Err("The ordinary runner is unavailable in Widget Customize.".into())
+        } else if proto == Proto::OneShot {
             self.run_custom(g, &with_paths(text, files, |_| false))
         } else if let Err(e) = if g.proc.is_none() { self.spawn(g) } else { Ok(()) } {
             Err(e)
@@ -1312,7 +1655,11 @@ impl Agent {
     /// Everything you can type "/" for with the agent you're talking to, as it describes it:
     /// `{name, description, hint, choices?: [{value, name, detail}], current?}`.
     pub fn commands(self: &Arc<Self>) -> Result<Vec<Value>, String> {
-        let proto = { let g = lock(&self.inner); proto_of(&g.cfg, &g.sel.agent) };
+        let proto = {
+            let g = lock(&self.inner);
+            if crate::widget_workspace::restricted_path(&g.sel.worktree) { return Ok(vec![]); }
+            proto_of(&g.cfg, &g.sel.agent)
+        };
         match proto {
             Proto::Pi => self.pi_commands(),
             Proto::Claude => self.claude_commands(),
@@ -1408,9 +1755,9 @@ impl Agent {
         rec["id"] = json!(id);
         write_line(g, &rec)?;
         g.pi_acts.insert(id, format!("{name} {arg}").trim().to_string());
-        // compacting takes a while (it's a summary by the model)
         if name == "compact" {
             g.busy = true;
+            g.compacting = true;
         }
         Ok(())
     }
@@ -1431,6 +1778,10 @@ impl Agent {
         let said = match name {
             "model" => {
                 remember_choice(g, "model", arg);
+                g.reported_model = d["name"].as_str().unwrap_or(arg).to_string();
+                g.context_usage = None;
+                let _ = write_line(g, &json!({ "id": "luna-context", "type": "get_session_stats" }));
+                self.emit_status(g);
                 format!("Pi uses {} from now on.", d["name"].as_str().unwrap_or(arg))
             }
             "thinking" => {
@@ -1438,7 +1789,12 @@ impl Agent {
                 format!("Pi thinks at {arg} from now on.")
             }
             "compact" => {
+                // The pre-compaction reading is now wrong. Show no number for the brief
+                // gap before Pi returns its fresh session stats rather than displaying it
+                // as though compaction did nothing.
+                g.context_usage = None;
                 self.finish_turn(g);
+                let _ = write_line(g, &json!({ "id": "luna-context", "type": "get_session_stats" }));
                 match (d["tokensBefore"].as_u64(), d["estimatedTokensAfter"].as_u64()) {
                     (Some(a), Some(b)) => format!("Compacted the conversation: {} down to about {} tokens.", tokens(a), tokens(b)),
                     _ => "Compacted the conversation.".into(),
@@ -1484,6 +1840,12 @@ impl Agent {
     }
 
     fn interrupt_here(&self, g: &mut Inner) {
+        if g.busy && g.proc.is_none() && crate::widget_workspace::owns(&g.sel.worktree) {
+            self.stop_proc(g);
+            self.push(g, "info", "Stopped. The result won't change the draft.".into(), Value::Null);
+            self.emit_status(g);
+            return;
+        }
         let Some(proto) = g.proc.as_ref().map(|p| p.proto) else { return };
         let rec = match proto {
             Proto::OneShot => {
@@ -1560,7 +1922,7 @@ impl Agent {
         for a in args.iter_mut() {
             *a = a.replace("{prompt}", text);
         }
-        let mut cmd = Command::new(&exe);
+        let mut cmd = limited(&g.cfg, &sel, &exe);
         // plain output, no colours or pagers
         cmd.env("NO_COLOR", "1").env("TERM", "dumb").env("PAGER", "cat");
         let mut child = start_piped(cmd, &args, &sel.worktree).map_err(|e| format!("Couldn't start {}: {e}", def.name))?;
@@ -1659,6 +2021,7 @@ impl Agent {
         }
         let was_busy = g.busy;
         g.busy = false;
+        g.compacting = false;
         g.streaming = None;
         g.turn_reply = None;
         self.expire_permissions(g);
@@ -1670,11 +2033,19 @@ impl Agent {
                 format!("The agent stopped: {detail}")
             };
             self.push(g, "error", msg, Value::Null);
-            if !g.seen() {
-                g.unread = true;
-            }
+        }
+        // Only a stop you were waiting on is news. One that ends while quiet isn't a reply:
+        // its reason is in the chat for when you open it.
+        let news = was_busy && !g.seen();
+        if news {
+            g.unread = true;
+            g.save_chats();
         }
         self.emit_status(g);
+        if news {
+            let speaker = g.cfg.spoken_name(&g.sel.agent);
+            self.tell_chat(json!({ "kind": "finished", "chat": g.cur, "replyAgent": speaker, "preview": "Stopped before finishing." }));
+        }
         self.send_waiting(g);
     }
 
@@ -1716,9 +2087,21 @@ impl Agent {
         let from_subagent = v.get("parent_tool_use_id").map(|p| !p.is_null()).unwrap_or(false);
         match ty {
             "system" => {
+                if !from_subagent {
+                    match v["subtype"].as_str() {
+                        Some("status") if v["status"] == "compacting" => self.set_compacting(g, true),
+                        Some("status") if v.get("status").is_some_and(Value::is_null) => self.set_compacting(g, false),
+                        Some("compact_boundary") => self.set_compacting(g, false),
+                        _ => {}
+                    }
+                }
                 if v.get("subtype").and_then(|s| s.as_str()) == Some("init") {
                     if let Some(id) = v.get("session_id").and_then(|s| s.as_str()) {
                         self.remember_conversation(g, id.to_string());
+                    }
+                    if let Some(model) = v["model"].as_str() {
+                        g.reported_model = model.to_string();
+                        self.emit_status(g);
                     }
                 }
             }
@@ -1740,6 +2123,17 @@ impl Agent {
             "assistant" if !from_subagent => {
                 // the answer to one of its own commands (/context, /usage…) arrives whole
                 let whole = v["message"]["model"] == "<synthetic>";
+                if let Some(model) = v["message"]["model"].as_str().filter(|_| !whole) {
+                    let used = claude_message_tokens(&v["message"]["usage"]);
+                    g.claude_last_usage = used;
+                    if model != g.reported_model {
+                        g.reported_model = model.to_string();
+                        g.context_usage = None;
+                        self.emit_status(g);
+                    } else if let Some(usage) = &mut g.context_usage {
+                        if let Some(used) = used { usage.used = used; }
+                    }
+                }
                 if let Some(blocks) = v["message"]["content"].as_array() {
                     for b in blocks {
                         if whole && b["type"] == "text" {
@@ -1816,6 +2210,12 @@ impl Agent {
                 }
             }
             "result" => {
+                // The final SDK report contains per-model capacity, not current usage.
+                // Combine it only with the latest real message of that model.
+                if let (Some(used), Some(limit)) = (g.claude_last_usage.take(),
+                    v["modelUsage"][&g.reported_model]["contextWindow"].as_u64().filter(|n| *n > 0)) {
+                    g.context_usage = Some(ContextUsage { used, limit });
+                }
                 let is_error = v["is_error"].as_bool().unwrap_or(false);
                 if is_error {
                     let msg = v["result"]
@@ -1851,6 +2251,14 @@ impl Agent {
         }
     }
 
+    fn set_compacting(&self, g: &mut Inner, active: bool) {
+        let active = active && g.busy;
+        if g.compacting != active {
+            g.compacting = active;
+            self.emit_status(g);
+        }
+    }
+
     fn on_pi(&self, g: &mut Inner, v: Value) {
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match ty {
@@ -1862,8 +2270,20 @@ impl Agent {
                     if let Some(f) = v["data"]["sessionFile"].as_str() {
                         self.remember_conversation(g, f.to_string());
                     }
+                    let model = &v["data"]["model"];
+                    let display = model["name"].as_str().map(str::to_owned).unwrap_or_else(|| pi_model_id(model));
+                    if display != g.reported_model {
+                        g.reported_model = display;
+                        self.emit_status(g);
+                    }
+                    if id == "luna-state" {
+                        let _ = write_line(g, &json!({ "id": "luna-context", "type": "get_session_stats" }));
+                    }
                 }
-                if id.starts_with("luna-q-") {
+                if id == "luna-context" {
+                    g.context_usage = ok.then(|| pi_context(&v["data"])).flatten();
+                    self.emit_status(g);
+                } else if id.starts_with("luna-q-") {
                     g.answers.insert(id, v);
                 } else if let Some(act) = g.pi_acts.remove(&id) {
                     self.pi_command_done(g, &act, &v);
@@ -1936,15 +2356,24 @@ impl Agent {
                     }
                 }
             }
+            "compaction_start" | "auto_compaction_start" => self.set_compacting(g, true),
+            "compaction_end" | "auto_compaction_end" => {
+                // /compact stays active until the response to that command, even on failure.
+                if !pi_compact_pending(g) {
+                    g.context_usage = None;
+                    self.set_compacting(g, false);
+                }
+            }
             "auto_retry_end" => {
                 if v["success"].as_bool() == Some(false) {
                     let msg = v["finalError"].as_str().unwrap_or("Pi gave up retrying.").to_string();
                     self.push(g, "error", msg, Value::Null);
                 }
             }
-            "agent_settled" => {
+            "agent_settled" if !pi_compact_pending(g) => {
                 self.expire_questions(g);
                 self.finish_turn(g);
+                let _ = write_line(g, &json!({ "id": "luna-context", "type": "get_session_stats" }));
             }
             "extension_ui_request" => {
                 match v["method"].as_str().unwrap_or("") {
@@ -1973,7 +2402,7 @@ const PI_COMMANDS: &[(&str, &str, &str)] = &[
     ("resume", "", "Resume another session"),
     ("name", "[name]", "Set the session display name, or show the current name when omitted"),
     ("session", "", "Show current session information and statistics"),
-    ("compact", "[instructions]", "Compact the current context, optionally with custom instructions"),
+    ("compact", "[what to preserve — optional]", "Summarize earlier messages to make room; optionally say what the summary must preserve"),
     ("clone", "", "Duplicate the current session at its current position"),
     ("copy", "", "Copy the last assistant message"),
     ("export", "[path]", "Export the session as HTML"),
@@ -2033,6 +2462,7 @@ fn hint_choices(hint: &str) -> Vec<&str> {
 fn pi_model_id(m: &Value) -> String {
     match (m["provider"].as_str(), m["id"].as_str()) {
         (Some(p), Some(id)) => format!("{p}/{id}"),
+        (_, Some(id)) => id.to_string(),
         _ => String::new(),
     }
 }
@@ -2040,6 +2470,14 @@ fn pi_model_id(m: &Value) -> String {
 /// 150000 -> "150k".
 fn tokens(n: u64) -> String {
     if n >= 1000 { format!("{}k", (n + 500) / 1000) } else { n.to_string() }
+}
+
+#[test]
+fn context_usage_requires_agent_reported_used_and_limit() {
+    assert_eq!(pi_context(&json!({"tokens": {"total": 4000}})), None);
+    assert_eq!(pi_context(&json!({"contextUsage": {"tokens": 12, "contextWindow": 0}})), None);
+    assert_eq!(pi_context(&json!({"contextUsage": {"tokens": 12000, "contextWindow": 200000}})),
+        Some(ContextUsage { used: 12000, limit: 200000 }));
 }
 
 /// Pi's /session, in a few lines.
@@ -2050,8 +2488,8 @@ fn session_stats(d: &Value) -> String {
         let cost = d["cost"].as_f64().map(|c| format!(" · ${c:.2}")).unwrap_or_default();
         lines.push(format!("{} tokens{cost}.", tokens(t)));
     }
-    if let (Some(used), Some(window)) = (d["contextUsage"]["tokens"].as_u64(), d["contextUsage"]["contextWindow"].as_u64()) {
-        lines.push(format!("Context: {} of {} used.", tokens(used), tokens(window)));
+    if let Some(ContextUsage { used, limit }) = pi_context(d) {
+        lines.push(format!("Context: {} of {} used.", tokens(used), tokens(limit)));
     }
     lines.join("\n")
 }
@@ -2059,7 +2497,7 @@ fn session_stats(d: &Value) -> String {
 /// The program of an agent you added (one installed since Luna started is found too).
 fn find_program(def: &CustomAgent) -> Result<std::path::PathBuf, String> {
     crate::setup::refresh_path();
-    crate::util::find_command(&def.command).ok_or_else(|| format!("{} isn't installed yet. Install it from Settings › Your agents.", def.name))
+    crate::util::find_command(&def.command).ok_or_else(|| format!("{} isn't installed yet. Add or set it up under Chat with › Agent.", def.name))
 }
 
 /// Luna's agent has (just) written to the conversation it's in.
@@ -2081,27 +2519,59 @@ fn same_conversation(a: &Selection, b: &Selection) -> bool {
         && crate::util::path_key(&a.worktree) == crate::util::path_key(&b.worktree)
 }
 
+/// The last of a Customize chat, for its next request: your messages and the replies.
+fn authoring_talk(items: &[Item]) -> Vec<(bool, String)> {
+    let said: Vec<_> = items.iter().filter(|i| matches!(i.role.as_str(), "user" | "assistant"))
+        .map(|i| (i.role == "user", i.text.chars().take(4000).collect())).collect();
+    said[said.len().saturating_sub(16)..].to_vec()
+}
+
+fn pi_compact_pending(g: &Inner) -> bool {
+    g.compacting && g.pi_acts.values().any(|act| act.split_whitespace().next() == Some("compact"))
+}
+
 fn snapshot(g: &Inner) -> Snapshot {
+    Snapshot { items: g.items.clone(), ..snapshot_without_items(g) }
+}
+
+/// Everything about the chat on screen except its transcript.
+fn snapshot_without_items(g: &Inner) -> Snapshot {
     Snapshot {
         chat: g.cur,
         chats: g.chat_list(),
         selection: g.sel.clone(),
-        items: g.items.clone(),
+        items: Vec::new(),
+        transcript: g.transcript,
+        rev: g.rev,
+        since: None,
+        sent: None,
         busy: g.busy,
+        compacting: g.busy && g.compacting,
         any_working: g.any_working(),
         working_elsewhere: g.working_elsewhere(),
         waiting_elsewhere: g.approval_target().is_some(),
+        transcript_chat: g.transcript_chat,
         running: g.proc.is_some(),
         unread: g.unread,
         agent_name: g.cfg.spoken_name(&g.sel.agent),
+        model: g.reported_model.clone(),
+        context: g.context_usage,
     }
+}
+
+/// An agent's program for a chat, unable to change widget code or Luna's settings: here, in
+/// the project it's working in, or in any other you added.
+fn limited(cfg: &Config, sel: &Selection, exe: &std::path::Path) -> Command {
+    let mut projects = vec![sel.worktree.as_str(), sel.project.as_str()];
+    projects.extend(cfg.extra_projects.iter().map(String::as_str));
+    crate::write_scope::command(exe, &projects)
 }
 
 /// Start an agent's program in the project, talking over pipes, with no console window.
 fn start_piped(mut cmd: Command, args: &[String], cwd: &str) -> std::io::Result<Child> {
     as_plain_process(&mut cmd);
     cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    hide_console(&mut cmd);
+    crate::util::in_background(&mut cmd);
     cmd.spawn()
 }
 
@@ -2275,6 +2745,63 @@ mod outbox_tests {
     }
 
     #[test]
+    fn pi_compaction_is_a_phase_of_the_current_chat_not_a_finished_reply() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let mut g = lock(&a.inner);
+        g.listed = true;
+        g.busy = true;
+        a.on_pi(&mut g, json!({ "type": "compaction_start", "reason": "overflow" }));
+        let s = snapshot(&g);
+        assert!(s.busy && s.compacting && s.chats[0].compacting);
+        a.on_pi(&mut g, json!({ "type": "compaction_end", "willRetry": true }));
+        assert!(g.busy && !g.compacting && !g.unread);
+
+        // Manual command pending: the preceding abort can settle, but the command hasn't.
+        g.pi_acts.insert("manual".into(), "compact keep the plan".into());
+        g.compacting = true;
+        a.on_pi(&mut g, json!({ "type": "agent_settled", "aborted": true }));
+        a.on_pi(&mut g, json!({ "type": "compaction_end", "reason": "manual", "aborted": true }));
+        assert!(g.busy && g.compacting);
+        a.on_pi(&mut g, json!({ "type": "response", "id": "manual", "command": "compact",
+            "success": false, "error": "Compaction cancelled" }));
+        assert!(!g.busy && !g.compacting && !g.unread);
+        assert_eq!(g.items.last().unwrap().role, "error");
+
+        g.busy = true;
+        a.on_pi(&mut g, json!({ "type": "auto_compaction_start" }));
+        assert!(g.compacting);
+        a.stop_proc(&mut g);
+        assert!(!g.busy && !g.compacting);
+    }
+
+    #[test]
+    fn claude_only_reports_compaction_for_a_running_main_chat() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let mut g = lock(&a.inner);
+        let start = json!({ "type": "system", "subtype": "status", "status": "compacting" });
+        a.on_claude(&mut g, start.clone());
+        assert!(!g.compacting);
+        g.busy = true;
+        let mut child = start.clone();
+        child["parent_tool_use_id"] = json!("child");
+        a.on_claude(&mut g, child);
+        assert!(!g.compacting);
+
+        a.on_claude(&mut g, start.clone());
+        assert!(g.compacting);
+        a.on_claude(&mut g, json!({ "type": "system", "subtype": "compact_boundary" }));
+        assert!(g.busy && !g.compacting);
+        a.on_claude(&mut g, start.clone());
+        a.on_claude(&mut g, json!({ "type": "system", "subtype": "status", "status": null }));
+        assert!(g.busy && !g.compacting);
+        a.on_claude(&mut g, start);
+        a.finish_turn(&mut g);
+        assert!(!g.busy && !g.compacting);
+    }
+
+    #[test]
     fn waiting_for_an_answer_is_not_an_unread_reply() {
         let _config = isolate_config();
         let a = Agent::new(Box::new(|_, _| {}), Config::default());
@@ -2409,6 +2936,90 @@ mod outbox_tests {
     }
 
     #[test]
+    fn widget_chat_cannot_use_the_ordinary_runner_or_an_unsupported_connection() {
+        let _config = isolate_config();
+        let id = "w-000000000000000000000024";
+        let path = crate::widget_workspace::root().join(id).to_string_lossy().into_owned();
+        let agent = Agent::new(Box::new(|_, _| {}), Config {
+            custom_agents: vec![CustomAgent { id: "other".into(), name: "Other".into(), command: "other".into(), args: String::new() }],
+            shortcuts: vec![crate::config::Shortcut { workspace: Some(id.into()), ..Default::default() }],
+            ..Config::default()
+        });
+        let selected = agent.select(Selection { project: path.clone(), worktree: path, agent: "custom:other".into(), ..Default::default() });
+        assert!(agent.commands().unwrap().is_empty());
+        assert!(agent.send_in(Some(selected.chat), "Edit this label".into(), vec![]).unwrap_err().contains("Pi and Claude Code"));
+        let mut g = lock(&agent.inner);
+        assert!(agent.spawn(&mut g).unwrap_err().contains("ordinary runner is unavailable"));
+        assert!(g.proc.is_none());
+        assert!(!g.busy);
+        assert!(g.items.is_empty());
+    }
+
+    #[test]
+    fn chats_of_a_deleted_widget_or_draft_are_not_restored_and_close_when_it_goes() {
+        let _config = isolate_config();
+        let root = std::env::temp_dir().join(format!("luna-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::env::set_var("LUNA_WIDGET_WORKSPACES", &root);
+        let (owned, gone) = ("w-000000000000000000000021", "w-000000000000000000000022");
+        for id in [owned, gone] { std::fs::create_dir_all(root.join(id)).unwrap(); }
+        let at = |id: &str, c: &str| Selection { project: root.join(id).to_string_lossy().into(), worktree: root.join(id).to_string_lossy().into(),
+            agent: "pi".into(), conversation: c.into() };
+        let home = Selection { project: "p".into(), worktree: "w".into(), agent: "pi".into(), conversation: "home".into() };
+        let widget = crate::config::Shortcut { name: "To-do".into(), target: "To-do.md".into(), kind: "todo".into(), workspace: Some(owned.into()), ..Default::default() };
+        let cfg = Config {
+            last: home.clone(),
+            shortcuts: vec![widget],
+            open_chats: [(home.clone(), "home"), (at(owned, "c1"), "customize"), (at(gone, "c2"), "deleted draft")]
+                .into_iter().map(|(selection, title)| SavedOpenChat { selection, title: title.into(), unread: true }).collect(),
+            ..Config::default()
+        };
+        let a = Agent::new(Box::new(|_, _| {}), cfg);
+        let titles = |a: &SharedAgent| {
+            let mut t = lock(&a.inner).saved_open_chats().into_iter().map(|c| c.title).collect::<Vec<_>>();
+            t.sort();
+            t
+        };
+        assert_eq!(titles(&a), ["customize", "home"], "a deleted draft's chat isn't restored");
+        // The widget is deleted: its chat closes too.
+        lock(&a.inner).cfg.shortcuts.clear();
+        a.close_orphaned_chats();
+        assert_eq!(titles(&a), ["home"]);
+        std::env::remove_var("LUNA_WIDGET_WORKSPACES");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_reply_excludes_archives_but_keeps_unread_for_restore_without_badging_main_chat() {
+        let _config = isolate_config();
+        let id = "w-000000000000000000000023";
+        let path = crate::widget_workspace::root().join(id).to_string_lossy().into_owned();
+        let sel = Selection { project: path.clone(), worktree: path, agent: "pi".into(), conversation: "widget-reply".into() };
+        let widget = crate::config::Shortcut { workspace: Some(id.into()), ..Default::default() };
+        let agent = Agent::new(Box::new(|_, _| {}), Config {
+            last: sel.clone(), // a stale startup selection must not send Main Chat into a widget
+            archived_shortcuts: vec![widget.clone()],
+            open_chats: vec![SavedOpenChat { selection: sel, title: "Widget reply".into(), unread: true }],
+            ..Config::default()
+        });
+        let desktop = || {
+            let snap = agent.snapshot();
+            assert!(snap.chats[0].unread, "archiving isn't a read receipt");
+            crate::luna_view(&json!({ "kind": "reset", "snapshot": snap }))["snapshot"].clone()
+        };
+        assert!(!crate::widget_workspace::owns(&agent.snapshot().selection.worktree));
+        assert_eq!(desktop()["unread"], false, "no desktop pill for an unopenable reply");
+        {
+            let mut g = lock(&agent.inner);
+            g.cfg.archived_shortcuts.clear();
+            g.cfg.shortcuts.push(widget);
+        }
+        let shown = desktop();
+        assert_eq!(shown["unread"], true, "restore brings the desktop reply back");
+        assert_eq!(shown["mainAttention"], false, "a widget reply never badges Main Chat");
+    }
+
+    #[test]
     fn switching_agents_resumes_the_last_visited_chat_in_the_same_worktree() {
         let _config = isolate_config();
         let a = Agent::new(Box::new(|_, _| {}), Config::default());
@@ -2494,8 +3105,8 @@ mod outbox_tests {
             other
         };
         let shown = a.snapshot().chat;
-        assert!(a.show_chat_for(other, true, || true).is_err());
-        assert!(a.show_chat_for(other + 1, true, || true).is_err());
+        assert!(a.show_chat_for(other, true, vec![], || true).is_err());
+        assert!(a.show_chat_for(other + 1, true, vec![], || true).is_err());
         assert_eq!(a.snapshot().chat, shown);
     }
 
@@ -2506,9 +3117,81 @@ mod outbox_tests {
         let sel = Selection { agent: "pi".into(), worktree: "w".into(), ..Default::default() };
         let target = a.select(Selection { conversation: "first".into(), ..sel.clone() });
         let current = a.select(Selection { conversation: "second".into(), ..sel });
-        assert!(a.show_chat_for(target.chat, true, || false).is_err());
+        assert!(a.show_chat_for(target.chat, true, vec![], || false).is_err());
         assert_eq!(a.snapshot().chat, current.chat);
-        assert_eq!(a.show_chat_for(target.chat, true, || true).unwrap().chat, target.chat);
+        assert_eq!(a.show_chat_for(target.chat, true, vec![], || true).unwrap().chat, target.chat);
+    }
+
+    #[test]
+    fn a_notice_for_the_chat_on_screen_does_not_resend_its_transcript() {
+        let _config = isolate_config();
+        let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = got.clone();
+        let a = Agent::new(Box::new(move |_, v| sink.lock().unwrap().push(v)), Config::default());
+        let sel = Selection { agent: "pi".into(), worktree: "w".into(), ..Default::default() };
+        let other = a.select(Selection { conversation: "first".into(), ..sel.clone() });
+        let here = a.select(Selection { conversation: "second".into(), ..sel });
+        {
+            let mut g = lock(&a.inner);
+            a.append_assistant(&mut g, "Already on screen");
+        }
+        got.lock().unwrap().clear();
+        let snap = a.show_chat_for(here.chat, true, vec![], || true).unwrap();
+        assert_eq!(snap.chat, here.chat);
+        assert!(snap.items.is_empty(), "the page already has this transcript");
+        let resets = |got: &Arc<Mutex<Vec<Value>>>| got.lock().unwrap().iter().filter(|v| v["kind"] == "reset").count();
+        assert_eq!(resets(&got), 0, "no reset re-renders the chat on screen");
+        // Switching to a different chat still sends that chat whole.
+        let switched = a.show_chat_for(other.chat, true, vec![], || true).unwrap();
+        assert_eq!(switched.chat, other.chat);
+        assert_eq!(resets(&got), 1);
+    }
+
+    #[test]
+    fn switching_back_to_a_chat_sends_only_what_changed_in_it() {
+        let _config = isolate_config();
+        let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = got.clone();
+        let a = Agent::new(Box::new(move |_, v| if v["kind"] == "reset" { sink.lock().unwrap().push(v) }), Config::default());
+        let sel = |c: &str| Selection { agent: "pi".into(), worktree: "w".into(), conversation: c.into(), ..Default::default() };
+        let last = || got.lock().unwrap().last().unwrap()["snapshot"].clone();
+        let texts = |s: &Value| s["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let first = a.select(sel("first"));
+        let old = {
+            let mut g = lock(&a.inner);
+            a.push(&mut g, "user", "One".into(), Value::Null);
+            a.push(&mut g, "tool", "Two".into(), Value::Null)
+        };
+        let seen = a.snapshot();
+        assert_eq!((seen.items.len(), seen.sent, seen.since), (2, None, None));
+        let have = Have { chat: first.chat, transcript: seen.transcript, rev: seen.rev };
+        let away = a.select_for_page(sel("second"), false, vec![have]);
+        assert!(away.items.is_empty() && away.sent == Some(true), "the transcript goes once, as the event");
+        assert_eq!(last()["since"], Value::Null, "the page has nothing of this one");
+        // it carries on meanwhile: a line changes, a reply begins
+        {
+            let mut g = lock(&a.inner);
+            assert!(g.enter(Some(first.chat)));
+            a.update(&mut g, old, |i| i.text = "Two, done".into());
+            a.append_assistant(&mut g, "Hel");
+            a.append_assistant(&mut g, "lo");
+            g.leave();
+        }
+        a.show_chat_for(first.chat, false, vec![have], || true).unwrap();
+        assert_eq!((texts(&last()), last()["since"].as_u64()), (vec!["Two, done".to_string(), "Hello".into()], Some(have.rev)));
+        // nothing new: nothing sent
+        let now = a.snapshot();
+        a.select_for_page(sel("second"), false, vec![]);
+        a.show_chat_for(first.chat, false, vec![Have { rev: now.rev, ..have }], || true).unwrap();
+        assert!(texts(&last()).is_empty() && last()["since"].is_u64());
+        // a page that never had it, or had it before it was loaded afresh, gets it all
+        for have in [vec![], vec![Have { transcript: 0, ..have }], vec![Have { rev: now.rev + 50, ..have }]] {
+            a.select_for_page(sel("second"), false, vec![]);
+            a.show_chat_for(first.chat, false, have, || true).unwrap();
+            assert_eq!((texts(&last()).len(), &last()["since"]), (3, &Value::Null));
+        }
+        // and what a chat no longer on screen says never goes with `have` from an old answer
+        assert!(lock(&a.inner).have.is_empty());
     }
 
     #[test]
@@ -2518,6 +3201,7 @@ mod outbox_tests {
         let a = Agent::new(Box::new(move |_, v| sink.lock().unwrap().push(v)), Config::default());
         {
             let mut g = lock(&a.inner);
+            g.chat_open = true; // (in view: sent a frame later, not a quarter of a second)
             a.append_assistant(&mut g, "Hel"); // the reply's first words make its bubble
             for w in ["lo", ", ", "there", "!"] {
                 a.append_assistant(&mut g, w);

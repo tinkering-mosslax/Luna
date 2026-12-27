@@ -17,6 +17,9 @@
 //!   (only her list open, or being held, gives you a moment's peace);
 //! - when it's time, says so, and shows "Due" over her head until it's done.
 //!
+//! "Due" is the widget's to say, if it can: a kind with `bubble` and a background page you
+//! allowed sets it itself (see widget_bubble.rs). Luna says it for any other checklist.
+//!
 //! Her "Due" bubble, or Luna herself while she's frantic, opens the list it's on.
 //!
 //! A to-do without a time has no moment to be minded at, so Luna minds the day instead:
@@ -341,7 +344,7 @@ enum Stage {
 }
 
 /// What Luna does about your to-dos now: what to say, what's due (the bubble it's on, and
-/// the words for her "Due" bubble), and whether to be frantic (something with a time is
+/// the words for "Due"), and whether to be frantic (something with a time is
 /// ten minutes off or past, and not done).
 #[derive(Debug, Default, PartialEq)]
 pub struct Minded {
@@ -370,21 +373,12 @@ impl Minder {
     /// What to do now about these to-dos (each with its bubble).
     pub fn check(&mut self, list: &[(usize, Due)], now: NaiveDateTime) -> Minded {
         let (mut say, mut frantic) = (vec![], false);
-        let mut due: Option<(NaiveDateTime, usize, String)> = None;
         let mut seen = vec![];
         for (bubble, d) in list {
             let key = format!("{bubble}|{}|{}", d.text, d.at);
             seen.push(key.clone());
             let Some(stage) = stage_of(d, now) else { continue };
             frantic |= !d.all_day && stage >= Stage::Hurry;
-            if stage >= Stage::Hurry && due.as_ref().map(|x| d.at < x.0).unwrap_or(true) {
-                let words = if now >= d.at {
-                    if d.all_day { format!("{} was due {}", d.text, d.at.format("%a %-d %b")) } else { format!("{} was due at {}", d.text, clock(d.at)) }
-                } else {
-                    format!("{}, due at {}", d.text, clock(d.at))
-                };
-                due = Some((d.at, *bubble, words));
-            }
             if self.told.get(&key).is_some_and(|t| *t >= stage) {
                 continue;
             }
@@ -404,8 +398,20 @@ impl Minder {
         }
         // done or gone: forgotten
         self.told.retain(|k, _| seen.contains(k));
-        Minded { say, due: due.map(|(_, b, w)| (b, w)), frantic }
+        Minded { say, due: first_due(list, now), frantic }
     }
+}
+
+/// The to-do that has been due longest (or nearly is): the bubble it's on, and the words.
+fn first_due(list: &[(usize, Due)], now: NaiveDateTime) -> Option<(usize, String)> {
+    let (bubble, d) = list.iter().filter(|(_, d)| stage_of(d, now) >= Some(Stage::Hurry)).min_by_key(|(_, d)| d.at)?;
+    Some((*bubble, if now < d.at {
+        format!("{}, due at {}", d.text, clock(d.at))
+    } else if d.all_day {
+        format!("{} was due {}", d.text, d.at.format("%a %-d %b"))
+    } else {
+        format!("{} was due at {}", d.text, clock(d.at))
+    }))
 }
 
 fn stage_of(d: &Due, now: NaiveDateTime) -> Option<Stage> {
@@ -499,7 +505,10 @@ pub fn start(app: &AppHandle) {
 pub fn check(app: &AppHandle) {
     use tauri::Manager;
     let Some(n) = crate::native_cat(app) else { return };
-    let shortcuts = app.state::<crate::SharedAgent>().inner.lock().map(|g| g.cfg.shortcuts.clone()).unwrap_or_default();
+    let (shortcuts, running) = app.state::<crate::SharedAgent>().inner.lock()
+        .map(|g| (g.cfg.shortcuts.clone(), g.cfg.widget_background.clone())).unwrap_or_default();
+    // the lists whose own widget says "Due"
+    let mut own = vec![];
     let now = chrono::Local::now().naive_local();
     // each list: its times, and how many are left on it (shown on her menu bubble)
     let mut list: Vec<(usize, Due)> = vec![];
@@ -510,6 +519,7 @@ pub fn check(app: &AppHandle) {
         let Some(kind) = crate::kinds::find(&sc.kind).filter(|k| k.reminders == "checklist") else { continue };
         let text = today(std::path::Path::new(sc.target.trim().trim_matches('"'))).map(|f| f.text).unwrap_or_default();
         let l = left(if sc.name.is_empty() { &kind.name } else { &sc.name }, &text, now.date());
+        if kind.bubble && running.contains(&kind.id) && crate::kinds::background_page(&kind).is_some() { own.push(k); }
         counts[k] = l.all;
         lists.push(l);
         for_today.extend(untimed_today(&text, now.date()));
@@ -525,7 +535,11 @@ pub fn check(app: &AppHandle) {
         minded
     };
     *DUE.lock().unwrap_or_else(|e| e.into_inner()) = minded.due.as_ref().map(|d| d.0);
-    n.set_due(minded.due.map(|d| d.1));
+    list.retain(|(k, _)| !own.contains(k));
+    crate::widget_bubble::set_due(app, first_due(&list, now).map(|(k, mut words)| {
+        if words.chars().count() > 120 { words = words.chars().take(119).chain(['…']).collect(); }
+        ((shortcuts[k].kind.clone(), shortcuts[k].target.clone()), words)
+    }));
     // frantic until it's done (checked again the moment a list changes: see widget_write)
     n.set_frantic(minded.frantic);
     for words in minded.say {
@@ -537,7 +551,7 @@ pub fn check(app: &AppHandle) {
 #[cfg(not(windows))]
 pub fn check(_: &AppHandle) {}
 
-/// Her "Due" bubble (or Luna, frantic) clicked: the list it's on.
+/// Luna, frantic, was clicked: the list it's on.
 pub fn open_due(app: &AppHandle) {
     let due = *DUE.lock().unwrap_or_else(|e| e.into_inner());
     let _ = crate::open_bubble(app, &due.map(|k| format!("widget:{k}")).unwrap_or_else(|| "chat".into()));

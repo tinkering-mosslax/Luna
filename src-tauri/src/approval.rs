@@ -132,6 +132,13 @@ fn update_presence(app: &AppHandle, open: bool) {
     let _ = app.emit_to("chat", "approval-active", open);
 }
 
+/// Its window is loading, or a review is open, opening or closing.
+pub(crate) fn busy() -> bool {
+    #[cfg(windows)]
+    if matches!(*guard(&WARMUP), Warmup::Loading(_) | Warmup::Recovering(_)) { return true; }
+    guard(&PANEL).is_some()
+}
+
 pub(crate) fn active_id() -> Option<u64> {
     guard(&PANEL).as_ref().filter(|p| !p.hiding).map(|p| p.id)
 }
@@ -237,6 +244,7 @@ fn open(app: &AppHandle, request: OpenRequest) -> R<()> {
     *guard(&PANEL) = Some(Panel { id, chat, hiding: false, pill_up, opened_at, source, trigger, layout: None, placed: None });
     update_presence(app, true);
     if let Some(w) = existing {
+        crate::pages::wake(w.as_ref());
         if let Err(e) = w.emit("approval-reopen", &start) {
             let _ = w.close();
             *guard(&PANEL) = None;
@@ -271,6 +279,7 @@ fn build_window(app: &AppHandle, init: String, width: f64) -> R<WebviewWindow> {
         builder = builder.position(x as f64 / scale, y as f64 / scale);
     }
     let w = builder.build().map_err(|e| e.to_string())?;
+    bubble::without_native_frame(&w);
     let app = app.clone();
     w.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
@@ -430,15 +439,19 @@ pub(crate) fn approval_show(app: AppHandle, window: WebviewWindow, id: u64) -> R
         return Err("Nothing is waiting for approval.".into());
     }
     #[cfg(windows)]
-    if let (Some(n), Some(layout)) = (native_cat(&app), guard(&PANEL).as_ref().and_then(|p| p.layout)) {
-        n.set_approval_side(layout.up);
+    {
+        let layout = guard(&PANEL).as_ref().and_then(|p| p.layout); // (the lock ends here)
+        if let (Some(n), Some(layout)) = (native_cat(&app), layout) {
+            n.set_approval_side(layout.up);
+        }
     }
     window.show().map_err(|e| e.to_string())?;
+    PANELS.nudge();
     #[cfg(windows)]
     if let Some(c) = util::cursor_pos() {
         let _ = window.set_ignore_cursor_events(!on_panel(&window, c));
     }
-    let _ = window.set_focus();
+    focus_bubble_input(&window);
     let timing = guard(&PANEL).as_ref().map(|p| (p.opened_at, p.source));
     if let Some((opened_at, source)) = timing {
         util::log(&format!("approval window shown ({source}): {} ms from native open request", opened_at.elapsed().as_millis()));

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widget-menu",
+  "description": "The desktop widget menu can choose or dismiss its one pending action.",
+  "windows": ["widget-menu-*"],
+  "permissions": ["allow-choose-widget-menu"]
+}

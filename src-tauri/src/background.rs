@@ -1,8 +1,8 @@
 //! Widgets' background pages. A widget may name a page of its own (`background` in
 //! kind.json) that keeps working while Luna runs: a scores widget checking scores, say.
-//! It runs only for a widget whose bubble is on Luna, once you allowed it together with
-//! the sites it may contact (Settings: **Allow and add**, or **Allow** on its card).
-//! Revoking those sites, removing the bubble or deleting the widget stops it.
+//! It runs only for a widget whose bubble is on Luna, once you allowed it, together with
+//! any sites it may contact (Settings: **Allow and add**, or **Allow** on its card).
+//! Taking that back, removing the bubble or deleting the widget stops it.
 //!
 //! Luna holds every such page in one hidden window (`worker`, ui/worker.html), each in a
 //! sealed frame with her kit, as a bubble's page is. Every few seconds she tells that window
@@ -10,7 +10,8 @@
 //! window's slowed timers never hold them up. A page may do only what its bubble's page may
 //! (its file and preferences) plus, from here: contact its allowed sites, keep pictures and
 //! data in its own cache beside the widget (served as its own files, and kept through
-//! updates), and leave desktop notices for its bubble (with `desktopNotices`).
+//! updates), leave desktop notices for its bubble (with `desktopNotices`) and put messages
+//! over Luna's head (with `bubble`: see widget_bubble.rs).
 
 use crate::agent::{lock, SharedAgent};
 use crate::config::Config;
@@ -38,7 +39,7 @@ pub(crate) struct Job {
 }
 
 /// The pages that may run now: a widget's, for its bubble on Luna (not one taken off her),
-/// once you allowed it and at least one of its sites.
+/// once you allowed it and, if it names any, at least one of its sites.
 pub(crate) fn jobs(cfg: &Config) -> Vec<Job> {
     jobs_with(cfg, kinds::find)
 }
@@ -51,9 +52,10 @@ fn jobs_with(cfg: &Config, find: impl Fn(&str) -> Option<kinds::Kind>) -> Vec<Jo
         }
         let Some(k) = find(&s.kind) else { continue };
         let Some(page) = kinds::background_page(&k) else { continue };
-        let Some(granted) = cfg.widget_grants.get(&s.kind) else { continue };
-        let hosts: Vec<_> = kinds::network_hosts(&k).into_iter().filter(|h| granted.contains(h)).collect();
-        if kinds::needs_newer(&k).is_some() || hosts.is_empty() {
+        let asked = kinds::network_hosts(&k);
+        let granted = cfg.widget_grants.get(&s.kind).map(Vec::as_slice).unwrap_or_default();
+        let hosts: Vec<_> = asked.iter().filter(|h| granted.contains(h)).cloned().collect();
+        if kinds::needs_newer(&k).is_some() || (hosts.is_empty() && !asked.is_empty()) {
             continue;
         }
         // (its version in the address: an update starts the new page afresh)
@@ -89,6 +91,7 @@ pub(crate) fn check_shared_access(window: &Window, app: &AppHandle, kind: &str, 
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
+        // (the page that's off screen from the start rests with the others: see pages.rs)
         let mut built_at: Option<std::time::Instant> = None;
         loop {
             let jobs = current(&app);
@@ -120,6 +123,7 @@ pub fn start(app: &AppHandle) {
                 }
                 (None, true) => {}
             }
+            crate::pages::tidy(&app);
             std::thread::sleep(TICK);
         }
     });
@@ -203,7 +207,7 @@ mod tests {
         let mut kind: kinds::Kind = serde_json::from_str(r#"{"name":"Scores","version":3,"background":"worker.html","network":["api.example.com"],"desktopNotices":true}"#).unwrap();
         kind.id = "scores".into();
         let jobs = |cfg: &Config| jobs_with(cfg, |id| (id == "scores").then(|| kind.clone()));
-        let sc = Shortcut { name: "Scores".into(), target: "C:/Scores.json".into(), kind: "scores".into() };
+        let sc = Shortcut { name: "Scores".into(), target: "C:/Scores.json".into(), kind: "scores".into(), ..Default::default() };
         let mut cfg = Config { shortcuts: vec![sc.clone()], ..Default::default() };
         assert!(jobs(&cfg).is_empty(), "not allowed yet");
         cfg.widget_grants.insert("scores".into(), vec!["api.example.com".into(), "stale.example.com".into()]);
@@ -221,10 +225,17 @@ mod tests {
     }
 
     #[test]
-    fn a_background_page_needs_a_page_and_a_site() {
+    fn a_background_page_needs_a_page_but_not_a_site() {
         let k = |bg: &str, net: &[&str]| kinds::Kind { background: bg.into(), network: net.iter().map(|s| s.to_string()).collect(), ..Default::default() };
         assert_eq!(kinds::background_page(&k("worker.html", &["a.example.com"])).as_deref(), Some("worker.html"));
-        assert!(kinds::background_page(&k("worker.html", &[])).is_none());
+        assert!(kinds::background_page(&k("worker.html", &[])).is_some());
+        let sc = Shortcut { name: "List".into(), target: "C:/List.md".into(), kind: "list".into(), ..Default::default() };
+        let mut cfg = Config { shortcuts: vec![sc], ..Default::default() };
+        let offline = kinds::Kind { id: "list".into(), ..k("worker.html", &[]) };
+        let runs = |cfg: &Config| jobs_with(cfg, |_| Some(offline.clone())).len();
+        assert_eq!(runs(&cfg), 0, "it still has to be allowed");
+        cfg.widget_background.push("list".into());
+        assert_eq!(runs(&cfg), 1);
         for bad in ["", "worker.js", "../worker.html", ".worker.html", "C:/worker.html"] {
             assert!(kinds::background_page(&k(bad, &["a.example.com"])).is_none(), "{bad}");
         }

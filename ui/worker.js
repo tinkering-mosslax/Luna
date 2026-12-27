@@ -58,6 +58,9 @@
       case "notify":
         answer(invoke("background_notify", { ...key, notices: m.data }));
         break;
+      case "bubble":
+        answer(invoke("widget_bubble", { ...key, op: String(d.op), message: d.message ?? null, id: d.id == null ? null : String(d.id) }));
+        break;
       case "error":
         invoke("widget_error", { ...key, message: String(m.data).slice(0, 300) }).catch(() => {});
         break;

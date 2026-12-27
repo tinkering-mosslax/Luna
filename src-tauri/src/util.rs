@@ -4,6 +4,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// For an agent and everything it starts: no console window, and a step behind whatever you're
+/// using (starting one, or its builds, never slows the app in front). Children inherit it.
+pub fn in_background(cmd: &mut Command) {
+    hide_console(cmd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
 /// Stop child processes from flashing a console window on Windows.
 pub fn hide_console(cmd: &mut Command) {
     #[cfg(windows)]
@@ -172,6 +185,46 @@ pub fn user_idle_secs() -> f64 {
     {
         0.0
     }
+}
+
+/// Something for a thread to wait on when it has nothing to watch, instead of looking again and
+/// again: `nudge` lets every waiting thread look at once.
+pub(crate) struct Nudge(std::sync::Mutex<u64>, std::sync::Condvar);
+
+impl Nudge {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::Mutex::new(0), std::sync::Condvar::new())
+    }
+
+    pub(crate) fn nudge(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.1.notify_all();
+    }
+
+    /// Until a nudge since `seen` (one that came before the wait counts), or `longest`.
+    pub(crate) fn wait(&self, seen: &mut u64, longest: std::time::Duration) {
+        let count = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, _) = self.1.wait_timeout_while(count, longest, |n| *n == *seen).unwrap_or_else(|e| e.into_inner());
+        *seen = *count;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_nudge_is_never_missed_and_ends_a_wait_at_once() {
+    static N: Nudge = Nudge::new();
+    let long = std::time::Duration::from_secs(20);
+    let (started, mut seen) = (std::time::Instant::now(), 0);
+    N.nudge();
+    N.wait(&mut seen, long); // (it came before the wait)
+    let other = std::thread::spawn(move || { let mut seen = 1; N.wait(&mut seen, long); });
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    N.nudge();
+    other.join().unwrap();
+    assert!(started.elapsed() < long / 2);
+    N.wait(&mut seen, std::time::Duration::from_millis(1)); // the second one
+    N.wait(&mut seen, std::time::Duration::from_millis(1)); // and nothing new
+    assert_eq!(seen, 2);
 }
 
 /// A full-screen app, game or presentation is running: Luna keeps quiet.
@@ -411,11 +464,11 @@ pub fn system_scale() -> f64 {
     1.0
 }
 
-/// Append a line to Luna's log (%APPDATA%\luna\luna.log), kept small. For start-up
-/// problems that would otherwise leave no trace (Luna has no console).
+/// Append a line to Luna's log (%APPDATA%\luna\luna.log, or the isolated profile's), kept
+/// small. For start-up problems that would otherwise leave no trace (Luna has no console).
 pub fn log(msg: &str) {
     use std::io::Write;
-    let Some(dir) = dirs::config_dir().map(|d| d.join("luna")) else { return };
+    let Some(dir) = crate::config::config_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("luna.log");
     if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {

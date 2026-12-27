@@ -43,13 +43,20 @@ can turn that off in the tray menu).
 | To | Do |
 |---|---|
 | Open her bubbles | Rest the pointer on Luna, or click her: **Chat**, **Settings** and any you added pop out around her |
-| Go straight to the chat | **Ctrl+Alt+L** |
+| Call Luna beside the pointer, without opening a panel | **Ctrl+Alt+L** by default, or enable **Draw a circle to summon** in **Settings → Luna** |
+| Call Luna without typing (opt in under **Settings → Luna**) | Move the pointer side to side in four quick sweeps, without holding a mouse button |
 | Go back | **‹ Back**, or **Esc**: one step at a time, back to Luna |
-| Tuck everything away | Click anywhere else (clicking Luna keeps the chat open), or **Ctrl+Alt+L** |
+| Tuck everything away | Click anywhere else (clicking Luna keeps the chat open) |
 | Rearrange her bubbles | Hold one and drag it; the order is kept |
 | Resize a bubble | Drag its far edge or its sides; double-click an edge for its own size again |
 
 ## Luna herself
+
+If a game takes exclusive fullscreen on Luna's monitor, she puts her laptop away and
+hops in from the edge of the nearest available monitor, or fades in with Reduced Motion.
+She stays there until you move or summon her. With only one usable monitor she steps aside and returns to the same spot when Windows
+can draw her again. Agent work keeps running either way. Borderless games don't move
+her; use Borderless if you want Luna on the same screen as the game.
 
 - **She lives on your screen.** She roams the whole screen and across monitors, hops
   onto the window you're using and rides along when you move it, and naps after a while.
@@ -63,13 +70,13 @@ can turn that off in the tray menu).
   to stretch or drink water. Each kind of chatter has its own switch in Settings.
 - **She gets to work.** While any chat's agent is working, she flips open a little laptop
   and types, whether her chat is open or not. The working dots stay clickable
-  alongside her shortcuts and when another chat is open, unless a higher-priority
-  notice needs the spot. They skip the chat you're looking at and open the most
-  recently visited chat that's still working elsewhere. If only the chat you're
-  looking at is working, the dots stay hidden.
+  alongside her shortcuts, unless a higher-priority notice needs the spot, and open the most
+  recently visited chat that's still working, a widget's chat included.
 - **She shows what's going on.** Breathing dots while your agent works, then a small
   **Reply** or **Review request** pill above her. A timed **Reply** opens the chat that just
-  finished; point at it for a short preview. The bubble eases into the new size when
+  finished; point at it for a short preview. The dots, both
+  pills and widgets' messages stay while you use a widget, Settings or another chat, on Luna's
+  free side. The bubble eases into the new size when
   its status changes, unless Windows animations are off. **Review request** takes priority
   until the waiting questions or approvals are handled. Answering one doesn't count
   as a reply. If the agent has nothing to say when it finishes, no Reply appears.
@@ -77,6 +84,9 @@ can turn that off in the tray menu).
   After the timed notice, **Reply** opens a single unread chat directly; **2 replies**
   (or more) opens an unread-chat list so you can choose. The dot on her ordinary
   **Chat** shortcut signals attention but doesn't change where Chat opens.
+- **Your widgets can speak up.** A widget can keep a short message of its own over her
+  head, such as the To-do list's **Due**. It stays when you point at her, and opens its
+  widget when clicked. Requests for your OK, replies and the working dots come first.
 - **She says goodbye.** When you quit, a little bed appears beside her and she curls up in
   it and falls asleep.
 
@@ -88,21 +98,40 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
 - **Agents, projects, conversations.** The chip at the top opens **Chat with**: choose the
   agent, then **Project → Worktree → Conversation**. Switching agents returns you to
   that agent's most recently viewed open conversation in this worktree, if it has
-  one. Choose **New Conversation** to start fresh. A conversation is titled by the name you gave it (`/name` or `/rename`), otherwise by a short title Luna has the agent write as soon as you send the first message, otherwise by the first thing you said. This works for every agent that keeps conversations, including ones you add. The agent you are chatting with writes it, on its current default model (or the model you chose in the chat), in a throwaway request that saves nothing. If it can't (no tokens left, not signed in, too slow), Luna tries Claude Code and then Pi if they are installed, and otherwise keeps your first message. The titles are saved in `%APPDATA%\luna\titles.json`. The same order applies to an added agent: a title it reports that is not just your first words counts as a name you gave and is shown; otherwise Luna's title is. A compaction summary is never a title. Search finds conversations by title or by what was said,
-  across every agent and project. **Add a project** adds any folder. The trash icon in the
+  one. Choose **New Conversation** to start fresh. A conversation is titled by the name you gave it (`/name` or `/rename`), otherwise by a short title Luna has the agent write as soon as you send the first message, otherwise by the first thing you said. This works for every agent that keeps conversations, including ones you add. The agent you are chatting with writes it, on its current default model (or the model you chose in the chat), in a throwaway request that saves nothing. If it can't (no tokens left, not signed in, too slow), Luna tries Claude Code and then Pi if they are installed, and otherwise keeps your first message. The titles are saved in `%APPDATA%\luna\titles.json`. The same order applies to an added agent: a title it reports that is not just your first words counts as a name you gave and is shown; otherwise Luna's title is. A compaction summary is never a title. The **Conversation** dropdown searches only saved titles, including other projects and agents. **Add a project** adds any folder. The trash icon in the
   **Project** dropdown removes it from Luna without deleting the folder or its chats.
   What Claude Code may do without asking is chosen here too.
-- **Open chats.** The list is always visible in the picker. Pi and Claude Code chats
+- **Open chats.** These are the conversations currently kept open in this place.
+  Removing one from this list is not deleting its saved history. **Chats** in Customize
+  finds saved conversations for that widget; **+ → Chats** finds unfinished New Widget
+  conversations. Main Chat and each widget have separate chat lists and unread dots.
+  If a widget replies while its chat is closed, use Luna's desktop **Reply** (or **N replies**)
+  to find it after the short teaser goes away.
+  Pi and Claude Code chats
   use the name saved with the conversation, even while another project or agent is
   selected. If no saved title is available, Luna keeps a fallback label. Opening an existing
   conversation or sending the first message in a new one adds it; blank chats aren't
   listed. Switch chats while another works, and look for **Working**, **New reply** or
-  **Needs you**. Send, Stop, approvals and answers affect only their own chat. Conversations
+  **Needs you**. In the open chat, **Compacting** replaces **Working** while a supported
+  agent summarizes earlier context to make room for the conversation to continue.
+  Send, Stop, approvals and answers affect only their own chat. Conversations
   the agent can reopen are remembered across restarts; their agents don't restart in the
   background. If Luna starts in a saved conversation, it's already listed. **New reply**
-  stays until its conversation is visible and focused, across restarts for saved chats.
+  stays until its latest reply is actually visible and focused, across restarts for saved
+  chats. At the bottom, Chat follows a streaming reply. Scroll upward and it keeps your
+  place, shows a down button and an unread dot beside New Chat, and resumes following
+  only when you reach the latest edge. The jump button stays visible during the move
+  (instant with Reduced Motion), and you can interrupt it by scrolling. Reopened provider
+  conversations make the complete available transcript reachable by scrolling up.
+  Press **Ctrl+F** in a chat for a search bar at the top right. It searches only that
+  conversation's messages, including older ones not on screen, and shows each match
+  highlighted in the chat itself; use **Enter**
+  and **Shift+Enter** or the arrows to move between matches. Like a browser's Find,
+  clearing the search or pressing **Esc** leaves the chat at the last match, and your
+  draft is unchanged.
   Switching chats keeps unsent text and attachments with their own conversation while
-  Luna is open. Clicking **×**
+  Luna is open. The message box fits that chat's draft at the current width;
+  deliberately choosing **New Chat** clears the old unsent draft. Clicking **×**
   removes an entry without deleting its history or interrupting its reply. If you remove
   the current chat, Luna switches to a **New Conversation** with the same agent and
   worktree and keeps it selected when you reopen Chat.
@@ -128,8 +157,10 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
   to dismiss the review without answering. If you open the requesting chat from
   Luna's chat controls, the floating review gives way to its inline card.
   Luna stays quiet while a request is pending or the review is still open.
-- **Other agents.** Pi is the default and Claude Code is built in. Add any other in
-  Settings → Your agents (Codex, Gemini CLI, OpenCode, Aider…). Agents that speak ACP (the
+- **Agents.** A fresh profile has no connected agent. Add Pi, Claude Code, Codex,
+  or another preset under **Chat → Connect an Agent**. Connected presets are disabled in the Add list. Chat also keeps
+  the agent idle timeout and executable paths if Luna can't find Claude Code or Pi.
+  Agents that speak ACP (the
   Agent Client Protocol) bring their own commands, settings, approvals and conversations;
   any other tool takes one message at a time (`{prompt}` in its arguments is your message).
   Each shows where it stands ("Not installed", "Sign in once", "Ready") with the one next
@@ -139,41 +170,83 @@ top bar: **‹ Back** on the left, what it is in the middle, one action on the r
 
 ## Bubbles
 
-Add up to six bubbles of your own in **Settings → Bubbles → +**. Each asks just one thing.
+Click the dotted **+** beside Luna to open **New Widget**, not global Settings.
+Choose **New Widget** to name a fresh widget. **Widget Library** manages existing
+bubbles and detects validated `.lunawidget` files in Downloads while open. **Restore**
+returns an archived bubble; **Install…** reviews a new download before adding it.
+Unfinished conversations from all three add paths appear in **+ → Chats**. They use
+the same chat rows as Luna’s Chat. Adding a widget moves those conversations into that
+widget’s **Customize**. Use disposable data when testing drafts.
 
-| Bubble | What it does |
-|---|---|
-| **Website** | Opens in your default browser. **YouTube Music** is the exception: its dedicated bubble keeps the turntable, playback controls, search, and saved volume. |
-| **App** | Click its bubble to launch the program directly. Enter its exact Start menu name or the full path to an existing `.exe` or `.lnk`. Luna won't add an app it can't find. Browser shortcuts Luna recognizes as websites follow the Website rule above. |
-| **Widget** | A widget such as the separate [To-do list](#to-do-lists). Each widget has one bubble: once it has one (on Luna or taken off her), its tile is dimmed. A downloaded `.lunawidget` file appears here by itself, marked **New** until you hover it; **Add** installs it and moves the download to the Recycle Bin, so one copy remains. A newer download shows **Update** in the gallery and above **Remove** in the widget bubble's Settings card. Updating keeps your saved files in place. Before you add a widget, Settings lists what it can do; one that contacts websites is added with **Allow and add**, and its card can **Revoke internet access**. A download's ⋯ → **Delete** moves it to the Recycle Bin. **Delete widget** says first that the widget's saved settings go with it; your saved lists and notes stay. |
-| **Make your own** | Choose a project and continue in a new chat with an unsent draft request; attach files there if needed. **Create a custom website bubble…** and **Create a custom app bubble…** under Website and App use the same flow instead of adding a shortcut. The widget lives in its own kind folder: the how-to the agent reads ([`ui/kinds/README.md`](ui/kinds/README.md)) tells it to change nothing else. |
+The naming page always opens compact; Continue remembers the authoring page's
+last manual size. Naming alone does not create a Chats entry. The empty chat explains
+what to describe, and the authoring contract asks one concise follow-up at a time when
+purpose, information or interaction is unclear. Resizing a widget doesn't resize its
+neighbors or Chat.
 
-- **YouTube Music:** Choose **Website** and enter `https://music.youtube.com/` to use
-  Luna's built-in player. **Spotify:** Choose **Website** and enter
-  `https://open.spotify.com/` to open it in your browser, or choose **App** and enter
-  `Spotify` if the desktop app is installed. Neither needs a widget download.
-- Bubbles take their app's or site's own icon, redrawn in Luna's white line style. A list's
-  bubble shows how many are left on it.
-- Settings → Bubbles shows her menu as one grid: Chat, Settings and your active bubbles
-  (drag to reorder), then removed ones in one dim shade, then **+**. Select a tile to see
-  its card; **×** closes it. Right-click a tile for its actions: **Edit widget** (a
-  widget), **Customize website…** or **Customize app…**, and **Remove**.
-- **Remove** takes an optional bubble off Luna's menu; its tile stays, dimmed. Click or
-  right-click it for **Restore** (when one of the six slots is free) or **Delete
-  shortcut…**, which asks once more and forgets only the shortcut, never its app, widget
-  or files. Chat and Settings are permanent.
-- In **Add a bubble**, right-click a local widget or use its **⋯** for **Edit widget**
-  (a new chat with a draft naming that widget's folder) or **Delete…**. Confirming
-  sends the installed widget folder to the Recycle Bin and removes its active and
-  removed bubbles. It keeps your saved lists and notes.
-- An older built-in Orca entry is ignored, not converted to a shortcut. To add Orca, use
-  **+ → App**.
+Add up to six optional bubbles. The dotted **+** offers **Add Website…** and
+**Add App…** without naming a new widget first. At six the dotted **+** is hidden;
+**Settings → Widget Library** is still available to archive or delete a bubble.
+The dotted **+** returns when there is a free slot.
+Ordinary shortcuts still open in the browser or in Windows. Choose **Customize**
+on either form to open a creation chat for a launch card. Luna carries over
+the destination you entered; the composer is blank so you can ask only for what's
+different. A simple shortcut has **Reset Draft** and **Add Widget**. A Draft Preview
+is available for a generated page. Try it with disposable data, return to Chat to
+revise it, then choose **Add to Luna** when ready. Nothing launches during creation.
+Back starts a clean New Widget intake and moves a conversation with sent messages into
+**Chats**; clicking outside or choosing another bubble preserves and resumes the current
+intake. Completing an add also resets it to the main choices.
+**YouTube Music** is a separate `.lunawidget`, like Matchday and To-do. Adding its
+address alone creates an ordinary website shortcut. A profile with the old built-in
+player keeps the existing Music bubble, its target, settings, and chats. In **Widget
+Library**, review the package and choose **Allow and install** to reconnect that bubble.
+The package is not bundled with Luna, and migration does not grant signed-in site access.
+
+To add a downloaded widget, select the `.lunawidget` in Downloads via
+**Widget Library → Install Widget File…**, review its capabilities, then choose
+**Add** or **Allow and add**.
+A newer copy of a widget appears on its own row at the top of **Widget Library**. One
+press of **Update** (or **Allow and update**) installs it, preserving its saved files. Each widget has one bubble; choosing its file again does not duplicate it.
+
+Right-click any optional bubble beside Luna for **Widget Settings**, **Archive**,
+and **Delete…**. The sliders in an open widget lead to the same settings page.
+Widget Settings uses Luna Settings' layout: **New Chat** and **Chats** under Customize,
+**Options** (on/off toggles that apply at once), **Details**, and **Manage** (Archive,
+Delete…). Right-click deletion is confirmed inside Luna’s attached popup, not a Windows
+message box.
+
+**Customize** uses Luna Chat in a workspace for that widget. The chip shows the
+widget's name and opens its conversations and the agents connected in Chat.
+**New Chat** starts blank and **Chats** lets you choose an earlier conversation. The
+pencil inside Chat also starts blank without deleting earlier conversations. Models,
+skills, and conversation commands belong to ordinary Chat; the editor cannot invoke
+them. Luna isn't an agent in the picker.
+
+Customize and New Widget work with **Pi** and **Claude Code**, using the sign-in and model
+you already chose. The agent only writes: it gets no tools, and Luna puts what it wrote into
+that one widget's draft after checking it. Other agents still work in Main Chat. In turn,
+on Windows, Luna blocks direct writes by Main Chat agents to Luna's settings,
+installed widgets, drafts, and widget packages it finds in your projects. This is
+not a full sandbox; see the [scope and limits](docs/architecture.md#what-agents-can-change).
+
+**Preview** runs reviewed page bytes with disposable data and no host network
+access. Review the change and its requested permissions before **Keep Changes**
+(or **Allow and Keep**). A changed draft needs review again. Luna activates the
+complete revision and the new permissions together without rewriting saved data.
+**Keep Original** discards the draft edits. Direct toggles remain in Widget
+Settings. See [the authoring boundary and its verification limits](docs/architecture.md#bounded-authoring-connection).
+
+**Archive** takes a bubble off the launcher while keeping its settings and data. Restore it
+from **+ → Widget Library**. Confirmed **Delete…** removes Luna's bubble and settings.
+For packages it also recycles the package, but keeps saved lists and notes. For Music
+and website/app bubbles it never removes the actual destination or shared sign-in.
 
 ## To-do lists
 
 To-do is a separate add-on from [Luna Widgets](https://github.com/tinkering-mosslax/Luna-widgets).
 [Download `todo.lunawidget`](https://github.com/tinkering-mosslax/Luna-widgets/releases/download/todo-v15/todo.lunawidget)
-to Downloads, then open **Settings → Bubbles → +** and choose **To-do list → Add**.
+to Downloads, then choose **Widget Library → Install Widget File…**, select the file, and click **Add**.
 Existing local copies and lists are kept in place.
 
 A to-do list is a plain Markdown checklist (in `Documents\Luna`), so you, an editor and
@@ -215,9 +288,13 @@ your agents can all change it, and Luna's list follows along.
   |---|---|
   | An hour before a time | Says so ("Renew passport is due at 5pm.") |
   | From ten minutes before | Leaps at your pointer and swats at it, ears back, whatever you're doing, until it's ticked off |
-  | Past its time | Shows **Due** over her head; click her to open the list |
+  | From ten minutes before | Shows **Due** over her head until it's ticked off, deleted or moved to later; click it to open the list |
   | A day without a time | Mentions it that morning; **Due** once the day is over |
   | Today's repeating to-dos | Mentions them in the morning, and in the evening if any are left |
+
+  **Due** stays when you point at her, and is out of sight only while the list is open or
+  something of Luna's own needs the spot. The To-do list says it itself (from version 16,
+  once you allow it to keep working while Luna runs); for older ones Luna does.
 
   Only an exact time makes her frantic. Opening her list, or holding her, pauses her.
 
@@ -227,10 +304,7 @@ your agents can all change it, and Luna's list follows along.
   (System, Light or Dark: Luna, her bubbles and their pages all follow it), and moving her
   back to the corner.
 - **Chatter.** Greetings, agent updates and wellbeing nudges, each on or off.
-- **Bubbles.** Your bubbles, their order, and adding new ones.
-- **Agents.** How long an idle agent is kept running, and where `claude` and `pi` are (only
-  shown if Luna can't find them).
-- **Your agents.** Adding Codex, Gemini CLI, OpenCode, Aider, or any other.
+- **Dotted +.** Start a new widget, add a website or app, install a widget file, or open the Widget Library.
 - **Version.** The version you have. When a newer one is on her
   [Releases](https://github.com/tinkering-mosslax/Luna/releases) page, it appears here
   right away. Luna announces it once, when she is visible and isn't busy with a chat or
@@ -249,6 +323,8 @@ Luna is monochrome, in light or dark. Red marks delete or remove actions.
   draft in place.
 - She moves in step with your display; when she's still, her thread sleeps until her next
   blink.
+- Pages you aren't looking at rest: they draw nothing and hand back most of their memory, and
+  are awake again by the time you click. Music keeps playing.
 - She stays visible over full-screen videos and games, but keeps quiet while one is running.
 
 ## How it works
@@ -257,7 +333,7 @@ Luna is monochrome, in light or dark. Red marks delete or remove actions.
 
 | What | Where |
 |---|---|
-| Projects | Folders you add in Luna, plus local folders with saved chats that you haven't removed from the list. Orca's project list isn't read. |
+| Projects | Only folders you add in Luna. A fresh profile has no projects. Adding a folder does not import, move, or rewrite any chat files. |
 | Worktrees | `git worktree list --porcelain` in the project folder |
 | Claude Code conversations | `%USERPROFILE%\.claude\projects\<folder>\<session-id>.jsonl` |
 | Pi conversations | `%USERPROFILE%\.pi\agent\sessions\--<folder>--\*.jsonl` |
@@ -293,30 +369,52 @@ the right directory.
 ```
 ui/                      the bubble (plain HTML/CSS/JS, no build step)
   chat.html/css/js       chat, pickers, approvals, Settings, widgets
+  new-widget.js          the New Widget pages
+  widget-menu.*          a bubble's right-click menu
   widgetbar.*            the Back bar over a site's page
+  worker.*               the hidden page widgets' background work runs in
   kinds/                 kinds of bubble: how to make one (README.md), the kit their
-                         pages get (kit.js, kit.css), and the to-do list (todo/)
+                         pages get (kit.js, kit.css)
   fonts.css, fonts/      Manrope and Silkscreen
 src-tauri/src/
   lib.rs                 start-up, tray menu, commands for the UI
   bubble.rs              the bubble's window: beside Luna, following her, opening, closing
+  approval.rs            the separate Review request window
   cat_native/            Luna herself
     brain.rs             her behaviour (plain Rust, tested anywhere)
     menu.rs              her menu's order, its side of her, turning round her
     paint.rs             pixels: sprites, speech bubbles, icons, her bed
-    win.rs               the layered Win32 window that draws her
+    presence.rs          how what's over her head comes out of her and goes back in
+    replies.rs, speech.rs  which reply is announced, and when she keeps quiet
+    summon.rs, fullscreen.rs  coming when called, and leaving a full-screen game's display
+    win.rs               her layered Win32 window: her state, her loop, one step of life
+    win/shared.rs        what the rest of Luna may ask of her
+    win/input.rs         the pointer and Windows' messages
+    win/system.rs        screens, windows to sit on, icons, light or dark
+    win/above.rs         what's over her head, and on which side of her
+    win/row.rs           the row of her menu
+    win/draw.rs          one picture of all of it
   sprites.rs             generated by tools/luna_sprite.py
   talk.rs                what she says and when
   companion.rs           watches time, idle and agent events, and lets her speak
   text.rs                her own text drawing (Manrope)
   widgets.rs             what a bubble is (a site, an app, a kind), site icons
+  widget_menu.rs         the window of a bubble's right-click menu
+  widget_workspace.rs    New Widget and Customize: a chat's draft, its review and Keep
   widget_host.rs         bubbles' windows and commands: playing, sign-in, a kind's file
   kinds.rs               kinds of bubble: listing them and serving their sealed pages
   kind_package.rs        widget downloads (.lunawidget): listing and installing them
+  widget_net.rs          what a widget may fetch, from sites you allowed
+  background.rs          widgets' background work, once you allow it
+  pages.rs               lets pages out of sight rest and sleep
+  calendar/, google_connections/  Google rules and requests: tests only, not connected
   reminders.rs           times and repeats on your lists, and Luna minding them
   kind_animation.rs      a widget's own animations: reading, checking and placing them
   widget_notices.rs      notices a widget's own program leaves for its bubbles (opt-in)
+  widget_bubble.rs       widgets' own messages over Luna's head (opt-in)
   agent.rs               per-chat processes, routing, queues and saved Open chats
+  write_scope.rs         keeps agents from changing widget code and Luna's settings
+  widget_edit.rs         Customize: a tool-less agent writes, Luna edits the draft
   agent/acp.rs           agents that speak ACP
   agent/questions.rs     an agent's questions, the same for every agent
   projects.rs            Luna's project list and git worktrees
@@ -342,9 +440,9 @@ tests/installer/         the install and uninstall scripts' tests (Windows)
 | To add | Where |
 |---|---|
 | A new kind of bubble | No Luna code: a folder with `kind.json` and `view.html` in `%APPDATA%\luna\kinds`; share it with `tools/pack-widget.js`. See `ui/kinds/README.md`. |
-| A new type of link bubble | `Widget` in `widgets.rs`, `bubble_look` in `widget_host.rs`, `gallery` and `openWidget` in `chat.js` |
+| A new type of link bubble | `Widget` in `widgets.rs`, `bubble_look` in `widget_host.rs`, `addStep` and `openWidget` in `chat.js` |
 | Something she says | `talk.rs`, `companion.rs` |
-| How she moves or looks | `cat_native/brain.rs`, `cat_native/paint.rs`, `tools/luna_sprite.py` |
+| How she moves or looks | `cat_native/brain.rs`, `cat_native/paint.rs`, `cat_native/presence.rs`, `tools/luna_sprite.py` |
 | A setting | `Config` in `config.rs`, its control in `chat.html` and `showSettings` in `chat.js` |
 
 Every animation follows `docs/motion.md`.

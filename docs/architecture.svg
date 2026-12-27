@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="792" viewBox="0 0 1280 792" font-family="Manrope, 'Segoe UI', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="823" viewBox="0 0 1280 823" font-family="Manrope, 'Segoe UI', sans-serif">
 <defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#626269"/></marker></defs>
-<rect width="1280" height="792" fill="#ffffff"/>
+<rect width="1280" height="823" fill="#ffffff"/>
 <text x="30" y="40" font-size="20" font-weight="700" fill="#1c1c21">Luna architecture</text>
 <text x="30" y="60" font-size="12" fill="#626269">Drawn by tools/architecture-diagram.js. Update it with every architecture change (see AGENTS.md).</text>
 <rect x="16" y="74" width="328" height="692" rx="14" fill="#fafafc" stroke="#d8d8de"/>
@@ -10,30 +10,30 @@
 <text x="470" y="754" font-size="11" fill="#626269">lib.rs routes every command and event to these modules.</text>
 <rect x="936" y="74" width="328" height="692" rx="14" fill="#fafafc" stroke="#d8d8de"/>
 <text x="950" y="96" font-size="12" font-weight="700" letter-spacing="0.06em" fill="#626269">OUTSIDE LUNA</text>
-<polyline points="330,140 470,147.5" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="356.8" y="134.75" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="400" y="147.75" font-size="11" text-anchor="middle" fill="#626269">menu, status</text>
-<polyline points="330,252 470,166.25" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="316.5" y="200.125" width="167" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="400" y="213.125" font-size="11" text-anchor="middle" fill="#626269">show, tuck, pending cards</text>
-<polyline points="180,334 180,282" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="133.7" y="299" width="92.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="180" y="312" font-size="11" text-anchor="middle" fill="#626269">luna.* bridge</text>
-<polyline points="330,476 470,382" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="338.2" y="420" width="123.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="400" y="433" font-size="11" text-anchor="middle" fill="#626269">tick, fetch, cache</text>
-<polyline points="770,147.5 950,140" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="823" y="134.75" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="860" y="147.75" font-size="11" text-anchor="middle" fill="#626269">save, load</text>
-<polyline points="770,252 950,252" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
-<rect x="804.4" y="243" width="111.2" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="860" y="256" font-size="11" text-anchor="middle" fill="#626269">prompts, replies</text>
-<polyline points="770,352 950,352" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
-<rect x="819.9" y="343" width="80.2" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="860" y="356" font-size="11" text-anchor="middle" fill="#626269">links, apps</text>
-<polyline points="620,394 620,446" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
-<rect x="576.8" y="411" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
-<text x="620" y="424" font-size="11" text-anchor="middle" fill="#626269">which widget</text>
+<polyline points="330,147.5 470,147.5" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="356.8" y="138.5" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="151.5" font-size="11" text-anchor="middle" fill="#626269">menu, status</text>
+<polyline points="330,259.5 470,166.25" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="316.5" y="203.875" width="167" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="216.875" font-size="11" text-anchor="middle" fill="#626269">show, tuck, pending cards</text>
+<polyline points="180,334 180,297" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="133.7" y="306.5" width="92.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="180" y="319.5" font-size="11" text-anchor="middle" fill="#626269">luna.* bridge</text>
+<polyline points="330,476 470,394" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="338.2" y="426" width="123.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="400" y="439" font-size="11" text-anchor="middle" fill="#626269">tick, fetch, cache</text>
+<polyline points="770,147.5 950,147.5" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="823" y="138.5" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="151.5" font-size="11" text-anchor="middle" fill="#626269">save, load</text>
+<polyline points="770,259.5 950,259.5" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<rect x="795.1" y="250.5" width="129.8" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="263.5" font-size="11" text-anchor="middle" fill="#626269">chat / bounded edit</text>
+<polyline points="770,356.5 950,352" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<rect x="798.2" y="345.25" width="123.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="860" y="358.25" font-size="11" text-anchor="middle" fill="#626269">open, or host site</text>
+<polyline points="620,409 620,446" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<rect x="576.8" y="418.5" width="86.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
+<text x="620" y="431.5" font-size="11" text-anchor="middle" fill="#626269">which widget</text>
 <polyline points="770,464 950,464" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
 <rect x="813.7" y="455" width="92.60000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="860" y="468" font-size="11" text-anchor="middle" fill="#626269">read, recycle</text>
@@ -46,24 +46,27 @@
 <polyline points="770,688 950,688" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
 <rect x="823" y="679" width="74" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="860" y="692" font-size="11" text-anchor="middle" fill="#626269">checklists</text>
-<polyline points="770,715 850,715 850,155 950,155" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
+<polyline points="770,715 850,715 850,166.25 950,166.25" fill="none" stroke="#626269" stroke-width="1.4" marker-end="url(#head)"/>
 <rect x="822.3" y="187" width="55.4" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="850" y="200" font-size="11" text-anchor="middle" fill="#626269">notices</text>
-<polyline points="770,379 915,379 915,715 950,715" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
+<polyline points="770,390.25 915,390.25 915,715 950,715" fill="none" stroke="#626269" stroke-width="1.4" marker-start="url(#head)" marker-end="url(#head)"/>
 <rect x="881.1" y="635" width="67.80000000000001" height="18" rx="9" fill="#ffffff" stroke="#e4e4ea"/>
 <text x="915" y="648" font-size="11" text-anchor="middle" fill="#626269">kept file</text>
-<rect x="30" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<rect x="30" y="110" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="131" font-size="14" font-weight="700" fill="#1c1c21">Luna on the desktop</text>
-<text x="44" y="146" font-size="12" fill="#626269">cat_native/: her sprite, menu, reply</text>
-<text x="44" y="161" font-size="12" fill="#626269">previews, widget motion, speech gate</text>
-<rect x="30" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
-<text x="44" y="243" font-size="14" font-weight="700" fill="#1c1c21">Chat, Settings and Review request</text>
-<text x="44" y="258" font-size="12" fill="#626269">ui/chat.js, chat.html, chat.css</text>
-<text x="44" y="273" font-size="12" fill="#626269">approval uses a separate WebView</text>
-<rect x="30" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="44" y="146" font-size="12" fill="#626269">cat_native/: sprite, menu, notices;</text>
+<text x="44" y="161" font-size="12" fill="#626269">+ when there is room; widget popup</text>
+<text x="44" y="176" font-size="12" fill="#626269">summon; exclusive-display move</text>
+<rect x="30" y="222" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="44" y="243" font-size="14" font-weight="700" fill="#1c1c21">Chat, Settings and widget sheets</text>
+<text x="44" y="258" font-size="12" fill="#626269">ui/chat.js: shell, Chat manages agents</text>
+<text x="44" y="273" font-size="12" fill="#626269">Library manages widgets and downloads</text>
+<text x="44" y="288" font-size="12" fill="#626269">shared chat picker; widget height cache</text>
+<rect x="30" y="334" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="355" font-size="14" font-weight="700" fill="#1c1c21">Widget page</text>
 <text x="44" y="370" font-size="12" fill="#626269">a kind's view.html in a sealed</text>
 <text x="44" y="385" font-size="12" fill="#626269">iframe, with ui/kinds/kit.js</text>
+<text x="44" y="400" font-size="12" fill="#626269">optional luna.site messages via host</text>
 <rect x="30" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="44" y="467" font-size="14" font-weight="700" fill="#1c1c21">Background pages</text>
 <text x="44" y="482" font-size="12" fill="#626269">hidden ui/worker.html: allowed</text>
@@ -71,36 +74,40 @@
 <rect x="470" y="110" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="131" font-size="14" font-weight="700" fill="#1c1c21">lib.rs + bubble.rs + approval.rs</text>
 <text x="484" y="146" font-size="12" fill="#626269">startup, settings and shortcuts;</text>
-<text x="484" y="161" font-size="12" fill="#626269">prepares and places both windows;</text>
-<text x="484" y="176" font-size="12" fill="#626269">config.rs; agent discovery off UI thread</text>
-<rect x="470" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
-<text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs</text>
+<text x="484" y="161" font-size="12" fill="#626269">places windows; routes Chat Find keys;</text>
+<text x="484" y="176" font-size="12" fill="#626269">atomic widget revision activation</text>
+<rect x="470" y="222" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs + widget_edit.rs</text>
 <text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals, Open chats;</text>
-<text x="484" y="273" font-size="12" fill="#626269">checks showing; resolves open-chat titles</text>
-<rect x="470" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="484" y="273" font-size="12" fill="#626269">tool-less editor for one chat’s draft;</text>
+<text x="484" y="288" font-size="12" fill="#626269">write_scope.rs limits Windows writes</text>
+<rect x="470" y="334" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="355" font-size="14" font-weight="700" fill="#1c1c21">widget_host.rs + widget_net.rs</text>
 <text x="484" y="370" font-size="12" fill="#626269">file, preferences and HTTPS by bubble;</text>
-<text x="484" y="385" font-size="12" fill="#626269">background.rs: allowed pages, cache</text>
+<text x="484" y="385" font-size="12" fill="#626269">signed-in WebView2 with exact-origin grant;</text>
+<text x="484" y="400" font-size="12" fill="#626269">background.rs: allowed pages, cache</text>
 <rect x="470" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="467" font-size="14" font-weight="700" fill="#1c1c21">kinds.rs + kind_animation.rs</text>
-<text x="484" y="482" font-size="12" fill="#626269">serves sealed widget pages; reads</text>
-<text x="484" y="497" font-size="12" fill="#626269">their animations; recycles deleted</text>
+<text x="484" y="482" font-size="12" fill="#626269">serves sealed widget pages;</text>
+<text x="484" y="497" font-size="12" fill="#626269">serves cached review snapshots</text>
 <rect x="470" y="558" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="579" font-size="14" font-weight="700" fill="#1c1c21">kind_package.rs</text>
-<text x="484" y="594" font-size="12" fill="#626269">reads .lunawidget downloads;</text>
-<text x="484" y="609" font-size="12" fill="#626269">checks the selected download</text>
+<text x="484" y="594" font-size="12" fill="#626269">checks selected .lunawidget files;</text>
+<text x="484" y="609" font-size="12" fill="#626269">stages installs and updates</text>
 <rect x="470" y="670" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="691" font-size="14" font-weight="700" fill="#1c1c21">reminders.rs + widget_notices.rs</text>
-<text x="484" y="706" font-size="12" fill="#626269">checklist times, Due, to-do count;</text>
-<text x="484" y="721" font-size="12" fill="#626269">opt-in notices for widget bubbles</text>
-<rect x="950" y="110" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
-<text x="964" y="131" font-size="14" font-weight="700" fill="#1c1c21">config.json</text>
-<text x="964" y="146" font-size="12" fill="#626269">%APPDATA%\luna: settings, shortcuts, seen</text>
-<text x="964" y="161" font-size="12" fill="#626269">downloads; widget prefs, notices, cache</text>
-<rect x="950" y="222" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
-<text x="964" y="243" font-size="14" font-weight="700" fill="#1c1c21">Agent programs</text>
-<text x="964" y="258" font-size="12" fill="#626269">Pi, Claude Code, ACP agents</text>
-<text x="964" y="273" font-size="12" fill="#626269">(stdin/stdout, ACP)</text>
+<text x="484" y="706" font-size="12" fill="#626269">checklist times, to-do count; notices;</text>
+<text x="484" y="721" font-size="12" fill="#626269">widget_bubble.rs: messages over Luna</text>
+<rect x="950" y="110" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="131" font-size="14" font-weight="700" fill="#1c1c21">config.json + widgets.json</text>
+<text x="964" y="146" font-size="12" fill="#626269">settings and shortcut commits in config;</text>
+<text x="964" y="161" font-size="12" fill="#626269">widgets.json projects active and archived;</text>
+<text x="964" y="176" font-size="12" fill="#626269">widget-workspaces: one draft per chat</text>
+<rect x="950" y="222" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
+<text x="964" y="243" font-size="14" font-weight="700" fill="#1c1c21">Agent connections</text>
+<text x="964" y="258" font-size="12" fill="#626269">Chat: connected Pi, Claude, ACP (stdio);</text>
+<text x="964" y="273" font-size="12" fill="#626269">terminal history by folder; widget broker</text>
+<text x="964" y="288" font-size="12" fill="#626269">uses Pi or Claude with no tools</text>
 <rect x="950" y="334" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="964" y="355" font-size="14" font-weight="700" fill="#1c1c21">Browser and apps</text>
 <text x="964" y="370" font-size="12" fill="#626269">websites open in the browser;</text>
@@ -108,7 +115,7 @@
 <rect x="950" y="446" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="964" y="467" font-size="14" font-weight="700" fill="#1c1c21">%APPDATA%\luna\kinds</text>
 <text x="964" y="482" font-size="12" fill="#626269">one folder per widget: kind.json,</text>
-<text x="964" y="497" font-size="12" fill="#626269">view.html, icon.png, animations/</text>
+<text x="964" y="497" font-size="12" fill="#626269">widget UI, controls and optional site script</text>
 <rect x="950" y="558" width="300" height="60" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="964" y="579" font-size="14" font-weight="700" fill="#1c1c21">Downloads</text>
 <text x="964" y="594" font-size="12" fill="#626269">widget downloads, .lunawidget;</text>
@@ -117,4 +124,5 @@
 <text x="964" y="691" font-size="14" font-weight="700" fill="#1c1c21">Documents\Luna</text>
 <text x="964" y="706" font-size="12" fill="#626269">each bubble's kept file</text>
 <text x="964" y="721" font-size="12" fill="#626269">(a checklist, notes, ...)</text>
+<text x="30" y="804" font-size="12" fill="#626269">Offline tests only: calendar/ and google_connections/ model Google Calendar, Gmail, Tasks and Drive; no live routes.</text>
 </svg>

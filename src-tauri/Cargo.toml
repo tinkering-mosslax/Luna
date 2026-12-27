@@ -34,11 +34,20 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fontdue = "0.9"
 
 [target.'cfg(windows)'.dependencies]
+# Reuse the versions already locked by Tauri/WebView2 for the Chat shortcut.
+webview2-com = "0.39.1"
+windows-core = "0.62"
 fontdue = "0.9"
 winreg = "0.52"
 rfd = "0.15"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_System_SystemInformation",

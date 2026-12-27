@@ -33,9 +33,9 @@ const check = (ok, what) => { if (ok) return; failed++; if (!report) throw new a
     const calls = (cmd) => p.evaluate((c) => window.__calls.filter((x) => x[0] === c), cmd);
     const live = () => p.waitForFunction(() => document.querySelector('#bubble').classList.contains('live'));
     const sink = async () => {
+      const before = (await calls('tuck_away')).length;
       await p.evaluate(() => window.__emit('bubble-close', {}));
-      await p.waitForFunction(() => !document.querySelector('#bubble').classList.contains('live') || document.querySelector('#bubble').classList.contains('closing'));
-      await p.waitForTimeout(800);
+      await p.waitForFunction(n => window.__calls.filter(([c]) => c === 'tuck_away').length === n, before + 1);
     };
 
     // 1. shown on her side above, closed; opened again with Luna's bubble now below her: it is
@@ -47,17 +47,28 @@ const check = (ok, what) => { if (ok) return; failed++; if (!report) throw new a
     check(JSON.stringify(tucked.at(-1)?.[1]) === '{"showing":1}', 'a close says which showing it closes');
     const frames = await p.evaluate(() => new Promise((resolve) => {
       const seen = [];
-      const look = () => {
+      const glass = document.querySelector('#glass');
+      const deadline = performance.now() + 2500;
+      let firstLive;
+      const look = (now) => {
         const bubble = document.querySelector('#bubble');
-        seen.push([document.querySelector('#stage').dataset.side, bubble.classList.contains('away'), bubble.classList.contains('live')]);
-        if (seen.length < 20) requestAnimationFrame(look); else resolve(seen);
+        const live = bubble.classList.contains('live');
+        if (live) firstLive ??= now;
+        seen.push([document.querySelector('#stage').dataset.side, bubble.classList.contains('away'), live, glass.offsetHeight]);
+        if (now < deadline && (firstLive == null || now - firstLive < 750)) requestAnimationFrame(look);
+        else resolve(seen);
       };
       window.__emit('bubble-show', { mode: 'chat', showing: 2, anchor: { side: 'below', tail: 300, room: 800 } });
-      look();
+      requestAnimationFrame(look);
     }));
     check(frames.every(([side]) => side === 'below'), 'laid out on her new side from the first frame: ' + JSON.stringify(frames.slice(0, 8)));
     check(frames.every(([, away]) => !away), 'no crossing fade on opening');
-    console.log('PASS reopened after Luna moved: laid out on her new side from the first frame');
+    const first = frames.findIndex(([, , live]) => live);
+    check(first >= 0, 'the reopened panel becomes visible');
+    const visible = frames.slice(first);
+    check(visible.every(([, , live]) => live), 'once visible, the entrance does not blink out');
+    check(visible.every(([, , , h]) => h === visible[0][3]), 'the entrance does not change its resting height mid-flight');
+    console.log('PASS reopened after Luna moved: one steady entrance on the correct side');
 
     // 2. Settings, with the settings sent along: nothing asked for before it pops
     await sink();
@@ -102,7 +113,7 @@ const check = (ok, what) => { if (ok) return; failed++; if (!report) throw new a
     // Chat before then should cancel that handoff, not tuck the new Chat away.
     const tucksBeforeWeb = (await calls('tuck_away')).length;
     await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0', showing: 6,
-      ready: { widget: { name: 'Website', target: 'https://example.com', widget: { kind: 'web', path: 'https://example.com' } } } }));
+      ready: { widget: { name: "Website", target: "https://music.example.com/", label: "web-1", site: { host: "music.example.com", allowed: true }, widget: { kind: "kind", id: "music", url: "about:blank" } } } }));
     await live();
     await p.locator('#btn-widget-open').waitFor({ state: 'visible' });
     await p.evaluate(() => {
@@ -113,6 +124,30 @@ const check = (ok, what) => { if (ok) return; failed++; if (!report) throw new a
     check((await calls('tuck_away')).length === tucksBeforeWeb && (await calls('widget_page')).length === 0,
       'reopening cancels a Website handoff still waiting to close');
     check(await p.locator('#stage').getAttribute('data-side') === 'above', 'reopening during a close uses the new side');
+
+    // The native widget popup may take focus; it does not close the transcript by itself.
+    // (precondition: the reopened Chat has finished opening; slow on a loaded machine)
+    await p.locator('#bubble.live:not(.closing, .settle)').waitFor({ timeout: 10000 });
+    await p.evaluate(() => {
+      document.hasFocus = () => false;
+      window.__emit('widget-popup-active', true);
+      window.dispatchEvent(new Event('blur'));
+    });
+    await p.waitForTimeout(550);
+    check(await p.locator('#bubble.live:not(.closing, .settle)').count() === 1 &&
+      (await calls('tuck_away')).length === tucksBeforeWeb, 'widget popup focus does not close the active Chat');
+    await p.evaluate(() => window.__emit('widget-popup-active', false));
+    check(await p.locator('#stage').getAttribute('data-side') === 'above', 'a press inside Chat dismisses the popup without moving Chat');
+    await p.evaluate(() => {
+      window.__emit('widget-popup-active', true);
+      // Native classification: this press is outside both the popup and the glass.
+      window.__emit('widget-popup-active', false);
+      window.__emit('bubble-close', { outside: true });
+    });
+    await p.waitForFunction(expected => window.__calls.filter(([verb]) => verb === 'tuck_away').length === expected, tucksBeforeWeb + 1);
+    const tucksAfterOutside = await calls('tuck_away');
+    check(tucksAfterOutside.length === tucksBeforeWeb + 1 && tucksAfterOutside.at(-1)[1].showing === 7,
+      'one press outside both tucks the current Chat exactly once');
     assert.deepEqual(errors, [], JSON.stringify(errors));
     console.log(failed ? `${failed} FAILED` : 'ALL PASS');
     if (failed) process.exitCode = 1;

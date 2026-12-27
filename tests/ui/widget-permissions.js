@@ -21,17 +21,23 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     if (c === 'get_settings') return { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st };
     if (c === 'save_settings') { Object.assign(st, a.settings); return null; }
     if (c === 'bubble_looks') return { yours: st.shortcuts.map(() => ({ icon: 'open', glyph: null })) };
-    if (c === 'list_kinds') return { kinds: [
+    const kinds = [
       { id: 'weather', name: 'Weather', about: 'The forecast', ext: '.md', glyph: null, version: 1, caps: caps({ network: ['api.weather.com'], animations: true }) },
       { id: 'future', name: 'Future thing', about: 'From tomorrow', ext: '.md', glyph: null, version: 1, caps: caps({ needsNewer: '9.0.0' }) },
       { id: 'radar', name: 'Radar', about: 'Rain nearby', ext: '.md', glyph: null, version: 1, caps: caps({ network: ['api.radar.com'], background: true }) },
-      { id: 'notes', name: 'Notes', about: 'Plain notes', ext: '.md', glyph: null, version: 1, caps: caps({}) },
-    ], keepIn: 'C:\\\\Docs', folder: 'C:\\\\kinds' };
-    if (c === 'list_downloads') return st.discarded ? [] : [{ file: 'C:/Users/me/Downloads/future-sample.lunawidget', id: 'unwanted', name: 'Unwanted download', about: 'Not for me', ext: '.md', version: 1, glyph: null, fingerprint: 'f1', caps: caps({}) }];
-    if (c === 'discard_download') { st.calls.push(['discard', a.file, a.fingerprint]); st.discarded = true; return null; }
+      { id: 'offline', name: 'Offline', about: 'Minds a list', ext: '.md', glyph: null, version: 1, caps: caps({ background: true, bubble: true }) },
+      { id: 'notes', name: 'Notes', about: 'Plain notes', ext: '.md', glyph: null, version: st.updated ? 2 : 1, caps: caps(st.updated ? { background: true, bubble: true } : {}) },
+    ];
+    if (c === 'list_kinds') return { kinds, keepIn: 'C:\\\\Docs', folder: 'C:\\\\kinds' };
+    if (c === 'pick_widget_download') {
+      const k = kinds.find((item) => item.id === st.picked);
+      return k && { ...k, file: 'D:/Downloads/' + k.id + '.lunawidget', fingerprint: k.id + '@1' };
+    }
+    if (c === 'install_download') { if (st.downloads?.length) { st.downloads = []; st.updated = true; return 'notes'; } return st.picked; }
+    if (c === 'list_downloads') return st.downloads || [];
     if (c === 'grant_widget') { st.calls.push(['grant', a.id, a.sites, a.background]); st.widgetGrants = { ...st.widgetGrants, [a.id]: a.sites };
       // (like the host: a background page is allowed with its sites, and stops with them)
-      st.widgetBackground = (st.widgetBackground || []).filter((id) => id !== a.id).concat(a.sites.length && a.background === true ? [a.id] : []);
+      st.widgetBackground = (st.widgetBackground || []).filter((id) => id !== a.id).concat(a.background === true ? [a.id] : []);
       return { maxShortcuts: 6, customAgents: [], extraProjects: [], ...st }; }
     if (c === 'widget_errors') return st.errors;
     if (c === 'clear_widget_error') { st.calls.push(['clear', a.kind, a.target]); st.errors = []; return null; }
@@ -44,13 +50,23 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     p.on('pageerror', (e) => errors.push(e.message));
     await p.goto('file://' + page);
     await p.waitForTimeout(700);
-    await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
+    await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget-draft' }));
     await p.waitForTimeout(700);
+    // (a page opens on the next frame, as one crossfade: wait for it before acting in it)
+    const openLibrary = async () => {
+      await p.getByRole('button', { name: /^Widget Library/ }).click();
+      await p.locator('#widget-library-page').waitFor();
+    };
+    const details = async (name) => {
+      await p.getByRole('button', { name: `Actions for ${name}` }).click();
+      await p.getByRole('menuitem', { name: 'Details', exact: true }).click();
+    };
+    await openLibrary();
     const card = () => p.$eval('#bubble-card', (e) => e.querySelector('.card-content:not([inert])')?.innerText.replace(/\s+/g, ' ').trim() ?? '');
     const st = () => p.evaluate(() => window.__st);
 
     // the bubble's card: what it can do, the site waiting for your OK, its last error
-    await p.locator('#menu-row .mb').filter({ hasText: 'Weather' }).locator('.mb-face').click();
+    await details('Weather');
     await p.locator('#bubble-card .kind-error').filter({ hasText: 'file locked' }).waitFor();
     let text = await card();
     assert(text.includes('Keeps its own file and settings · Contacts api.weather.com · Animations on Luna'), text);
@@ -84,34 +100,36 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     assert.deepEqual((await st()).calls.at(-1), ['grant', 'weather', [], false]);
     console.log('PASS a widget card shows what it can do, asks to allow its site, shows and clears its last error');
 
-    // the gallery: a widget made for a newer Luna says so and can't be added
-    await p.click('#menu-row .mb.add .mb-face');
-    await p.waitForTimeout(300);
-    const future = p.getByRole('button', { name: /^Future thing / });
-    assert((await future.innerText()).includes('Needs Luna 9.0.0 or newer'));
-    await future.click();
-    await p.waitForTimeout(300);
+    const pick = async (id) => {
+      await p.evaluate(id => { window.__st.picked = id; }, id);
+      const install = p.getByRole('button', { name: 'Install Widget File…' });
+      const back = p.locator('#draft-back');
+      if (!await install.isVisible() && await p.locator('#bubble-card').isVisible()) await back.click();
+      if (!await install.isVisible()) await openLibrary();
+      await install.click();
+    };
+    await pick('future');
+    await p.getByRole('textbox', { name: 'Bubble name' }).waitFor();
     text = await card();
     assert(text.includes('Needs Luna 9.0.0 or newer. Update Luna in Settings, Version.'), text);
-    assert(await p.locator('#bubble-card .card-form .btn.primary').isDisabled());
-    console.log('PASS a widget for a newer Luna says so in the gallery and can\'t be added');
+    assert(await p.locator('#bubble-card .card-content:not([inert]) .card-form .btn.primary').isDisabled());
+    console.log("PASS a widget for a newer Luna can't be installed from the file picker");
 
-    // a plain widget: Add; one that contacts a site: Allow and add, and the site is allowed
-    await p.locator('#bubble-card .back-link').click();
-    await p.waitForTimeout(300);
-    await p.getByRole('button', { name: /^Notes / }).click();
-    await p.waitForTimeout(300);
-    assert.equal(await p.locator('#bubble-card .card-form .btn.primary').innerText(), 'Add');
+    const back = p.locator('#draft-back');
+    await back.click();
+    await p.locator('#bubble-card').waitFor({ state: 'hidden' });
+    await pick('notes');
+    await p.locator('#bubble-card .card-content:not([inert]) .card-form').waitFor();
+    assert.equal(await p.locator('#bubble-card .card-content:not([inert]) .card-form .btn.primary').innerText(), 'Add');
     assert((await card()).includes('Keeps its own file and settings'));
-    await p.locator('#bubble-card .back-link').click();
-    await p.waitForTimeout(300);
+    await back.click();
+    await p.locator('#bubble-card').waitFor({ state: 'hidden' });
     await p.evaluate(() => { window.__st.widgetGrants = {}; window.__st.calls = []; });
-    await p.getByRole('button', { name: /^Radar / }).click();
-    await p.waitForTimeout(300);
-    const add = p.locator('#bubble-card .card-form .btn.primary');
+    await pick('radar');
+    const add = p.locator('#bubble-card .card-content:not([inert]) .card-form .btn.primary');
     assert.equal(await add.innerText(), 'Allow and add');
     assert((await card()).includes('Contacts api.radar.com · Keeps working while Luna runs'), await card());
-    await p.fill('#bubble-card .card-form .field', 'Radar at home');
+    await p.fill('#bubble-card .card-content:not([inert]) .card-form .field', 'Radar at home');
     await add.click();
     await p.waitForFunction(() => window.__st.shortcuts.some((s) => s.name === 'Radar at home'));
     assert.deepEqual((await st()).calls, [['grant', 'radar', ['api.radar.com'], true]]);
@@ -120,10 +138,11 @@ const UI = path.join(__dirname, '..', '..', 'ui');
 
     // an update that newly works in the background asks again, with its sites
     await p.evaluate(() => { window.__st.widgetBackground = []; window.__emit('settings-changed', { maxShortcuts: 6, customAgents: [], extraProjects: [], ...window.__st }); });
-    // (the card is drawn afresh when shown: look at another bubble, then back)
-    await p.locator('#menu-row .mb').filter({ hasText: 'Weather' }).locator('.mb-face').click();
-    await p.waitForTimeout(400);
-    await p.locator('#menu-row .mb').filter({ hasText: 'Radar at home' }).locator('.mb-face').click();
+    // The completed Add returns to choices; reopen the installed bubble through the Library.
+    await openLibrary();
+    await details('Weather');
+    await p.locator('#draft-back').click();
+    await details('Radar at home');
     await p.locator('#bubble-card .card-content:not([inert]) .kind-allow').waitFor();
     text = await card();
     assert(text.includes('Wants to contact api.radar.com and keep working while Luna runs Allow'), text);
@@ -132,35 +151,46 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     assert.deepEqual((await st()).widgetBackground, ['radar']);
     console.log('PASS a widget newly asking to work in the background is allowed again first');
 
-    // one bubble per widget: Weather has its bubble, so its tile is dim and does nothing;
-    // its ⋯ still works, and Website, App and Make your own don't change
-    await p.click('#menu-row .mb.add .mb-face');
-    await p.waitForTimeout(300);
-    const weather = p.getByRole('button', { name: /^Weather / });
-    assert.equal(await weather.getAttribute('aria-disabled'), 'true');
-    assert((await weather.innerText()).includes('Already on Luna'));
-    assert(Number(await weather.evaluate((e) => getComputedStyle(e).opacity)) < 0.5);
-    await weather.evaluate((e) => e.click()); // (a click that reaches it anyway does nothing)
-    await p.waitForTimeout(250);
-    assert.equal(await p.locator('#bubble-card .card-content:not([inert]) .card-form').count(), 0, 'no Add step for it');
-    await p.getByRole('button', { name: 'Options for Weather' }).click();
-    assert(await p.getByRole('menuitem', { name: /Delete/ }).isVisible());
-    await p.keyboard.press('Escape');
-    for (const other of [/^Website /, /^App /, /^Notes /, /^Make your own /]) {
-      assert.notEqual(await p.getByRole('button', { name: other }).getAttribute('aria-disabled'), 'true', String(other));
-    }
-    console.log('PASS a widget with its bubble already is dim in the gallery and can\'t be added again');
+    // one that keeps working but contacts no site: allowed as it's added, and can be stopped
+    const live = p.locator('#bubble-card .card-content:not([inert])');
+    await pick('offline');
+    await live.locator('.card-form').waitFor();
+    assert.equal(await live.locator('.card-form .btn.primary').innerText(), 'Allow and add');
+    assert((await card()).includes('Keeps working while Luna runs · Messages over Luna’s head'), await card());
+    await live.locator('.card-form .field').fill('Offline list');
+    await live.locator('.card-form .btn.primary').click();
+    await p.waitForFunction(() => window.__st.shortcuts.some((s) => s.name === 'Offline list'));
+    assert.deepEqual((await st()).calls.at(-1), ['grant', 'offline', [], true]);
+    await openLibrary();
+    await details('Offline list');
+    await live.getByRole('button', { name: 'Stop background work' }).click();
+    await live.locator('.kind-allow').getByText('Wants to keep working while Luna runs').waitFor();
+    assert.deepEqual((await st()).calls.at(-1), ['grant', 'offline', [], false]);
+    await live.locator('.kind-allow > button').click();
+    await live.getByRole('button', { name: 'Stop background work' }).waitFor();
+    assert.deepEqual((await st()).calls.at(-1), ['grant', 'offline', [], true]);
+    console.log('PASS a widget that only keeps working is allowed, stopped and allowed again');
 
-    // a download you don't want: its ⋯ moves it to the Recycle Bin
-    if (!(await p.getByRole('button', { name: 'Options for Unwanted download' }).isVisible())) await p.click('#menu-row .mb.add .mb-face');
-    await p.waitForTimeout(300);
-    await p.getByRole('button', { name: 'Options for Unwanted download' }).click();
-    await p.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-    await p.waitForFunction(() => window.__st.discarded);
-    await p.getByRole('button', { name: /^Unwanted download / }).waitFor({ state: 'detached' });
-    const discarded = (await st()).calls.at(-1);
-    assert(discarded[0] === 'discard' && discarded[1].endsWith('future-sample.lunawidget') && discarded[2] === 'f1', JSON.stringify(discarded));
-    console.log('PASS a download not added yet can be moved to the Recycle Bin from the gallery');
+    // an update that newly keeps working, with no sites to name (as the To-do list's does)
+    await pick('notes');
+    await live.locator('.card-form').waitFor();
+    await live.locator('.card-form .field').fill('Plain notes');
+    await live.locator('.card-form .btn.primary').click();
+    await p.waitForFunction(() => window.__st.shortcuts.some((s) => s.name === 'Plain notes'));
+    await p.evaluate(() => { window.__st.downloads = [{ file: 'D:/Downloads/notes.lunawidget', fingerprint: 'n@2', id: 'notes', name: 'Notes', about: '', ext: '.md', glyph: null, version: 2,
+      caps: { network: [], background: true, bubble: true } }]; });
+    await openLibrary();
+    await details('Plain notes');
+    await live.getByRole('button', { name: 'Allow and update' }).click({ timeout: 6000 });
+    await live.getByRole('button', { name: 'Stop background work' }).waitFor();
+    assert.deepEqual((await st()).calls.at(-1), ['grant', 'notes', [], true]);
+    console.log('PASS one press updates a widget and allows it to keep working');
+
+    await pick('weather');
+    await p.locator('#bubble-card .card-content:not([inert]) strong').filter({ hasText: 'Weather' }).waitFor();
+    assert.equal(await p.locator('#bubble-card .card-content:not([inert]) .card-form').count(), 0);
+    assert.equal((await st()).shortcuts.filter((s) => s.kind === 'weather').length, 1);
+    console.log('PASS picking a file for an installed widget opens its existing card, not a second Add step');
     assert.deepEqual(errors, []);
     console.log('ALL PASS');
   } finally {

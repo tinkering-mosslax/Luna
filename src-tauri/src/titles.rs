@@ -8,10 +8,8 @@
 //! Who answers: the agent you are chatting with, on its current default model (or the model you
 //! chose in the chat), in a throwaway request that saves nothing. If that fails (no tokens left,
 //! not signed in, too slow, a title that doesn't pass the checks), the next writer in the chain is
-//! tried, and if none works your first message stays as the title.
-//!
-//! This module is a side job. It never touches a chat's state, never waits for it, and a failure
-//! here only means a conversation keeps its first message as its title.
+//! tried. If none works, a very long opening gets a plain local label instead of a chopped
+//! sentence. This is a side job: it never touches or waits for the live conversation.
 
 use crate::config::CustomAgent;
 use serde::{Deserialize, Serialize};
@@ -32,6 +30,8 @@ const TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_KEPT: usize = 5000;
 /// The prompt asks for 3 to 6 words; a word or two more is still a fine title.
 const MAX_WORDS: usize = 8;
+const REQUEST_CHARS: usize = 1600;
+const LONG_FALLBACK: &str = "Long Opening Message";
 /// A writer that answers with something unusable gets this many tries.
 const TRIES: usize = 2;
 
@@ -125,11 +125,11 @@ pub fn forget(agent: &str, id: &str) {
 
 // ---------- what counts as a title ----------
 
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
 }
 
-/// Accept a title only if it looks like one: 3-8 words, short, no links, paths, markup or
+/// Accept a title only if it looks like one: 2–8 words, short, no links, paths, markup or
 /// odd characters (the same checks as Pi's old add-on).
 pub fn clean_title(raw: &str) -> Option<String> {
     let title = raw.trim().trim_end_matches(['.', '!', '?', '。', '！', '？']).trim();
@@ -151,7 +151,7 @@ pub fn clean_title(raw: &str) -> Option<String> {
     let letters = title.chars().count();
     // languages written without spaces have no word count to check: allow a short run
     let unspaced = words == 1 && (3..=20).contains(&letters) && title.chars().all(|c| !c.is_ascii() && c.is_alphanumeric());
-    ((3..=MAX_WORDS).contains(&words) || unspaced).then(|| title.split_whitespace().collect::<Vec<_>>().join(" "))
+    ((2..=MAX_WORDS).contains(&words) || unspaced).then(|| title.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Is a title an agent reports just your first words (what most agents use until you rename a
@@ -164,7 +164,7 @@ pub fn is_automatic(reported: &str, first_said: &str) -> bool {
 }
 
 /// What the title is made from: the first message without attached file or skill bodies.
-pub fn opening_request(first_said: &str) -> String {
+fn opening_text(first_said: &str) -> String {
     let mut out = String::new();
     let mut rest = first_said;
     while let Some(start) = [rest.find("<file"), rest.find("<skill")].into_iter().flatten().min() {
@@ -176,8 +176,21 @@ pub fn opening_request(first_said: &str) -> String {
         }
     }
     out.push_str(rest);
-    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined.chars().take(1600).collect()
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Keep the size limit, but show the subject up front and the actual ask at the
+/// end. Use scalar boundaries so a long non-English message is safe to slice.
+fn title_excerpt(said: &str) -> (String, bool) {
+    const HEAD: usize = 600;
+    const GAP: &str = " … ";
+    const TAIL: usize = REQUEST_CHARS - HEAD - 3;
+    if said.chars().nth(REQUEST_CHARS).is_none() {
+        return (said.to_owned(), false);
+    }
+    let head = said.char_indices().nth(HEAD).map_or(said.len(), |(i, _)| i);
+    let tail = said.char_indices().rev().nth(TAIL - 1).map_or(0, |(i, _)| i);
+    (format!("{}{GAP}{}", said[..head].trim_end(), said[tail..].trim_start()), true)
 }
 
 /// The last non-empty line a program printed, if it is a title.
@@ -209,11 +222,13 @@ impl Writer {
     }
 }
 
-/// The agent itself first, then Claude Code and Pi on their defaults (if installed) as a
-/// fallback for when it can't answer. An agent is never listed twice.
-pub fn chain(own: Writer, claude_path: &str, pi_path: &str) -> Vec<Writer> {
+/// The agent itself first, then only connected fallback agents. Some("") uses PATH.
+pub fn chain(own: Writer, claude_path: Option<&str>, pi_path: Option<&str>) -> Vec<Writer> {
     let mut writers = vec![own];
-    for fallback in [Writer::Claude { path: claude_path.into(), model: String::new() }, Writer::Pi { path: pi_path.into(), model: String::new() }] {
+    for fallback in [
+        claude_path.map(|path| Writer::Claude { path: path.into(), model: String::new() }),
+        pi_path.map(|path| Writer::Pi { path: path.into(), model: String::new() }),
+    ].into_iter().flatten() {
         if writers.iter().all(|w| w.kind() != fallback.kind()) {
             writers.push(fallback);
         }
@@ -223,7 +238,7 @@ pub fn chain(own: Writer, claude_path: &str, pi_path: &str) -> Vec<Writer> {
 
 /// The command that writes one title with a program that has a saves-nothing one-shot mode.
 fn one_shot(writer: &Writer, exe: &Path) -> Option<Command> {
-    let mut c = Command::new(exe);
+    let mut c = crate::write_scope::command(exe, &[]);
     match writer {
         Writer::Claude { model, .. } => {
             // no user settings, hooks, plugins or MCP servers to load: it starts in about 3 s, not 7
@@ -249,7 +264,7 @@ fn one_shot(writer: &Writer, exe: &Path) -> Option<Command> {
 /// Run a one-shot command with the request on standard input; its output, if it succeeded in time.
 fn run_one_shot(mut cmd: Command, request: &str) -> Result<String, String> {
     crate::agent::as_plain_process(&mut cmd);
-    crate::util::hide_console(&mut cmd);
+    crate::util::in_background(&mut cmd);
     // somewhere neutral: nothing is saved, and no project's own instructions are read
     cmd.current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
@@ -303,11 +318,10 @@ pub struct Job {
     pub writers: Vec<Writer>,
 }
 
-/// Write a title for a new conversation, once, on a thread of its own. Nothing here can fail
-/// loudly: an error or even a panic is logged and the conversation keeps its first message.
-pub fn start(job: Job) {
-    let request = opening_request(&job.first_said);
-    if request.is_empty() || job.id.is_empty() || job.writers.is_empty() {
+/// Write a title for a new conversation on a thread of its own. Notify the UI
+/// only after the title is available to the normal saved-title readers.
+pub fn start(job: Job, published: impl FnOnce(&str) + Send + 'static) {
+    if job.id.is_empty() || job.writers.is_empty() {
         return;
     }
     let k = key(&job.agent, &job.id);
@@ -324,24 +338,17 @@ pub fn start(job: Job) {
     }
     let spawned = std::thread::Builder::new().name("luna-title".into()).spawn(move || {
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for writer in &job.writers {
-                for _ in 0..TRIES {
-                    match ask(writer, &request) {
-                        Ok(out) => match title_from_output(&out) {
-                            Some(title) => {
-                                crate::util::log(&format!("Title for {} written by {}: {title}", job.agent, writer.kind()));
-                                return set(&job.agent, &job.id, &title, &request);
-                            }
-                            // a model's answer varies: asking once more often gives a usable one
-                            None => crate::util::log(&format!("Title from {} wasn't usable: {}", writer.kind(), out.trim().chars().take(80).collect::<String>())),
-                        },
-                        Err(e) => {
-                            crate::util::log(&format!("Title from {} not made: {e}", writer.kind()));
-                            break; // it can't answer right now: the next writer, not the same again
-                        }
-                    }
-                }
+            let said = opening_text(&job.first_said);
+            if said.is_empty() {
+                return;
             }
+            let (request, long) = title_excerpt(&said);
+            let Some(title) = write_title(&job.writers, &request, long, ask) else { return };
+            // The comparison against a provider's automatic name needs the
+            // actual, contiguous prefix, not the sample sent to the writer.
+            let first = said.chars().take(REQUEST_CHARS).collect::<String>();
+            set(&job.agent, &job.id, &title, &first);
+            published(&title);
         }));
         if done.is_err() {
             crate::util::log("Title writer stopped unexpectedly");
@@ -350,6 +357,32 @@ pub fn start(job: Job) {
     if let Err(e) = spawned {
         crate::util::log(&format!("Title writer not started: {e}"));
     }
+}
+
+fn write_title(
+    writers: &[Writer],
+    request: &str,
+    long: bool,
+    mut ask: impl FnMut(&Writer, &str) -> Result<String, String>,
+) -> Option<String> {
+    for writer in writers {
+        for _ in 0..TRIES {
+            match ask(writer, request) {
+                Ok(out) => match title_from_output(&out) {
+                    Some(title) => {
+                        crate::util::log(&format!("Title written by {}", writer.kind()));
+                        return Some(title);
+                    }
+                    None => crate::util::log(&format!("Title from {} wasn't usable", writer.kind())),
+                },
+                Err(e) => {
+                    crate::util::log(&format!("Title from {} not made: {e}", writer.kind()));
+                    break;
+                }
+            }
+        }
+    }
+    long.then(|| LONG_FALLBACK.into())
 }
 
 #[cfg(test)]
@@ -364,7 +397,8 @@ mod tests {
     fn only_short_plain_titles_are_kept() {
         assert_eq!(clean_title("Fix conversation title naming.").as_deref(), Some("Fix conversation title naming"));
         assert_eq!(clean_title("  Debug   Luna title  bug \n").as_deref(), Some("Debug Luna title bug"));
-        assert_eq!(clean_title("Too short"), None);
+        assert_eq!(clean_title("Workspace Cleanup").as_deref(), Some("Workspace Cleanup"));
+        assert_eq!(clean_title("Short"), None);
         assert_eq!(clean_title("Agent-Based Characters in Football Manager Games").as_deref(), Some("Agent-Based Characters in Football Manager Games"));
         assert_eq!(clean_title("one two three four five six seven eight nine"), None);
         assert_eq!(clean_title("Open https://example.com now please"), None);
@@ -413,17 +447,48 @@ mod tests {
     #[test]
     fn attached_files_and_skill_text_are_left_out() {
         let said = "<file name=\"a.rs\">secret body</file> fix the bug <skill name=\"x\">long text</skill>please";
-        assert_eq!(opening_request(said), "fix the bug please");
-        assert_eq!(opening_request(&"a".repeat(5000)).chars().count(), 1600);
+        assert_eq!(opening_text(said), "fix the bug please");
+    }
+
+    #[test]
+    fn a_long_opening_keeps_the_topic_and_the_final_ask_inside_the_existing_budget() {
+        let said = format!("Notes about Luna {} Can you smooth the Back transition? <file>PRIVATE BODY</file>", "背景".repeat(6000));
+        let (excerpt, long) = title_excerpt(&opening_text(&said));
+        assert!(long);
+        assert!(excerpt.starts_with("Notes about Luna"));
+        assert!(excerpt.ends_with("Can you smooth the Back transition?"));
+        assert!(excerpt.chars().count() <= REQUEST_CHARS);
+        assert!(!excerpt.contains("PRIVATE BODY"));
+        assert_eq!(title_excerpt("A short message"), ("A short message".into(), false));
+        let limit = "ü".repeat(REQUEST_CHARS);
+        assert_eq!(title_excerpt(&limit), (limit, false));
+    }
+
+    #[test]
+    fn writers_can_retry_but_a_long_opening_still_gets_a_safe_label_if_none_can_title_it() {
+        let writers = [Writer::Pi { path: String::new(), model: String::new() }];
+        let (excerpt, long) = title_excerpt(&format!("{} Fix window motion", "x".repeat(2000)));
+        let mut starts = 0;
+        let result = write_title(&writers, &excerpt, long, |_, sent| {
+            assert!(sent.ends_with("Fix window motion"));
+            starts += 1;
+            Ok(if starts == 1 { "https://example.test" } else { "Window Motion" }.into())
+        });
+        assert_eq!(result.as_deref(), Some("Window Motion"));
+        assert_eq!(starts, 2);
+        let offline = |_: &Writer, _: &str| Err("offline".into());
+        assert_eq!(write_title(&writers, &excerpt, long, offline).as_deref(), Some(LONG_FALLBACK));
+        assert_eq!(write_title(&writers, "short", false, offline), None);
     }
 
     #[test]
     fn the_agent_itself_goes_first_and_nothing_is_listed_twice() {
         let kinds = |w: Vec<Writer>| w.iter().map(Writer::kind).collect::<Vec<_>>();
         let acp = Writer::Acp(CustomAgent { id: "g".into(), ..Default::default() });
-        assert_eq!(kinds(chain(acp, "", "")), ["acp", "claude", "pi"]);
-        assert_eq!(kinds(chain(Writer::Claude { path: String::new(), model: "x".into() }, "", "")), ["claude", "pi"]);
-        let pi = chain(Writer::Pi { path: String::new(), model: "a/b".into() }, "", "");
+        assert_eq!(kinds(chain(acp.clone(), None, None)), ["acp"]);
+        assert_eq!(kinds(chain(acp, Some(""), Some(""))), ["acp", "claude", "pi"]);
+        assert_eq!(kinds(chain(Writer::Claude { path: String::new(), model: "x".into() }, Some(""), Some(""))), ["claude", "pi"]);
+        let pi = chain(Writer::Pi { path: String::new(), model: "a/b".into() }, Some(""), Some(""));
         assert_eq!(kinds(pi.clone()), ["pi", "claude"]);
         assert_eq!(pi[0], Writer::Pi { path: String::new(), model: "a/b".into() }, "the chat's own model is kept");
     }

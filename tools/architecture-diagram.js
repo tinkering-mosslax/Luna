@@ -23,22 +23,22 @@ const groups = [
 ];
 
 const boxes = {
-  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: her sprite, menu, reply', 'previews, widget motion, speech gate'] },
-  panel: { col: 'screen', row: 1, title: 'Chat, Settings and Review request', lines: ['ui/chat.js, chat.html, chat.css', 'approval uses a separate WebView'] },
-  page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js'] },
+  luna: { col: 'screen', row: 0, title: 'Luna on the desktop', lines: ['cat_native/: sprite, menu, notices;', '+ when there is room; widget popup', 'summon; exclusive-display move'] },
+  panel: { col: 'screen', row: 1, title: 'Chat, Settings and widget sheets', lines: ['ui/chat.js: shell, Chat manages agents', 'Library manages widgets and downloads', 'shared chat picker; widget height cache'] },
+  page: { col: 'screen', row: 2, title: 'Widget page', lines: ['a kind\'s view.html in a sealed', 'iframe, with ui/kinds/kit.js', 'optional luna.site messages via host'] },
   worker: { col: 'screen', row: 3, title: 'Background pages', lines: ['hidden ui/worker.html: allowed', 'widgets\' pages in sealed iframes'] },
 
-  lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + approval.rs', lines: ['startup, settings and shortcuts;', 'prepares and places both windows;', 'config.rs; agent discovery off UI thread'] },
-  agent: { col: 'host', row: 1, title: 'agent.rs', lines: ['per-chat agents, approvals, Open chats;', 'checks showing; resolves open-chat titles'] },
-  host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'background.rs: allowed pages, cache'] },
-  kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages; reads', 'their animations; recycles deleted'] },
-  package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['reads .lunawidget downloads;', 'checks the selected download'] },
-  reminders: { col: 'host', row: 5, title: 'reminders.rs + widget_notices.rs', lines: ['checklist times, Due, to-do count;', 'opt-in notices for widget bubbles'] },
+  lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + approval.rs', lines: ['startup, settings and shortcuts;', 'places windows; routes Chat Find keys;', 'atomic widget revision activation'] },
+  agent: { col: 'host', row: 1, title: 'agent.rs + widget_edit.rs', lines: ['per-chat agents, approvals, Open chats;', 'tool-less editor for one chat’s draft;', 'write_scope.rs limits Windows writes'] },
+  host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'signed-in WebView2 with exact-origin grant;', 'background.rs: allowed pages, cache'] },
+  kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages;', 'serves cached review snapshots'] },
+  package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['checks selected .lunawidget files;', 'stages installs and updates'] },
+  reminders: { col: 'host', row: 5, title: 'reminders.rs + widget_notices.rs', lines: ['checklist times, to-do count; notices;', 'widget_bubble.rs: messages over Luna'] },
 
-  config: { col: 'outside', row: 0, title: 'config.json', lines: ['%APPDATA%\\luna: settings, shortcuts, seen', 'downloads; widget prefs, notices, cache'] },
-  agents: { col: 'outside', row: 1, title: 'Agent programs', lines: ['Pi, Claude Code, ACP agents', '(stdin/stdout, ACP)'] },
+  config: { col: 'outside', row: 0, title: 'config.json + widgets.json', lines: ['settings and shortcut commits in config;', 'widgets.json projects active and archived;', 'widget-workspaces: one draft per chat'] },
+  agents: { col: 'outside', row: 1, title: 'Agent connections', lines: ['Chat: connected Pi, Claude, ACP (stdio);', 'terminal history by folder; widget broker', 'uses Pi or Claude with no tools'] },
   apps: { col: 'outside', row: 2, title: 'Browser and apps', lines: ['websites open in the browser;', 'apps launch directly'] },
-  widgets: { col: 'outside', row: 3, title: '%APPDATA%\\luna\\kinds', lines: ['one folder per widget: kind.json,', 'view.html, icon.png, animations/'] },
+  widgets: { col: 'outside', row: 3, title: '%APPDATA%\\luna\\kinds', lines: ['one folder per widget: kind.json,', 'widget UI, controls and optional site script'] },
   downloads: { col: 'outside', row: 4, title: 'Downloads', lines: ['widget downloads, .lunawidget;', 'moved to the Recycle Bin once added'] },
   files: { col: 'outside', row: 5, title: 'Documents\\Luna', lines: ['each bubble\'s kept file', '(a checklist, notes, ...)'] },
 };
@@ -52,8 +52,8 @@ const arrows = [
   { from: 'page', to: 'panel', label: 'luna.* bridge', fromSide: 'top', toSide: 'bottom', both: true },
   { from: 'worker', to: 'host', label: 'tick, fetch, cache', toAt: 0.8, both: true },
   { from: 'lib', to: 'config', label: 'save, load', both: true },
-  { from: 'agent', to: 'agents', label: 'prompts, replies', both: true },
-  { from: 'host', to: 'apps', label: 'links, apps', fromAt: 0.3, toAt: 0.3 },
+  { from: 'agent', to: 'agents', label: 'chat / bounded edit', both: true },
+  { from: 'host', to: 'apps', label: 'open, or host site', fromAt: 0.3, toAt: 0.3 },
   { from: 'host', to: 'kinds', label: 'which widget', fromSide: 'bottom', toSide: 'top' },
   { from: 'kinds', to: 'widgets', label: 'read, recycle', fromAt: 0.3, toAt: 0.3 },
   { from: 'package', to: 'downloads', label: 'read, recycle', fromAt: 0.75, toAt: 0.75 },
@@ -85,7 +85,7 @@ function side(b, which, at = 0.5) {
 
 function draw() {
   const out = [];
-  const W = COLUMN.outside + WIDTH + 30, H = 792;
+  const W = COLUMN.outside + WIDTH + 30, H = 823;
   const groupTop = 74, groupBottom = ROW.at(-1) + 60 + 36;
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Manrope, 'Segoe UI', sans-serif">`);
   out.push(`<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="${MUTED}"/></marker></defs>`);
@@ -117,6 +117,7 @@ function draw() {
     out.push(`<text x="${f.x + 14}" y="${f.y + 21}" font-size="14" font-weight="700" fill="${INK}">${esc(b.title)}</text>`);
     b.lines.forEach((line, i) => out.push(`<text x="${f.x + 14}" y="${f.y + 21 + (i + 1) * LINE_H}" font-size="12" fill="${MUTED}">${esc(line)}</text>`));
   }
+  out.push(`<text x="30" y="804" font-size="12" fill="${MUTED}">Offline tests only: calendar/ and google_connections/ model Google Calendar, Gmail, Tasks and Drive; no live routes.</text>`);
   out.push('</svg>');
   return out.join('\n') + '\n';
 }

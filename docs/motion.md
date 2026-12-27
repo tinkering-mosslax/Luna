@@ -35,10 +35,28 @@ parts that work like it change with it.
    fades and moves by whole pixels. The chat opens by its outline growing out of Luna (a
    small rounded tab at the tail expanding to the full panel, on a no-bounce spring) and
    closes back into her the same way, a little quicker. Every panel (chat, Settings, a
-   widget) opens with the same motion (`--bubble-open-time`, 0.7 s) and closes with the same
+   widget) uses the same 0.7 s entrance once the panel is ready, including **Widget Settings**
+   from a bubble's right-click menu. The menu fades over 110 ms as the panel grows; an
+   ordinary widget page can load while the entrance runs. Every panel closes with the same
    sink (0.42 s), whether you press Back, click elsewhere, or open the full page from an
    embedded website panel. Its window hides when that motion has ended (`sinkIntoLuna`
-   in `chat.js`), not on a fixed timer that can cut the animation short.
+   in `chat.js`), not on a fixed timer that can cut the animation short. Once dismissal
+   starts, the glass keeps its current width and height even if content is removed or
+   settings reload. When Back returns to the row, the host hides the panel first, then
+   lets the row appear on the side it will actually occupy.
+   **What's over her head comes out of her and goes back into her** (`cat_native/presence.rs`): the
+   working dots, **Reply**, **Review request**, a widget's message and her own words, all alike. It
+   grows from a small drop at her head (a no-bounce spring, settled in 0.3 s) and sinks back in
+   (0.14 s, accelerating); its ink fades in once there is room and never scales. The moment a panel
+   is asked for it sinks in and grows out on Luna's other side (`panel_side`), all within about a
+   third of a second, so it is never in two places and never slides across her. As the panel
+   closes it sinks in, and it grows out over her head once the window is hidden; if its place is
+   the same with and without the panel it doesn't move at all. A clicked one sinks in at the click,
+   and opening a chat hides them until it's known which chat. Interrupted, it turns round from
+   wherever it is. It shares no spot with the menu's row: it waits inside her until the row has
+   tucked in (0.2 s, however many bubbles) or turned to her other side.
+   Opening never makes a button look chosen: a focus ring shows only once you use Tab or the
+   arrow keys (`by-keys` in `chat.js`), though the focus itself still moves for the keyboard.
 5. **Interruptible.** Height, hover and position follow their targets continuously, so a
    change mid-flight bends the motion instead of restarting it.
 6. **Luna moves like a cat, at pixel scale.** Anticipation before actions (a crouch before
@@ -47,25 +65,59 @@ parts that work like it change with it.
    laptop comes out in three quick steps (80 ms each: hugged, swept down, lid open) and
    goes back quicker (60 ms each); she types in bursts with pauses, not a steady loop.
 7. **Respect "Show animations in Windows".** When it's off, things appear in place.
+   Summoning normally uses a brief crouch, a distance-bounded leap and a landing
+   without opening or focusing a panel. Measure the flight and an explicit Chat
+   open separately.
+8. **Move around an exclusive display without taking focus.** The typing pose ends
+   before the laptop closes. Luna runs into view from a nearby screen edge and eases
+   to a stop; only the visible arrival is animated because the game owns the original
+   display. With Reduced Motion she fades in at the destination instead. The agent
+   never pauses for this choreography.
 
 Menus and conversation search use a solid inner surface so the outer glass never puts
-background words behind menu text. Menus appear with a short vertical translation and
-fade, without scaling the labels. Widget menus move focus to the first action, use arrow
-keys within the menu, and return focus to the opener on Esc.
+background words behind menu text. Floating dropdowns enter with a short translation
+and fade, without scaling labels. When dismissed, the Project, Worktree and Conversation
+lists stop taking input immediately. Over 190 ms their far edge is clipped in toward
+the opener while they fade and drift a few pixels back; labels are never scaled. The
+native widget action popup uses the same exit for Escape and outside presses. The inline
+command/model list folds and fades in 165 ms, while Library and agent row actions keep
+their short inline collapse and widget-kit menus keep their existing fade. Reduced Motion
+skips the exits. A panel or window that is being replaced can disappear with its own
+transition rather than holding up navigation. Widget menus move focus to the first
+action and use arrow keys within the menu; in-widget menus return focus to the opener
+on Escape.
 
-Native status bubbles use a roughly 220 ms changeover between dots, labels and
-reply previews. The same glass surface stays visible and clickable as it resizes.
-It makes room for the incoming words before crossfading the unscaled content, then
-settles to the new size. Dots, labels and previews share one centre over Luna's
+The Ctrl+F bar fades down into place at the top right of the transcript (160 ms) and
+fades back up on Esc (145 ms). It floats over the transcript; nothing resizes or
+moves when it opens. A match in older history crossfades in as a short slice of real chat
+bubbles; moving between nearby matches scrolls smoothly, and a match more than a
+screen away jumps with the same short fade. Clearing the query or closing the bar
+leaves the chat where it is. Reduced Motion swaps at once.
+
+Native status bubbles use a roughly 220 ms changeover for ordinary status changes.
+A reply preview times its entrance by the farthest glass edge's travel in logical
+pixels (about 150 ms for a short preview, 185 ms for a larger one, capped at 228 ms).
+The collapse takes 80% of the equivalent entrance time. The glass responds earlier
+but starts and stops without a step, and the unscaled text crossfades while it grows.
+The text is softly clipped at the moving edge so no empty, expanded balloon flashes
+before the preview. The same surface stays
+visible and clickable. Dots, labels and previews share one centre over Luna's
 resting position (an even width on whole pixels), so nothing steps sideways when one
-replaces another or during the changeover. A hovered preview fits to the pointer's
-entry point once per hover, not to every pointer movement: it moves up or down to take
-the pointer, and sideways only if the pointer is beyond its side. The carried chat is
-likewise kept to an even width centred on her. Windows' reduced-motion setting skips
-the changeover.
+replaces another or during the changeover. A hovered reply grows from the resting
+pill, not from the pointer's entry point. A one-line label widens it without growing
+taller; only extra lines need more height. The reply pill takes the pointer over its
+whole resting place from the start of its entrance. The whole pill remains in the preview; monitor edges can constrain the
+expansion, but entering from different sides doesn't change the path. If hover
+reverses mid-move, the shape and both labels continue from their last painted state.
+If a teaser expires during hover, leaving first closes it to **Reply**. Only once
+the pill is back does the notice hand off to the unread state or the next reply,
+without replaying the pill's entrance. The **Due** pill's hover preview behaves the same
+way. The update announcement doesn't fade while the pointer is on it; once its fade has
+begun, it finishes. The carried chat is likewise kept to an even
+width centred on her. Windows' reduced-motion setting skips the changeover.
 
 **Review request** doesn't change its words on hover. Its shadow begins to deepen as the pointer lands, then after a 35 ms pause the pill sinks into
-Luna (90 ms,
+Luna (0.14 s,
 accelerating: it shrinks toward its tail and fades) as Luna opens the original
 approval panel in its own window. It measures the cards before the entrance,
 fits the compact window to the monitor's work area, and anchors the tail to Luna
@@ -95,8 +147,18 @@ The glass grows from the tail using a transform; the unscaled contents fade in a
 glass has reached its full size. Only transforms and opacity animate on opening, so the
 browser can composite the entrance without a new outline to paint on each frame.
 The animation no longer waits for JavaScript to advance after a missed frame. The
-nominal entrance is still 700 ms; this cannot guarantee frames if the system compositor
-itself stalls. Closing still uses the clip animation. Reduced motion skips the entrance.
+nominal entrance is 700 ms; this cannot guarantee frames if the system compositor
+itself stalls. Closing scales the glass the same way. Reduced motion skips the entrance.
+Before any close hides its window, the page is *parked* (`parkBubble` in `chat.js`):
+no entrance, close or side classes, nothing animating, transparent, and two frames
+so that state is drawn before the hide. A hidden WebView keeps its styles and last
+frame; a bubble hidden mid-close could restart its close when shown again (the chat
+shrinking from full size, then opening), and one hidden while still drawn (Reduced
+Motion's instant close) could flash on the next show. A review that moves inline parks
+and hides at once, so it never covers the card.
+Chat, the floating review and the widget popup set `DWMWA_TRANSITIONS_FORCEDISABLED`,
+so Windows doesn't add its own zoom-fade on a window's first show; with Animation
+effects on, that made a panel look like it opened twice.
 A press inside the final glass footprint during the entrance is not an outside click.
 
 In the separately distributed To-do widget, rows that change position glide vertically for 220 ms with `--move`, starting from
@@ -108,48 +170,18 @@ the pointer moves again or the user returns to keyboard navigation. With reduced
 the list previews and applies the new order in place. Task deletion keeps its pixel
 dust; the Undo notice then enters with a short fade and translation above the add field.
 
-## Settings bubbles
+## Widget Library
 
-The grid, its details card and the action menus in Settings → Bubbles follow the rules
-above. With reduced motion, every change below applies in place.
+**+ → Widget Library** is a list, not a draggable copy of the
+desktop launcher. Active and archived entries retain their labels and icons during a
+change; a failed save restores the previous state. The action menu and confirmation
+animate their height on the same surface. Confirmed deletion fades and collapses the
+row before the Library removes it; the panel follows the layout while it moves. Dedicated detail and add pages use Luna's existing height
+transition; Update can appear without moving keyboard focus. Reduced motion skips
+the transitions.
 
-- **Card.** It opens with the existing short entrance. Switching tiles keeps the one card:
-  the old content fades out (90 ms), the new fades in (130 ms) without scaling text, and
-  the card eases to its new height (200 ms, `--move`). Closing disables its controls at
-  once, then fades and collapses it in place (180 ms); a new selection overrides a
-  pending close.
-- **Action menus.** Tile and gallery menus use the dropdowns' surface, rows and entrance
-  (`list-in`, sliding from the side they open on). A grid tile's menu (active or removed)
-  is centered in the panel; a gallery item's is right-aligned to its row. Confirmation replaces the
-  actions in the same menu, which stays in place.
-- **Remove and Restore.** The grid moves on the click and saves in the background; a
-  failed save glides it back. Each tile keeps its identity and icon while it moves,
-  dimming or brightening on the way. Within a row, tiles glide sideways (300 ms,
-  `cubic-bezier(0.4, 0, 0.2, 1)`, gentler at the start than `--move` over a tile's
-  width). A tile changing rows slips 14 px out the way it is going while fading, then
-  slips in from the other side at its new place, so nothing sweeps diagonally across the
-  grid. The grid's height eases too, so nothing below it jumps. Removing is not
-  deleting, so it has no pixel dust. Fresh icons follow once the tiles settle. Adding a
-  bubble glides its new tile in the same way while the card crossfades to it.
-- **The gallery, refreshed.** A download arriving or going, or a widget installed, while
-  **Add a bubble** is open rebuilds the gallery where it stands, never by crossfade: tiles
-  that stay glide to their new place with the grid's glide (`GLIDE` in chat.js: 300 ms,
-  `cubic-bezier(0.4, 0, 0.2, 1)`), a new tile fades and slides down 4 px into place
-  (220 ms, `--enter`), a gone one fades where it was (160 ms, `--exit`), and the card
-  eases to its new height with the same glide. No tile moves more than a few pixels a
-  frame.
-- **Update on a bubble card.** When a newer download arrives, **Update** fades in above
-  **Remove** and the card eases to fit it without rebuilding the other controls.
-- **New and Update marks.** A widget download's mark sits beside its name in Luna's
-  accent. Hovering a **New** tile fades the mark in place (160 ms, `--exit`); nothing
-  moves, and it stays seen. A mark that goes in a refresh (an update installed) fades the
-  same way; one that arrives fades in.
-- **Delete.** Deleting a shortcut or a gallery entry uses Luna's pixel dust, as deleting
-  does everywhere. A shortcut fades (150 ms, `--exit`) before the grid closes the gap.
-  After a widget is recycled, its gallery row fades out and the remaining rows and
-  bubble tiles glide into place.
-- **One shade.** A removed tile keeps one opacity; hover and focus show on its outline,
-  as on active tiles.
+The separate desktop popup holds the native row in place. A press inside Chat closes
+only the popup; a press on the desktop outside both also dismisses Chat.
 
 ## Sources
 
@@ -174,3 +206,61 @@ edge follows the glass by a translate, and its contents move back by the same am
 GPU reveals and hides them and they never move or get laid out again. That took the picker's
 repaints from about 250 to about 130 per opening, and the text no longer moves at all. The
 words of a panel that's leaving fade first (0.1 s), so the glass shrinks back over nothing.
+
+## Sending a message
+
+The conversation moves as one block (`glideRows` in `chat.js`). When your message, the
+typing dots, a reply, or a new line of a streaming reply joins the end of a conversation
+you are following, or the composer shrinks after a long message, every row on screen
+moves by the same distance. So the change is applied at once and the whole transcript is
+drawn back where it was by one shared offset (`translate` on the rows near the view: FLIP; not an inherited CSS variable,
+which would restyle every word in the transcript each frame). A
+critically damped spring (ω 15/s) brings it to zero in about 0.3 s, without overshoot. A
+change mid-glide adds to the offset and keeps the spring's speed, so a send followed a
+few milliseconds later by the typing dots, or a reply wrapping onto new lines while it
+streams, bends the motion instead of stalling, snapping or restarting. New rows only fade
+in (0.26 s): they rise with the rest from behind the composer. After a long message the
+rows wait up to 0.25 s for the sent message, so they go straight to where both changes put
+them instead of down and then up. Following the end goes by where rows will sit, never
+past the latest message. History, reopened chats and edits never animate (every row of
+a transcript put on screen whole is marked `no-anim`: the opening's `.instant` reset
+restarts CSS animations inside the bubble, which otherwise replayed each row's entrance
+as a second opening); Reduced Motion
+moves nothing, and looping indicators (the typing dots, a working dot) stand still: the
+global reduced rule runs every animation once, since an infinite loop shortened to
+0.01 ms restarts each frame at a random phase and strobes. The transcript reserves space for a layout scrollbar even before it
+overflows, so streaming a longer reply doesn't move messages sideways or rewrap
+previous lines. `tests/ui/send-motion.js` samples vertical motion and both horizontal edges
+as a reply crosses the scroll threshold.
+
+## Moving between pages on the same glass
+
+A widget's page, its Settings, Chats, a Customize conversation, and New Widget's
+pages (Chats, naming, Widget Library) all change the same way: `pageTransition` in
+`chat.js`. Anything the next page needs (its settings, saved chats, the chat's
+selection) is loaded first, while the current page stays as it is. Then the change
+is applied in one step inside a View Transition, and the old page's picture
+crossfades into the finished new page in 0.16 s (`--move`). There is never a
+"Loading" frame, an empty list that fills in, a page that swaps its words halfway
+through a fade, or bare glass between pages.
+
+The page is pictured inside the glass (`.clip-inner`), not with the glass itself.
+A change of size still springs as usual, and the pictures are cut to the glass's
+live edge (`--page-cut-*`). The old and new pictures
+keep their own size, so neither is stretched. The sheets' own CSS transitions are
+switched off for the swap (`panel-swap`), so nothing slides underneath the crossfade.
+Clicks during it reach the new page. The page header (Back, the title) is its own layer
+(`nameHead`): when the glass changes height it rides the glass's edge on the glass's own
+spring curve (a CSS `linear()` sampled from it), so Back never fades out in one place and
+in at another. The chip, Back, and selecting a row in Open Chats all use the
+same page transition. Selecting a row prepares the transcript while the picker is
+still visible, then reveals it and focuses the composer, even for the current
+chat. Back from Settings → Chats shows the mounted Settings straight away, while
+ordinary Chat restores behind it; Back from a conversation's list returns to that
+conversation. Removing a row from Open Chats or deleting a chat from a widget's
+Chats list fades and folds it in about 200 ms. The other rows close the gap without
+a slide sideways, bounce, or a second jump. The row only moves after removal is
+confirmed. Reduced Motion skips the fold and swaps pages at once.
+`tests/ui/page-motion.js` freezes
+these changes every 20 ms and checks for flashes, blank frames, and a dimming Back
+control.

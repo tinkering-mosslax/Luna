@@ -217,7 +217,7 @@ const setup = `
     await handoff.locator('#bubble.live #messages').getByText('Proceed?', { exact: true }).waitFor();
     await handoff.waitForFunction(() => !!window.__handoffMotion?.shell && !!window.__handoffMotion?.text);
     assert.deepEqual(await handoff.evaluate(() => window.__handoffMotion), { shell: 100, text: 'fade-in' });
-    assert.deepEqual(await calls(handoff, 'show_chat'), [{ chat: 4, notice: true, showing: 40 }]);
+    assert.deepEqual(await calls(handoff, 'show_chat'), [{ chat: 4, notice: true, showing: 40, have: [] }]);
     await approval.emulateMedia({ reducedMotion: 'no-preference' });
     await approval.evaluate(() => window.__emit('approval-inline', 1));
     assert.deepEqual(await calls(approval, 'approval_hide'), [{ id: 1 }]);
@@ -241,10 +241,14 @@ const setup = `
     await approval.emulateMedia({ reducedMotion: 'reduce' });
     await approval.evaluate(() => window.__emit('approval-reopen', { ...window.__firstReview, id: 4 }));
     await approval.locator('#bubble.live #approve-body').getByText('Proceed?', { exact: true }).waitFor();
-    assert.equal(await approval.evaluate(() => {
+    // Reduced motion: no tuck. It parks (transparent at once, so a later show can't flash
+    // the old review), then hides once that frame is drawn.
+    assert.deepEqual(await approval.evaluate(() => {
       window.__emit('approval-pointer-left', 4);
-      return window.__hidden;
-    }), 4);
+      const b = document.querySelector('#bubble');
+      return [b.classList.contains('live'), getComputedStyle(b).opacity, b.getAnimations().length];
+    }), [false, '0', 0]);
+    await approval.waitForFunction(() => window.__hidden === 4, null, { timeout: 1000 });
     console.log('PASS pointer exit plays the tuck unless reduced motion is enabled');
     await main(3);
     console.log('PASS handoff shows the inline request with short motion before picker refresh and immediately hides only the matching review');

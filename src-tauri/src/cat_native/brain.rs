@@ -13,15 +13,20 @@ pub struct Inputs {
     /// Clickable work is available outside the focused transcript.
     pub working_elsewhere: bool,
     pub unread: bool,
+    /// The Chat launcher belongs to Main Chat, not the desktop-wide Reply notice.
+    pub main_attention: bool,
     pub waiting: bool,
     /// A request is not already visible in the displayed transcript.
     pub waiting_elsewhere: bool,
-    /// Something on one of your lists is due (or nearly): see reminders.rs.
-    pub due: bool,
+    /// A chat's transcript is on screen (what's said of the chats leaves that one out).
+    pub chat_on_screen: bool,
+    /// A widget's message for over her head, by its number (see widget_bubble.rs).
+    pub message: Option<u64>,
     pub chat_open: bool,
     /// The shortcut menu holds Luna in place, but isn't the chat bubble.
     pub menu_open: bool,
     pub wander: bool,
+    pub mouse_summon: bool,
     pub perch: bool,
     pub speed: f64,
     /// Size multiplier: 0.75 small, 1.0 medium (default), 1.25 large.
@@ -163,8 +168,8 @@ pub enum Status {
     /// A completed turn; clicking the notice opens this exact chat.
     Finished(u64),
     Ask,
-    /// Something you have to do is due.
-    Due,
+    /// A widget's message, by its number; clicking it opens that widget.
+    Message(u64),
     /// A release announcement; clicking it opens the version section of Settings.
     #[cfg(windows)]
     Update,
@@ -409,7 +414,7 @@ impl Brain {
     }
 
     pub fn stays(i: &Inputs) -> bool {
-        i.chat_open || i.menu_open || i.busy || i.unread || i.waiting || i.due
+        i.chat_open || i.menu_open || i.busy || i.unread || i.waiting || i.message.is_some()
     }
 
     /// At least one chat is actively working, not merely waiting for input.
@@ -427,6 +432,19 @@ impl Brain {
     /// Her laptop is in front of her (coming out, in use, or being put away).
     pub fn laptop_out(&self) -> bool {
         self.laptop != Laptop::Away
+    }
+
+    /// Put away the props before relocating, without changing the real work state.
+    pub(super) fn pack_laptop(&mut self, now: Instant, reduced: bool) -> bool {
+        if reduced {
+            self.laptop = Laptop::Away;
+        } else if matches!(self.laptop, Laptop::Out(_)) {
+            let stage = self.laptop_view(now).map_or(0, |(_, _, stage)| stage);
+            self.laptop = Laptop::Closing { since: now, from: stage };
+        } else if self.laptop_view(now).is_none() {
+            self.laptop = Laptop::Away;
+        }
+        self.laptop == Laptop::Away
     }
 
     /// Out when she's working, away when she's not. Done working (or her chat opened), she
@@ -751,6 +769,31 @@ impl Brain {
         self.motion = Motion::Still;
         self.rest = Rest::Sit;
         self.next_decision = now + Duration::from_secs(4);
+    }
+
+    /// A directed, short crouch and leap with bounded travel time across the desktop.
+    pub fn leap_to_pointer(&mut self, to: (f64, f64), now: Instant, dpi: f64) -> bool {
+        let from = self.pos;
+        let dx = to.0 - from.0;
+        let dist = dx.hypot(to.1 - from.1) / dpi;
+        if dist < 12.0 { return false; }
+        self.go_home(from, now);
+        self.next_leg = None;
+        self.hop_since = None;
+        self.pouncing = false;
+        self.set_hover(false, now);
+        if dx.abs() > 1.0 { self.left = dx < 0.0; }
+        let dur = (0.24 + dist / 3300.0).clamp(0.24, 0.54);
+        let height = (14.0 + dist * 0.045).min(62.0) * dpi;
+        self.motion = Motion::Crouch {
+            until: now + Duration::from_millis(32),
+            jump: Jump { from, to, t0: now, dur, height, onto: None },
+        };
+        true
+    }
+
+    pub fn leaping(&self) -> bool {
+        matches!(self.motion, Motion::Crouch { .. } | Motion::Jump(_))
     }
 
     fn land(&mut self, now: Instant) {
@@ -1281,19 +1324,18 @@ impl Brain {
     }
 
     pub fn status(&self, i: &Inputs) -> Option<Status> {
+        // (an open panel changes where it goes, not what it is: see `panel_side` in win/above.rs)
         if self.leaving || self.is_held() {
             None
-        // Preserve the existing priority; ordinary statuses still live inside an open panel.
+        // Her own come first: a request for your OK, a reply, a chat working.
         } else if i.waiting {
-            (!i.chat_open).then_some(Status::Ask)
-        } else if i.due {
-            (!i.chat_open).then_some(Status::Due)
+            Some(Status::Ask)
         } else if i.unread {
-            (!i.chat_open).then_some(Status::Alert)
+            Some(Status::Alert)
         } else if i.working_elsewhere {
             Some(Status::Dots)
         } else {
-            None
+            i.message.map(Status::Message)
         }
     }
 
@@ -1420,7 +1462,7 @@ mod tests {
     use super::*;
 
     fn inputs() -> Inputs {
-        Inputs { busy: false, working_elsewhere: false, unread: false, waiting: false, waiting_elsewhere: false, due: false, chat_open: false, menu_open: false, wander: true, perch: true, speed: 1.0, size: 1.0 }
+        Inputs { busy: false, working_elsewhere: false, unread: false, main_attention: false, waiting: false, waiting_elsewhere: false, chat_on_screen: false, message: None, chat_open: false, menu_open: false, wander: true, mouse_summon: false, perch: true, speed: 1.0, size: 1.0 }
     }
 
     fn world(fg: Option<Surface>, perch_now: Option<Surface>) -> World {
@@ -1428,6 +1470,46 @@ mod tests {
         let mut screens = [Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; MAX_SCREENS];
         screens[0] = main;
         World { area: main, screens, n_screens: 1, size: (76.0, 60.0), px: 4.0, dpi: 1.0, fg, perch_now, user_idle: 0.0, cursor: None }
+    }
+
+    #[test]
+    fn packing_the_laptop_stops_the_typing_pose_without_stopping_work() {
+        let now = Instant::now();
+        let mut b = Brain::new((100.0, 200.0), now, 42);
+        let mut i = inputs();
+        i.busy = true;
+        let w = world(None, None);
+        b.mind_laptop(now, &i, &w);
+        let typing = now + LAPTOP_OUT_LEN;
+        assert_eq!(b.view(typing, &i, &w).anim, AnimId::Type);
+        assert!(!b.pack_laptop(typing, false));
+        assert_ne!(b.view(typing, &i, &w).anim, AnimId::Type);
+        assert_eq!(b.view(typing, &i, &w).laptop, Some(2));
+        let landing = typing + 3 * LAPTOP_AWAY_STEP + Duration::from_millis(660);
+        assert!(b.pack_laptop(landing, false));
+        assert!(b.view(landing, &i, &w).laptop.is_none());
+        assert!(Brain::working(&i));
+        b.mind_laptop(landing, &i, &w);
+        assert_eq!(b.view(landing + LAPTOP_OUT_LEN, &i, &w).anim, AnimId::Type);
+    }
+
+    #[test]
+    fn summon_crouches_travels_and_lands_under_its_time_budget() {
+        let t0 = Instant::now();
+        let start = (180.0, 820.0);
+        let target = (1700.0, 820.0);
+        let mut b = Brain::new(start, t0, 77);
+        let w = world(None, None);
+        let i = Inputs { chat_open: true, ..inputs() };
+        assert!(b.leap_to_pointer(target, t0, 1.0));
+        assert!(matches!(b.motion, Motion::Crouch { .. }));
+        b.tick(t0 + Duration::from_millis(60), &i, &w);
+        b.tick(t0 + Duration::from_millis(280), &i, &w);
+        assert!(b.pos.0 > start.0 && b.pos.0 < target.0 && b.pos.1 < start.1);
+        assert!(b.leaping());
+        b.tick(t0 + Duration::from_millis(620), &i, &w);
+        assert_eq!(b.pos, target);
+        assert!(!b.leaping());
     }
 
     #[test]
@@ -1663,7 +1745,7 @@ mod tests {
         let w = world(None, None);
         let working = Inputs { busy: true, ..inputs() };
         // Status flags alone do not start typing, or stop another chat from typing.
-        for i in [Inputs { chat_open: true, ..inputs() }, Inputs { unread: true, ..inputs() }, Inputs { waiting: true, ..inputs() }, Inputs { due: true, ..inputs() }] {
+        for i in [Inputs { chat_open: true, ..inputs() }, Inputs { unread: true, ..inputs() }, Inputs { waiting: true, ..inputs() }, Inputs { message: Some(1), ..inputs() }] {
             let mut b = Brain::new((1000.0, 980.0), t0, 3);
             let mut now = t0;
             assert!(run(&mut b, &mut now, 400, &i, &w).iter().all(|v| v.laptop.is_none()), "{i:?}");
@@ -1689,10 +1771,10 @@ mod tests {
         // A reminder does not interrupt typing. Once work stops she closes the lid
         // before leaping at the reminder.
         b.set_frantic(true);
-        let active = Inputs { due: true, ..working };
+        let active = Inputs { message: Some(1), ..working };
         let cursor = world_with_cursor((400.0, 700.0));
         assert!(run(&mut b, &mut now, 400, &active, &cursor).iter().all(|v| v.laptop == Some(2)));
-        let due = Inputs { due: true, ..inputs() };
+        let due = Inputs { message: Some(1), ..inputs() };
         let mut frames = vec![];
         for _ in 0..60 {
             now += Duration::from_millis(16);
@@ -1760,20 +1842,24 @@ mod tests {
     }
 
     #[test]
-    fn working_dots_stay_available_beside_another_open_chat_but_yield_to_attention() {
+    fn what_is_over_her_head_goes_by_importance_whatever_panel_is_open() {
         let b = Brain::new((100.0, 100.0), Instant::now(), 1);
-        let mut i = Inputs { busy: true, chat_open: true, ..inputs() };
+        let mut i = Inputs { busy: true, ..inputs() };
         // The current transcript already shows the work.
         assert_eq!(b.status(&i), None);
         i.working_elsewhere = true;
         assert_eq!(b.status(&i), Some(Status::Dots));
-        assert_eq!(b.status(&Inputs { unread: true, ..i }), None);
-        assert_eq!(b.status(&Inputs { due: true, ..i }), None);
+        assert_eq!(b.status(&Inputs { unread: true, ..i }), Some(Status::Alert));
+        // a widget's message waits for the dots, and for any of her own
+        let with = |i: Inputs| Inputs { message: Some(4), ..i };
+        assert_eq!(b.status(&with(i)), Some(Status::Dots));
+        assert_eq!(b.status(&with(Inputs { unread: true, ..i })), Some(Status::Alert));
+        assert_eq!(b.status(&with(inputs())), Some(Status::Message(4)));
+        for i in [i, inputs(), Inputs { unread: true, ..i }] {
+            assert_eq!(b.status(&with(Inputs { chat_open: true, ..i })), b.status(&with(i)), "the same beside an open panel");
+        }
         i.waiting = true;
-        assert_eq!(b.status(&i), None);
-        // closed, and she says so again
-        i.chat_open = false;
-        assert_eq!(b.status(&i), Some(Status::Ask));
+        assert_eq!(b.status(&with(i)), Some(Status::Ask));
     }
 
     #[test]
@@ -1987,7 +2073,7 @@ mod tests {
     fn saying_goodbye_she_curls_up_in_her_bed_beside_her() {
         let t0 = Instant::now();
         let w = world(None, None);
-        let i = Inputs { busy: true, unread: true, due: true, chat_open: true, ..inputs() };
+        let i = Inputs { busy: true, unread: true, message: Some(1), chat_open: true, ..inputs() };
         let mut b = Brain::new((800.0, 500.0), t0, 3);
         b.set_frantic(true);
         b.begin_farewell(t0, true);

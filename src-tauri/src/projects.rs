@@ -1,4 +1,4 @@
-//! Luna's project picker combines folders you add and folders with saved chats.
+//! Luna's project picker shows only folders you explicitly add.
 
 use crate::util::{hide_console, native_path, path_key};
 use serde::Serialize;
@@ -35,17 +35,12 @@ pub fn folder_name(path: &str) -> String {
 }
 
 pub fn list_projects(extra: &[String], hidden: &[String]) -> ProjectList {
-    let found = crate::sessions::folders_with_conversations();
-    ProjectList { projects: collect_projects(extra, &found, hidden) }
-}
-
-fn collect_projects(extra: &[String], found: &[String], hidden: &[String]) -> Vec<Project> {
     let mut seen: HashSet<_> = hidden.iter().map(|p| path_key(p)).collect();
-    extra.iter().map(|p| native_path(p))
-        .chain(found.iter().filter(|p| Path::new(p).is_dir()).cloned())
+    let projects = extra.iter().map(|p| native_path(p))
         .filter(|p| !p.is_empty() && seen.insert(path_key(p)))
         .map(|path| Project { name: folder_name(&path), path })
-        .collect()
+        .collect();
+    ProjectList { projects }
 }
 
 /// List a project's worktrees with `git worktree list`. Non-git folders get one entry.
@@ -97,13 +92,15 @@ pub fn list_worktrees(project: &str) -> Vec<Worktree> {
             w.name = w.branch.clone();
         }
     }
-    if out.is_empty() {
-        out.push(Worktree {
+    // A folder inside a checkout can have its own terminal history. Do not substitute
+    // the repository root when the user explicitly added that folder.
+    if !out.iter().any(|w| path_key(&w.path) == path_key(&project)) {
+        return vec![Worktree {
             name: folder_name(&project),
             path: project.clone(),
             branch: String::new(),
             is_main: true,
-        });
+        }];
     }
     out
 }
@@ -116,11 +113,10 @@ mod tests {
     fn projects_are_deduplicated_and_removed_folders_stay_hidden() {
         let current = std::env::current_dir().unwrap().to_string_lossy().into_owned();
         let extra = vec![current.clone(), current.clone()];
-        let found = vec![current.clone()];
-        let listed = collect_projects(&extra, &found, &[]);
+        let listed = list_projects(&extra, &[]).projects;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].path, current);
-        assert!(collect_projects(&extra, &found, std::slice::from_ref(&current)).is_empty());
-        assert_eq!(collect_projects(&[], &found, &[]).len(), 1);
+        assert!(list_projects(&extra, std::slice::from_ref(&current)).projects.is_empty());
+        assert!(list_projects(&[], &[]).projects.is_empty(), "terminal history is not a source of projects");
     }
 }

@@ -55,8 +55,12 @@ if (!LOCAL_KINDS || !fs.existsSync(path.join(LOCAL_KINDS, 'todo', 'view.html')))
     await p.goto('file://' + page);
     await p.waitForTimeout(800);
     await p.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0' }));
-    await p.waitForTimeout(1200);
-    const f = p.frame({ url: /luna-kind/ });
+    // (the list drawn: its page is ready for input)
+    await p.waitForFunction(() => !!document.querySelector('iframe.kind-frame'), null, { timeout: 10000 });
+    const f = await (await p.$('iframe.kind-frame')).contentFrame();
+    await f.locator('#open li .text').first().waitFor({ timeout: 10000 });
+    // and the bubble's entrance done: until then a click doesn't reach the page
+    await p.locator('#bubble.live:not(.pop)').waitFor({ timeout: 10000 });
     const file = () => p.evaluate(() => window.__kept.text);
     const pills = () => f.$$eval('#tabs > *', (l) => l.map((e) => (e.tagName === 'INPUT' ? '[' + e.value + ']' : e.getAttribute('aria-selected') === 'true' ? '*' + e.innerText.replace(/\s+/g, ' ').trim() : e.innerText.replace(/\s+/g, ' ').trim() || '+')));
     const open = () => f.$$eval('#open li .text', (l) => l.map((e) => e.textContent));
@@ -111,7 +115,11 @@ if (!LOCAL_KINDS || !fs.existsSync(path.join(LOCAL_KINDS, 'todo', 'view.html')))
     check(`${scheme}: the last one, with daily ones: "Done for today."`, (await p.$eval('#widget .note-line', (e) => e.textContent)) === 'Done for today.', await p.$eval('#widget .note-line', (e) => e.textContent));
     // the other tab: the raised pill flows to it, and its list comes in from that side
     await f.click('#tabs button:first-child');
-    await p.waitForTimeout(100);
+    // Sample once the pill has left its tab (a loaded renderer may start late).
+    await f.waitForFunction(() => {
+      const r = document.getElementById('tabs');
+      return parseFloat(getComputedStyle(r, '::before').left) < r.children[1].offsetLeft - 1;
+    }, null, { polling: 'raf', timeout: 3000 }).catch(() => {});
     const flow = await f.evaluate(() => { const r = document.getElementById('tabs'), cs = getComputedStyle(r, '::before'); return [parseFloat(cs.left), r.children[0].offsetLeft, r.children[1].offsetLeft, document.getElementById('page').className]; });
     check(`${scheme}: switching tabs: the pill flows over, the list comes in from the left`, flow[0] > flow[1] + 1 && flow[0] < flow[2] && flow[3] === 'from-left', flow);
     await p.waitForTimeout(500);
@@ -138,6 +146,12 @@ if (!LOCAL_KINDS || !fs.existsSync(path.join(LOCAL_KINDS, 'todo', 'view.html')))
     await p.keyboard.press('Escape');
     check(`${scheme}: Escape closes the menu and returns focus to its opener`, (await menu()).length === 0 &&
       (await focus())[0] === 'more' && await f.locator('#more').getAttribute('aria-expanded') === 'false', await focus());
+    await f.locator('#more').press('Enter');
+    await f.locator('#tabs').hover();
+    await p.mouse.wheel(0, 160);
+    await f.locator('.menu:not(.closing)').waitFor({ state: 'detached' });
+    check(`${scheme}: scrolling dismisses the widget context menu`,
+      await f.locator('#more').getAttribute('aria-expanded') === 'false');
     await f.locator('#more').press('Enter');
     await p.keyboard.press('Enter');
     await f.locator('#tabs .field').waitFor();

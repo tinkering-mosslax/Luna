@@ -16,6 +16,7 @@
 //   await luna.fetch(url)      GET from an https site kind.json names (`network`) and you
 //                              allowed: { status, ok, contentType, url, text, json() }
 //   luna.openLink(url)         open an http(s) page in your browser, from a click
+//   luna.open()                open the website or app this widget was made for, from a click
 //   luna.reportError(message)  note something that went wrong (Settings shows the last one)
 //   luna.version               the Luna this page runs in ("0.1.8")
 //   luna.background(fn)        a background page (kind.json `background`): fn() at each moment
@@ -23,14 +24,26 @@
 //   luna.cache                 a background page's own files beside the widget: write(name, text),
 //                              read(name), list(folder), fetch(url, name) for a picture
 //   await luna.notify(notices)  a background page's desktop notices for its bubble
+//   await luna.bubble.set(m)   a short message of this widget's own over Luna's head (kind.json
+//                              `bubble`): { id, text, detail, stayOnHover, clear }; the same id
+//                              changes it. await luna.bubble.clear(id) takes it away (no id: all)
 //   luna.menu(at, items)       a small menu (right-click, a "⋯" button): see `menu` below
 //   await luna.poof(el)        deleting: el goes up in a puff of her dust (see `poof`)
+//   luna.options               its own on/off choices (kind.json `options`), as chosen in
+//                              Widget Settings: { id: true/false }; luna.optionsChanged(fn)
+//   await luna.site.send(msg)  a message (a small object) to its script on the website it
+//                              works with (kind.json `site`, once you allowed it)
+//   luna.site.state(fn)        fn(state) with what that script last reported (null: none)
+//   await luna.site.signOut()  sign out of that website, in Luna
+// A page that fits its content (kind.json `fitContent`) reports its height by itself.
 (() => {
   const post = (m) => parent.postMessage({ luna: 1, ...m }, "*");
   let asked = 0;
   const waiting = new Map();
   const onChange = [];
   let warmVisibility, onTick, desktopNotices = false, version = "";
+  let options = Object.freeze({}), siteState = null, accountClick;
+  const onOptions = [], onSite = [];
   const ask = (op, data) =>
     new Promise((resolve, reject) => {
       const id = ++asked;
@@ -53,6 +66,15 @@
       root.dataset.luna = m.dark ? "dark" : "light";
       if (typeof m.desktopNotices === "boolean") desktopNotices = m.desktopNotices;
       if (typeof m.version === "string") version = m.version;
+      if (m.options && typeof m.options === "object") options = Object.freeze({ ...m.options });
+    } else if (m.op === "options") {
+      options = Object.freeze({ ...(m.data || {}) });
+      for (const fn of onOptions) fn(options);
+    } else if (m.op === "site-account-click") {
+      accountClick?.();
+    } else if (m.op === "site-state") {
+      siteState = m.data ?? null;
+      for (const fn of onSite) fn(siteState);
     } else if (m.op === "kind-visible") {
       warmVisibility?.(m.visible === true);
     } else if (m.op === "changed") {
@@ -200,6 +222,7 @@
         url: r.url, text: r.body, json: () => JSON.parse(r.body) });
     },
     openLink: (url) => post({ op: "open-link", data: String(url) }),
+    open: () => post({ op: "open" }),
     reportError: (message) => reportError(String(message)),
     get version() { return version; },
     background(fn) {
@@ -212,7 +235,28 @@
       fetch: (url, name) => ask("cache", { op: "fetch", name: String(name), url: String(url) }),
     }),
     notify: (notices) => ask("notify", notices),
+    bubble: Object.freeze({
+      set: (message) => ask("bubble", { op: "set", message }),
+      clear: (id) => ask("bubble", { op: "clear", id: id === undefined ? undefined : String(id) }),
+    }),
     get desktopNotices() { return desktopNotices; },
+    get options() { return options; },
+    optionsChanged: (fn) => void (typeof fn === "function" && onOptions.push(fn)),
+    site: Object.freeze({
+      send: (message) => ask("site", message && typeof message === "object" ? JSON.parse(JSON.stringify(message)) : {}),
+      state(fn) {
+        if (typeof fn !== "function") return;
+        onSite.push(fn);
+        fn(siteState);
+      },
+      // An optional Account button in Luna's widget header. Clicking it only opens
+      // the widget's own account UI; sign-out still needs its own confirmation.
+      account(fn) {
+        accountClick = typeof fn === "function" ? fn : null;
+        post({ op: "site-account", data: !!accountClick });
+      },
+      signOut: () => ask("site", { action: "signout" }),
+    }),
     menu,
     poof,
   });
@@ -242,4 +286,27 @@
   // to cancel something, say)
   addEventListener("keydown", (e) => e.key === "Escape" && !e.defaultPrevented && post({ op: "key", data: "Escape" }));
   post({ op: "hello" });
+  // Its height, for a widget that fits its content (Luna uses it only then).
+  let lastHeight = 0;
+  // (its content's height: the body's and the document's are the frame's, kit.css sets
+  // `height: 100%`, so they could never shrink)
+  const reportHeight = () => {
+    const body = document.body;
+    if (!body) return;
+    let bottom = 0;
+    for (const c of body.children) {
+      if (getComputedStyle(c).position === "fixed") continue;
+      bottom = Math.max(bottom, c.getBoundingClientRect().bottom + parseFloat(getComputedStyle(c).marginBottom || 0));
+    }
+    const h = Math.ceil(bottom + window.scrollY + parseFloat(getComputedStyle(body).paddingBottom || 0));
+    if (h > 0 && h !== lastHeight) { lastHeight = h; post({ op: "fit", data: h }); }
+  };
+  addEventListener("load", () => {
+    reportHeight();
+    if (typeof ResizeObserver !== "function" || !document.body) return;
+    const sizes = new ResizeObserver(reportHeight);
+    const watch = () => { sizes.disconnect(); for (const c of document.body.children) sizes.observe(c); reportHeight(); };
+    new MutationObserver(watch).observe(document.body, { childList: true });
+    watch();
+  });
 })();

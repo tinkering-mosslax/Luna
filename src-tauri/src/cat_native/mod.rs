@@ -12,8 +12,14 @@ use crate::talk::Moment;
 use std::time::{Duration, Instant};
 
 mod brain;
+#[cfg(any(windows, test))]
+mod fullscreen;
 mod menu;
 mod paint;
+#[cfg(any(windows, test))]
+mod presence;
+#[cfg(any(windows, test))]
+pub(crate) mod summon;
 #[cfg(any(windows, test))]
 mod replies;
 #[cfg(any(windows, test))]
@@ -23,5 +29,31 @@ mod win;
 
 pub use brain::*;
 pub use paint::*;
+
+pub enum MenuAction {
+    Warm,
+    Open(usize),
+    NewWidget,
+    WidgetContext(crate::config::Shortcut, WidgetMenuAnchor),
+    /// Right-clicked something of hers that has no menu: one that's open closes.
+    CloseContext,
+}
+
+#[derive(Clone)]
+pub struct WidgetMenuAnchor {
+    pub owner: isize,
+    pub button: (i32, i32, i32, i32),
+    pub work: (i32, i32, i32, i32),
+}
+
+#[derive(Clone, Copy)]
+pub enum WidgetMenuAction {
+    Settings,
+    Archive,
+    Delete,
+}
+
 #[cfg(windows)]
-pub use win::{glyph_of, glyph_of_png, quiet_mode, start, user_idle_secs, Handlers, Shared, ShortcutBubble};
+pub use win::{glyph_of, glyph_of_png, quiet_mode, user_idle_secs, Handlers, Shared, ShortcutBubble};
+#[cfg(windows)]
+pub(crate) use win::start;

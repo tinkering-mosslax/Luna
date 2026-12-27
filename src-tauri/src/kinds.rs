@@ -13,7 +13,7 @@
 //!
 //! Luna ships no kinds and never changes their folders on her own. You add one by making a
 //! folder here (`ui/kinds/README.md` says how, for you and for an agent), or by adding a
-//! downloaded `.lunawidget` from **Add a bubble** (see kind_package.rs).
+//! downloaded `.lunawidget` from **+ → Install Widget File…** (see kind_package.rs).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub struct Kind {
     #[serde(skip_deserializing)]
     pub id: String,
     pub name: String,
-    /// A line about it, for the gallery in Settings.
+    /// A line about it, shown when inspecting a widget package.
     pub about: String,
     /// The kind of file a bubble of it keeps ("To-do.md": a Markdown file). Each bubble's
     /// own is named after the bubble, in Documents\Luna unless you choose somewhere else.
@@ -41,13 +41,80 @@ pub struct Kind {
     /// Windows: show notices that a separate local program leaves for this kind's bubbles
     /// (see widget_notices.rs). Luna never starts that program.
     pub desktop_notices: bool,
+    /// It may show short messages over Luna's head (`luna.bubble`: see widget_bubble.rs). One
+    /// that keeps a checklist and has a background page then says itself when a to-do is due.
+    pub bubble: bool,
     /// The oldest Luna it works with ("0.1.8"); an older Luna says so instead of adding it.
     pub needs_luna: String,
     /// The sites its page may contact (exact host names, https only), once you allow them.
     pub network: Vec<String>,
     /// A page of its own (`worker.html`) that Luna keeps running out of sight while she
-    /// runs, once you allow it (see background.rs). It may contact only `network` sites.
+    /// runs, once you allow it (see background.rs). It may contact only `network` sites, if any.
     pub background: String,
+    /// A website it works with, signed in as you (see `site_home`), once you allow it.
+    pub site: Option<KindSite>,
+    /// On/off choices shown in its Widget Settings and given to its page (`luna.options`).
+    pub options: Vec<KindOption>,
+    /// Its bubble fits the height its page reports until you size it yourself.
+    pub fit_content: bool,
+}
+
+/// A website a widget works with: Luna keeps the site open out of sight in its own
+/// window, signed in as you, and runs the widget's `script` there (on that site only).
+/// The widget's page and its script talk only through Luna (`luna.site` in kit.js).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KindSite {
+    /// The site's address (https only), where its page window starts.
+    pub home: String,
+    /// A script in the widget's folder, run in the site's pages.
+    pub script: String,
+}
+
+/// One on/off choice a widget offers (`id`: letters, digits and dashes).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KindOption {
+    pub id: String,
+    pub label: String,
+    pub default: bool,
+}
+
+/// The largest site script Luna will run.
+pub const MAX_SITE_SCRIPT: u64 = 256 * 1024;
+
+/// The site a kind works with, as its origin ("https://music.example.com"), if it names a
+/// valid https address with a plain host name (no user, password or port).
+pub fn site_home(kind: &Kind) -> Option<String> {
+    let site = kind.site.as_ref()?;
+    let url = tauri::Url::parse(site.home.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    (url.scheme() == "https" && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && valid_host(&host) && safe_relative(site.script.trim()) && site.script.trim().ends_with(".js"))
+        .then(|| format!("https://{host}"))
+}
+
+/// The script a kind runs on its site, read from its own folder (capped in size).
+pub fn site_script(kind: &Kind) -> Option<String> {
+    site_home(kind)?;
+    let path = dir().join(&kind.id).join(kind.site.as_ref()?.script.trim());
+    let resolved = path.canonicalize().ok()?;
+    let folder = dir().join(&kind.id).canonicalize().ok()?;
+    (resolved.starts_with(&folder) && std::fs::metadata(&resolved).ok()?.len() <= MAX_SITE_SCRIPT)
+        .then(|| std::fs::read_to_string(&resolved).ok()).flatten()
+}
+
+/// The choices a kind offers, valid ones only, each once (at most twelve).
+pub fn options(kind: &Kind) -> Vec<KindOption> {
+    let mut out: Vec<KindOption> = Vec::new();
+    for o in &kind.options {
+        let id = o.id.trim().to_string();
+        let label: String = o.label.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if valid_id(&id) && !label.is_empty() && !out.iter().any(|x| x.id == id) && out.len() < 12 {
+            out.push(KindOption { id, label, default: o.default });
+        }
+    }
+    out
 }
 
 /// This Luna's version, for a kind's `needsLuna`.
@@ -79,7 +146,7 @@ pub fn needs_newer(kind: &Kind) -> Option<String> {
     }
 }
 
-/// Why a kind can't be used by this Luna, in words for the gallery and its bubble.
+/// Why a kind can't be used by this Luna, shown in package details and on its bubble.
 pub fn needs_newer_message(kind: &Kind) -> Option<String> {
     needs_newer(kind).map(|v| format!("{} needs Luna {v} or newer.", kind.name))
 }
@@ -109,18 +176,19 @@ pub fn capabilities(kind: &Kind, has_animations: bool) -> serde_json::Value {
         "network": network_hosts(kind),
         "background": background_page(kind).is_some(),
         "notices": kind.desktop_notices,
+        "bubble": kind.bubble,
         "preload": kind.preload,
         "reminders": kind.reminders == "checklist",
         "animations": has_animations,
         "needsNewer": needs_newer(kind),
+        "site": site_home(kind).map(|o| o.trim_start_matches("https://").to_string()),
     })
 }
 
-/// The background page a kind names, if it's a page in its own folder (and it can contact
-/// sites: without any, there is nothing for it to do out of sight).
+/// The background page a kind names, if it's a page in its own folder.
 pub fn background_page(kind: &Kind) -> Option<String> {
     let page = kind.background.trim();
-    (safe_relative(page) && page.ends_with(".html") && !network_hosts(kind).is_empty()).then(|| page.to_string())
+    (safe_relative(page) && page.ends_with(".html")).then(|| page.to_string())
 }
 
 /// Whether an installed kind has any animations of its own.
@@ -198,7 +266,7 @@ fn read(root: &Path, id: &str) -> Option<Kind> {
 }
 
 /// A usable kind: a valid folder name with a readable manifest and a page. Anything
-/// less is left out, so a missing or broken widget never reaches the gallery or a frame.
+/// less is left out, so a missing or broken widget is not offered as a starting widget.
 fn usable(root: &Path, id: &str) -> Option<Kind> {
     (valid_id(id) && root.join(id).join("view.html").is_file()).then(|| read(root, id)).flatten()
 }
@@ -216,9 +284,24 @@ pub fn list() -> Vec<Kind> {
     kinds
 }
 
-/// Delete kind `id`: its folder goes to the Recycle Bin (recoverable). The files its
-/// bubbles keep live elsewhere (Documents\Luna) and stay.
-pub fn delete<'a>(id: &str, kept: impl Iterator<Item = &'a str>) -> Result<(), String> {
+/// A checked package path. Validation does not touch either the package or its data.
+pub(crate) struct KindDeletion<'a> {
+    id: &'a str,
+    path: PathBuf,
+}
+
+impl KindDeletion<'_> {
+    pub(crate) fn recycle(self) -> Result<(), String> {
+        crate::util::to_recycle_bin(&self.path)?;
+        // Only downloaded copies, never the user's saved widget file.
+        if let Some(cache) = cache_dir(self.id) {
+            let _ = std::fs::remove_dir_all(cache);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn prepare_delete<'a>(id: &'a str, kept: impl Iterator<Item = &'a str>) -> Result<KindDeletion<'a>, String> {
     let root = dir();
     let folder = root.join(id);
     let missing = || "That widget isn't installed.".to_string();
@@ -241,12 +324,7 @@ pub fn delete<'a>(id: &str, kept: impl Iterator<Item = &'a str>) -> Result<(), S
     if kept.filter_map(|p| Path::new(p).canonicalize().ok()).any(|p| p.starts_with(&resolved)) {
         return Err("Move the bubble's saved file out of the widget folder first.".into());
     }
-    crate::util::to_recycle_bin(&resolved)?;
-    // what its background page saved goes with it (downloaded copies, nothing of yours)
-    if let Some(cache) = cache_dir(id) {
-        let _ = std::fs::remove_dir_all(cache);
-    }
-    Ok(())
+    Ok(KindDeletion { id, path: resolved })
 }
 
 /// One usable kind, by its folder name.
@@ -289,10 +367,28 @@ pub fn serve(path: &str) -> (u16, &'static str, Vec<u8>) {
     if let Some(name) = path.strip_prefix("_luna/") {
         return KIT.iter().find(|(n, ..)| *n == name).map(|(_, mime, b)| (200, *mime, b.to_vec())).unwrap_or((404, "text/plain", vec![]));
     }
+    // A Customize draft's reviewed snapshot: `/_draft/<snapshot>/<file>`.
+    let (draft, path) = match path.strip_prefix("_draft/") {
+        Some(rest) => (true, rest),
+        None => (false, path),
+    };
     let (id, rest) = path.split_once('/').unwrap_or((path, ""));
     let rest = rest.split(['?', '#']).next().unwrap_or("");
-    if !valid_id(id) || !(rest.is_empty() || safe_relative(rest)) {
+    if !(rest.is_empty() || safe_relative(rest)) || (!draft && !valid_id(id)) {
         return (404, "text/plain", vec![]);
+    }
+    if draft {
+        let name = if rest.is_empty() { "view.html" } else { rest };
+        let Some(bytes) = crate::widget_workspace::preview_file(id, name) else {
+            return (404, "text/plain", vec![]);
+        };
+        if name.ends_with(".html") {
+            return match std::str::from_utf8(&bytes) {
+                Ok(html) => (200, "text/html", with_kit(html).into_bytes()),
+                Err(_) => (404, "text/plain", vec![]),
+            };
+        }
+        return (200, mime_of(name), bytes);
     }
     let base = dir().join(id);
     if rest.is_empty() || rest.ends_with(".html") {
@@ -300,12 +396,41 @@ pub fn serve(path: &str) -> (u16, &'static str, Vec<u8>) {
         let Ok(html) = std::fs::read_to_string(base.join(page)) else { return (404, "text/plain", vec![]) };
         return (200, "text/html", with_kit(&html).into_bytes());
     }
-    // The kind's own files first; then what its background page saved (see `cache_write`),
-    // which outlives an update of the kind.
-    match std::fs::read(base.join(rest)).or_else(|e| cache_file(id, rest).ok_or(e).and_then(std::fs::read)) {
+    // The kind's own files first; then what its background page saved (see `cache_write`).
+    let file = std::fs::read(base.join(rest)).or_else(|e| cache_file(id, rest).ok_or(e).and_then(std::fs::read));
+    match file {
         Ok(b) => (200, mime_of(rest), b),
         Err(_) => (404, "text/plain", vec![]),
     }
+}
+
+/// The address of a Customize draft's page, for its preview.
+pub fn draft_url(token: &str) -> String {
+    page_url(&format!("_draft/{token}"))
+}
+
+/// Preview may only load assets from its snapshot and Luna's kit, not other widget pages.
+/// An installed widget's page policy when it may show pictures from allowed sites: only
+/// the `network` hosts it still asks for and you allowed (https). None: `PAGE_POLICY`.
+pub(crate) fn page_policy(id: &str, granted: &[String]) -> Option<String> {
+    if !valid_id(id) || granted.is_empty() { return None; }
+    let kind = find(id)?;
+    let hosts: Vec<String> = network_hosts(&kind).into_iter().filter(|h| granted.contains(h)).map(|h| format!("https://{h}")).collect();
+    (!hosts.is_empty()).then(|| PAGE_POLICY.replace("img-src 'self' data:", &format!("img-src 'self' data: {}", hosts.join(" "))))
+}
+
+pub(crate) fn draft_policy(path: &str) -> Option<String> {
+    let (token, _) = path.trim_start_matches('/').strip_prefix("_draft/")?.split_once('/')?;
+    let (id, fingerprint) = token.rsplit_once('-')?;
+    if !crate::widget_workspace::valid_id(id) || fingerprint.len() != 32
+        || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let draft = draft_url(token);
+    let kit = page_url("_luna");
+    Some(format!("default-src 'none'; script-src 'unsafe-inline' {draft} {kit}kit.js; \
+        style-src 'unsafe-inline' {draft} {kit}kit.css; img-src {draft} data:; \
+        font-src {draft} {kit}fonts/; connect-src 'none'; form-action 'none'; base-uri 'none'"))
 }
 
 // ---------- what a background page keeps beside its kind ----------
@@ -557,14 +682,16 @@ mod tests {
         std::fs::write(&kept, "- [ ] keep me").unwrap();
         let inside = d.join("notes/Inside.md");
         std::fs::write(&inside, "keep me too").unwrap();
-        assert!(delete("notes", inside.to_str().into_iter()).is_err());
+        assert!(prepare_delete("notes", inside.to_str().into_iter()).is_err());
         assert!(inside.is_file());
         std::fs::rename(&inside, d.join("Inside.md")).unwrap();
-        delete("notes", kept.to_str().into_iter()).unwrap();
+        let prepared = prepare_delete("notes", kept.to_str().into_iter()).unwrap();
+        assert!(d.join("notes/view.html").is_file(), "validation alone never recycles the package");
+        prepared.recycle().unwrap();
         assert!(!d.join("notes").exists() && find("notes").is_none());
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "- [ ] keep me");
         for not_installed in ["notes", "../outside", "Not-An-Id", ""] {
-            assert!(delete(not_installed, std::iter::empty()).is_err(), "{not_installed}");
+            assert!(prepare_delete(not_installed, std::iter::empty()).is_err(), "{not_installed}");
         }
         std::env::remove_var("LUNA_KINDS");
         let _ = std::fs::remove_dir_all(d);
@@ -623,6 +750,21 @@ mod tests {
         for bad in ["/notes/../secret.txt", "/../secret.txt", "/notes/..", "/NOTES/", "/notes/.hidden", "/notes/C:/x", "/_luna/nope.js"] {
             assert_eq!(serve(bad).0, 404, "{bad}");
         }
+        // A preview only serves the reviewed in-memory snapshot (not workspace files).
+        let id = "w-0123456789abcdef01234567-abcdef01abcdef01abcdef01abcdef01";
+        let policy = draft_policy(&format!("/_draft/{id}/")).unwrap();
+        assert!(policy.contains("default-src 'none'") && policy.contains(&draft_url(id)));
+        assert!(!policy.contains(&page_url("notes")));
+        crate::widget_workspace::test_preview(id, b"<html><head></head><body>draft</body></html>");
+        let (code, _, body) = serve(&format!("/_draft/{id}/"));
+        let page = String::from_utf8(body).unwrap();
+        assert!(code == 200 && page.contains("/_luna/kit.js") && page.contains("draft"));
+        assert!(draft_url(id).ends_with(&format!("/_draft/{id}/")));
+        for bad in [format!("/_draft/{id}/../AGENTS.md"), "/_draft/w-1/".into(), "/_draft/../notes/".into()] {
+            assert_eq!(serve(&bad).0, 404, "{bad}");
+        }
+        assert_eq!(serve(&format!("/_draft/{id}/bubble.json")).0, 404);
+        assert_eq!(serve(&format!("/_draft/{id}/view.html")).0, 200);
         std::env::remove_var("LUNA_KINDS");
     }
 

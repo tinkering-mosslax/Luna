@@ -1,15 +1,12 @@
 //! Every bubble you add is a widget, worked out from what it points at, with nothing
 //! written for any particular app:
 //!
-//! - YouTube Music (music.youtube.com, or its installed web app): Luna runs the site
-//!   herself, hidden, signed in as you. Her widget shows what it's playing from the
-//!   standard media information sites give Windows for its media keys; "Open" shows the
-//!   whole site inside Luna.
-//! - any other website: a link, opened in your browser.
+//! - a website: a link, opened in your browser.
 //! - a program, file or folder: open it.
 //!
-//! A bubble can also be a kind (a to-do list, or one you made): its own page, keeping a
-//! file (see kinds.rs). Other sites and apps get custom behaviour only as a kind.
+//! A bubble can also be a kind (a to-do list, YouTube Music, or one you made): its own
+//! page, keeping a file or working with a website you allowed (see kinds.rs). Sites and
+//! apps get custom behaviour only as a kind.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -20,8 +17,8 @@ use std::path::{Path, PathBuf};
 pub enum Widget {
     /// An ordinary website, opened in the user's browser.
     Link { url: String },
-    /// A website with a dedicated in-Luna experience.
-    Web { url: String },
+    /// An editable local launcher, never a remote frame and never auto-executed.
+    LaunchCard { destination: String, #[serde(rename = "actionLabel")] action_label: String },
     App { path: String },
     File { path: String },
     /// A kind of bubble: its page (`url`) and the file it keeps.
@@ -121,18 +118,46 @@ pub(crate) fn widget_of(sc: &crate::config::Shortcut) -> Widget {
         return Widget::Kind { id: sc.kind.clone(), path: t, url: crate::kinds::page_url(&sc.kind) };
     }
     match resolve_shortcut(sc) {
-        TargetKind::Web(url) if is_music_site(&url) => Widget::Web { url },
-        TargetKind::Web(url) => Widget::Link { url },
-        TargetKind::App(p) | TargetKind::Installed(p) => Widget::App { path: p.to_string_lossy().into_owned() },
+        TargetKind::Web(url) => sc.launch_label.as_ref()
+            .map(|label| Widget::LaunchCard { destination: url.clone(), action_label: label.clone() })
+            .unwrap_or(Widget::Link { url }),
+        TargetKind::App(p) | TargetKind::Installed(p) => {
+            let path = p.to_string_lossy().into_owned();
+            sc.launch_label.as_ref()
+                .map(|label| Widget::LaunchCard { destination: path.clone(), action_label: label.clone() })
+                .unwrap_or(Widget::App { path })
+        },
         TargetKind::Other => Widget::File { path: t },
     }
 }
 
-/// Only YouTube Music gets Luna's embedded player; the address must really be its host.
-fn is_music_site(url: &str) -> bool {
-    tauri::Url::parse(url).is_ok_and(|url| {
-        matches!(url.scheme(), "https" | "http") && url.host_str() == Some("music.youtube.com")
-    })
+pub(crate) fn opens_directly(sc: &crate::config::Shortcut, widget: &Widget) -> bool {
+    match widget {
+        Widget::App { .. } | Widget::Link { .. } | Widget::File { .. } | Widget::LaunchCard { .. } =>
+            sc.features.as_ref().and_then(|features| features.open_directly)
+                .unwrap_or(matches!(widget, Widget::App { .. } | Widget::Link { .. })),
+        _ => false,
+    }
+}
+
+#[test]
+fn launch_behavior_keeps_legacy_defaults_and_never_bypasses_a_widget() {
+    use crate::config::{Shortcut, WidgetFeatures};
+    let mut sc = Shortcut { target: "https://example.test/".into(), ..Default::default() };
+    assert!(opens_directly(&sc, &widget_of(&sc)));
+    sc.features = Some(WidgetFeatures { open_directly: Some(false), ..Default::default() });
+    assert!(!opens_directly(&sc, &widget_of(&sc)));
+    sc.launch_label = Some("Read".into());
+    sc.features.as_mut().unwrap().open_directly = Some(true);
+    assert!(opens_directly(&sc, &widget_of(&sc)));
+    // A widget of its own (YouTube Music, a to-do list) always opens its widget.
+    sc.target = "https://music.youtube.com/".into();
+    sc.kind = "youtube-music".into();
+    assert!(!opens_directly(&sc, &widget_of(&sc)));
+    // The address alone is just a website now.
+    sc.kind.clear();
+    sc.launch_label = None;
+    assert!(matches!(widget_of(&sc), Widget::Link { .. }));
 }
 
 pub(crate) fn target_kind(target: &str) -> TargetKind {
@@ -154,7 +179,7 @@ pub(crate) fn target_kind(target: &str) -> TargetKind {
     TargetKind::Other
 }
 
-/// The window a website widget's page lives in (one per site, kept while Luna runs).
+/// The cache key of an ordinary website shortcut's icon (one per host).
 pub fn web_label(url: &str) -> String {
     // FNV-1a: stable across runs, so the label (and the site's sign-in) never changes
     let mut h: u64 = 0xcbf29ce484222325;
@@ -163,19 +188,6 @@ pub fn web_label(url: &str) -> String {
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("web-{h:016x}")
-}
-
-/// The last two parts of a site's name: "music.youtube.com" -> "youtube.com".
-pub fn site_tail(url: &str) -> String {
-    let host = site_of(url);
-    let parts: Vec<&str> = host.rsplit('.').take(2).collect();
-    parts.into_iter().rev().collect::<Vec<_>>().join(".")
-}
-
-/// Is `url` on the same site as the widget's (music.youtube.com and www.youtube.com are;
-/// accounts.google.com isn't)?
-pub fn same_site(url: &str, home: &str) -> bool {
-    site_tail(url) == site_tail(home)
 }
 
 /// "https://music.youtube.com/?x=1" -> "music.youtube.com".
@@ -479,313 +491,36 @@ pub fn icon_path(url: &str) -> Option<PathBuf> {
     Some(crate::config::config_dir()?.join("icons").join(format!("{}.png", web_label(url))))
 }
 
-/// Runs inside every website widget's page. It reports the page's title, icon and what it's
-/// playing, from the standard media information (navigator.mediaSession) and the page's
-/// audio or video, and works the player the same way the media keys do.
-pub const BRIDGE: &str = r#"
-(() => {
-  if (window.top !== window || window.__luna) return;
-  const ID = "__LUNA_ID__";
-  const invoke = (cmd, args) => window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke(cmd, args).catch(() => {});
-  // the page's own media-key handlers (play, next track, ...), kept so Luna can use them
-  const handlers = {};
-  try {
-    const ms = navigator.mediaSession, set = ms.setActionHandler.bind(ms);
-    ms.setActionHandler = (action, fn) => { handlers[action] = fn; return set(action, fn); };
-  } catch (_) {}
-  const media = () => {
-    const all = [...document.querySelectorAll("video, audio")];
-    return all.find((m) => !m.paused) || all.find((m) => m.currentSrc && m.duration) || null;
-  };
-  // YouTube Music can replace the media element or reset its volume. Keep Luna's
-  // slider choice in the site's persistent WebView storage, not on a single track.
-  const keepVolume = location.hostname === "music.youtube.com";
-  const volumeKey = "luna:player-volume";
-  let preferredVolume = null;
-  if (keepVolume) {
-    try {
-      const raw = localStorage.getItem(volumeKey);
-      const v = Number(raw);
-      if (raw !== null && Number.isFinite(v) && v >= 0 && v <= 1) preferredVolume = v;
-    } catch (_) {}
-  }
-  const mediaPrototype = HTMLMediaElement.prototype;
-  const volumeProperty = Object.getOwnPropertyDescriptor(mediaPrototype, "volume");
-  function restoreVolume(m) {
-    if (m && preferredVolume !== null && volumeProperty.get.call(m) !== preferredVolume) {
-      volumeProperty.set.call(m, preferredVolume);
-    }
-  }
-  if (keepVolume) {
-    // A volumechange event comes too late: the site has already changed the live volume.
-    // Keep the browser's native getter and settle writes before they reach the audio element.
-    Object.defineProperty(mediaPrototype, "volume", {
-      ...volumeProperty,
-      set(value) { volumeProperty.set.call(this, preferredVolume ?? value); },
-    });
-    // A new element starts at full volume, including one played before it joins the page.
-    const play = mediaPrototype.play;
-    mediaPrototype.play = function () {
-      restoreVolume(this);
-      return play.call(this);
-    };
-  }
-  const biggest = (art) => (art || []).slice().sort((a, b) => parseInt(b.sizes || 0) - parseInt(a.sizes || 0))[0];
-  const icon = () => {
-    const links = [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')];
-    const best = links.sort((a, b) => parseInt((b.sizes && b.sizes.value) || 0) - parseInt((a.sizes && a.sizes.value) || 0))[0];
-    return best ? best.href : location.origin + "/favicon.ico";
-  };
-  let lastTrackClock = null;
-  function musicTrack(md) {
-    if (!keepVolume) return null;
-    const player = [document.getElementById("movie_player"), document.querySelector("ytmusic-player-bar")?.playerApi_]
-      .find((p) => typeof p?.getVideoData === "function" && typeof p.getPlayerResponse === "function");
-    if (!player) return null;
-    // Media Session metadata, the player response, and playback can switch at different
-    // times. Use the site's video ID to match the response before showing its length.
-    try {
-      const id = player.getVideoData()?.video_id;
-      const details = player.getPlayerResponse()?.videoDetails;
-      const measured = Number(player.getDuration?.());
-      const position = Number(player.getCurrentTime?.());
-      const playback = player.getPlayerState?.();
-      const playing = playback === 1 || playback === 3;
-      if (!id || details?.videoId !== id) return { timingPending: true, advancing: false, t: 0, dur: 0 };
-      const length = Number(details.lengthSeconds);
-      const live = details.isLive === true;
-      // A different video with the same length can still be on the previous clock.
-      const old = lastTrackClock;
-      const oldClock = old && old.id !== id && Math.abs(old.dur - measured) < 0.1 && position > 2 && position >= old.t - 0.5;
-      const knownLength = Number.isFinite(length) && length > 0;
-      const matched = Number.isFinite(position) && position >= 0 && !oldClock &&
-        (live || (knownLength && Math.abs(measured - length) <= 2 && position <= measured + 0.1));
-      if (matched) lastTrackClock = { id, t: position, dur: measured };
-      const sameTitle = !!md && md.title === details.title;
-      return {
-        title: details.title || md?.title || "",
-        artist: (sameTitle && md.artist) || details.author || "",
-        album: sameTitle ? md.album : "",
-        art: (sameTitle && biggest(md.artwork)?.src) || details.thumbnail?.thumbnails?.at(-1)?.url || "",
-        playing,
-        timingPending: !matched,
-        advancing: matched && playback === 1,
-        t: matched ? position : 0,
-        dur: live ? 0 : matched ? measured : knownLength ? length : 0,
-      };
-    } catch (_) {
-      return { timingPending: true, advancing: false, t: 0, dur: 0 };
-    }
-  }
-  function state() {
-    const m = media();
-    const md = navigator.mediaSession && navigator.mediaSession.metadata;
-    const playing = m ? !m.paused && !m.ended : navigator.mediaSession && navigator.mediaSession.playbackState === "playing";
-    const track = musicTrack(md);
-    const has = !!(md && md.title) || !!m || !!track?.title;
-    return {
-      title: document.title,
-      site: location.hostname,
-      found,
-      // the site offers "Sign in": you're using it as a guest (ads, nothing of yours)
-      signIn: !!signInLink(),
-      // where its sign-in goes (accounts.google.com, say): signing out clears that too
-      signInHost: (() => { const el = signInLink(); try { return el && el.href ? new URL(el.href).hostname : ""; } catch (_) { return ""; } })(),
-      media: has ? {
-        title: (md && md.title) || "",
-        artist: (md && md.artist) || "",
-        album: (md && md.album) || "",
-        art: md && biggest(md.artwork) ? biggest(md.artwork).src : "",
-        playing: !!playing,
-        // Play/Pause reflects playback intent. The clock only runs when the media can advance.
-        advancing: !!(playing && m && !m.seeking && m.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA),
-        rate: m ? m.playbackRate : 1,
-        t: m ? m.currentTime : 0,
-        dur: m && isFinite(m.duration) ? m.duration : 0,
-        volume: preferredVolume ?? (m ? (m.muted ? 0 : m.volume) : 1),
-        canPrev: !!handlers.previoustrack,
-        canNext: !!handlers.nexttrack,
-        ...track,
-      } : null,
-    };
-  }
-  let last = "";
-  function report(force) {
-    if (preferredVolume !== null) restoreVolume(media());
-    const s = state();
-    const key = JSON.stringify(s);
-    if (!force && key === last) return;
-    last = key;
-    // Stamp after deduplicating: the timestamp alone should not make an event a new state.
-    invoke("widget_state", { label: ID, state: { ...s, sampledAt: Date.now() } });
-  }
-  function act(action, value) {
-    const m = media();
-    const call = (name, extra) => handlers[name] && (handlers[name]({ action: name, ...extra }), true);
-    if (action === "play") call("play") || (m && m.play());
-    else if (action === "pause") call("pause") || (m && m.pause());
-    else if (action === "next") call("nexttrack");
-    else if (action === "prev") call("previoustrack");
-    else if (action === "seek") call("seekto", { seekTime: value }) || (m && (m.currentTime = value));
-    else if (action === "volume") {
-      const volume = Math.max(0, Math.min(1, value));
-      if (keepVolume && preferredVolume !== volume) {
-        preferredVolume = volume;
-        try { localStorage.setItem(volumeKey, String(volume)); } catch (_) {}
-      }
-      if (keepVolume) {
-        // An advert and a track can briefly have overlapping media elements.
-        for (const el of document.querySelectorAll("video, audio")) restoreVolume(el);
-      } else if (m) m.volume = volume;
-      if (m) m.muted = volume === 0;
-    }
-    setTimeout(() => report(true), 120);
-    setTimeout(() => report(true), 600);
-  }
-  // search, the way you would: type into the site's own search box and press Enter (the
-  // page shows its results; you pick from them). Sites without one: their OpenSearch link.
-  // ---- choosing what to play, inside Luna ----
-  // Search the way you would: type into the site's own search box. As you type, its own
-  // suggestions (the standard list a screen reader reads: role="option") come back to Luna;
-  // on Enter its results do (every "Play <name>" button, the label screen readers read), and
-  // picking one presses that button. Nothing here is written for any particular site.
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
-  const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
-  const searchBox = () => {
-    const boxes = [...document.querySelectorAll('input[aria-autocomplete], input[type="search"], input[role="combobox"], input[role="searchbox"], input[name="q"], input[name="search"], input[aria-label*="earch" i], input[placeholder*="earch" i]')];
-    return boxes.find(shown) || boxes[0] || null;
-  };
-  const typeInto = (box, q) => {
-    box.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(box, q);
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  // what Luna shows under her search: { q, suggestions: [...] } or { q, results: [...] }
-  let found = { q: "", kind: "", items: [] };
-  let playables = [];
-  let asked = 0;
-  async function suggest(q) {
-    const ticket = ++asked;
-    const box = searchBox();
-    if (!box || !q) {
-      found = { q, kind: "", items: [] };
-      return report(true);
-    }
-    typeInto(box, q);
-    // the site fetches its suggestions; give it a moment, then read them
-    for (let i = 0; i < 6; i++) {
-      await sleep(250);
-      if (ticket !== asked) return;
-      const id = box.getAttribute("aria-controls") || box.getAttribute("aria-owns");
-      const list = (id && document.getElementById(id)) || document.querySelector('[role="listbox"]');
-      const items = list ? [...list.querySelectorAll('[role="option"]')].filter(shown).map((o) => clean(o.getAttribute("aria-label") || o.innerText)).filter(Boolean) : [];
-      if (items.length || i === 5) {
-        found = { q, kind: "suggestions", items: [...new Set(items)].slice(0, 6) };
-        return report(true);
-      }
-    }
-  }
-  // the "Play <name>" buttons on the page, each with its row's picture and details
-  function readPlayables() {
-    const seen = new Set();
-    const out = [];
-    for (const el of document.querySelectorAll("[aria-label]")) {
-      const label = el.getAttribute("aria-label") || "";
-      const m = /^play\s+(.+)/i.exec(label);
-      if (!m || !shown(el) || seen.has(label)) continue;
-      seen.add(label);
-      // its row: the nearest ancestor with a picture and more words than the name
-      let row = el.parentElement;
-      for (let k = 0; row && k < 8 && !(row.querySelector("img") && clean(row.innerText).length > m[1].length); k++) row = row.parentElement;
-      const img = row && [...row.querySelectorAll("img")].map((i) => i.currentSrc || i.src).find((u) => /^https?:/.test(u || ""));
-      // the row's other lines (the name itself left out): "Video • Daft Punk • 5:22"
-      const lines = row ? row.innerText.split(/\n+/).map(clean).filter(Boolean) : [];
-      const sub = lines.filter((l) => !m[1].includes(l)).join(" • ");
-      out.push({ el, title: clean(m[1]), sub: sub.slice(0, 120), art: img || "" });
-      if (out.length >= 12) break;
-    }
-    return out;
-  }
-  async function search(q) {
-    const ticket = ++asked;
-    const box = searchBox();
-    if (!box) return;
-    typeInto(box, q);
-    for (const t of ["keydown", "keypress", "keyup"]) box.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-    if (box.form) box.form.requestSubmit ? box.form.requestSubmit() : box.form.submit();
-    found = { q, kind: "searching", items: [] };
-    report(true);
-    // wait for the results to settle (the same list twice in a row)
-    let last = "";
-    for (let i = 0; i < 24; i++) {
-      await sleep(400);
-      if (ticket !== asked) return;
-      const now = readPlayables();
-      const key = now.map((p) => p.title).join("|");
-      if (now.length && key === last) {
-        playables = now;
-        found = { q, kind: "results", items: now.map(({ title, sub, art }) => ({ title, sub, art })) };
-        return report(true);
-      }
-      last = key;
-    }
-    playables = readPlayables();
-    found = { q, kind: "results", items: playables.map(({ title, sub, art }) => ({ title, sub, art })) };
-    report(true);
-  }
-  // the site's own "Sign in" (a link or button that says just that)
-  function signInLink() {
-    const all = [...document.querySelectorAll('a, button, [role="button"]')].filter((el) => {
-      const words = clean(el.innerText || el.getAttribute("aria-label") || "");
-      return /^(sign in|log in|sign in with google)$/i.test(words) && shown(el);
-    });
-    return all.find((el) => el.tagName === "A" && el.href) || all[0] || null;
-  }
-  function signIn() {
-    const el = signInLink();
-    if (el) el.click();
-  }
-  function pick(i) {
-    const p = playables[i];
-    if (!p) return;
-    p.el.click();
-    found = { q: "", kind: "", items: [] };
-    setTimeout(() => report(true), 300);
-  }
-  // its icon, once, for the bubble in Luna's menu (drawn in her style there)
-  let iconSent = false;
-  async function sendIcon() {
-    if (iconSent) return;
-    iconSent = true;
-    try {
-      const blob = await (await fetch(icon(), { credentials: "omit" })).blob();
-      const bmp = await createImageBitmap(blob);
-      const c = document.createElement("canvas");
-      c.width = c.height = 64;
-      c.getContext("2d").drawImage(bmp, 0, 0, 64, 64);
-      invoke("widget_icon", { label: ID, png: c.toDataURL("image/png").split(",")[1] });
-    } catch (_) {}
-  }
-  if (keepVolume) {
-    // Also cover browser-driven autoplay and element reuse, which need not call play().
-    for (const ev of ["loadstart", "loadedmetadata", "play", "volumechange"]) {
-      document.addEventListener(ev, (e) => {
-        if (e.target instanceof HTMLMediaElement) restoreVolume(e.target);
-      }, true);
-    }
-  }
-  for (const ev of ["play", "playing", "waiting", "pause", "ended", "emptied", "loadedmetadata", "durationchange", "volumechange", "seeking", "seeked", "ratechange"]) {
-    document.addEventListener(ev, () => report(), true);
-  }
-  addEventListener("load", () => { report(true); setTimeout(sendIcon, 1500); });
-  window.__luna = { act, report, search, suggest, pick, signIn };
-})();
-"#;
+/// What runs in a site widget's page window (see kinds.rs `site`): on the widget's own
+/// site only, the widget's script, given `luna` to report what the page shows
+/// (`luna.report(state)`) and send its icon (`luna.icon(png)`). It answers the widget's
+/// page by defining `window.__luna.receive(message)`. Elsewhere (a sign-in page, a link
+/// the page followed) nothing of the widget's runs.
+pub fn site_init(label: &str, origin: &str, script: &str) -> String {
+    let (label, origin) = (serde_json::json!(label), serde_json::json!(origin));
+    format!(r#"(() => {{
+  if (window.top !== window || window.__luna || location.origin !== {origin}) return;
+  const label = {label};
+  const invoke = (cmd, args) => window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke(cmd, args).catch(() => {{}});
+  const luna = Object.freeze({{
+    report: (state) => invoke("widget_state", {{ label, state }}),
+    icon: (png) => invoke("widget_icon", {{ label, png }}),
+  }});
+  (function (luna) {{
+{script}
+  }}).call(undefined, luna);
+}})();"#)
+}
 
-/// The bridge for one widget's page.
-pub fn bridge_for(label: &str) -> String {
-    BRIDGE.replace("__LUNA_ID__", label)
+/// Whether a bubble points at YouTube Music (its address or installed web app) (only to carry older profiles' built-in player
+/// bubbles over to the YouTube Music widget: see config.rs `migrate_music`).
+pub(crate) fn is_youtube_music(sc: &crate::config::Shortcut) -> bool {
+    match resolve_shortcut(sc) {
+        TargetKind::Web(url) => tauri::Url::parse(&url).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http") && url.host_str() == Some("music.youtube.com")
+        }),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -883,15 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn knows_when_the_page_has_left_its_site() {
-        assert!(same_site("https://music.youtube.com/watch?v=1", "https://music.youtube.com/"));
-        assert!(same_site("https://www.youtube.com/", "https://music.youtube.com/"));
-        assert!(!same_site("https://accounts.google.com/ServiceLogin", "https://music.youtube.com/"));
-        assert_eq!(site_tail("https://music.youtube.com/watch"), "youtube.com");
-    }
-
-    #[test]
-    fn a_site_keeps_one_window_whatever_page_it_was_added_as() {
+    fn a_site_keeps_one_icon_cache_key_regardless_of_path() {
         assert_eq!(web_label("https://music.youtube.com/"), web_label("https://music.youtube.com/watch?v=1"));
         assert_ne!(web_label("https://music.youtube.com"), web_label("https://open.spotify.com"));
         assert_eq!(site_of("https://Music.YouTube.com/x?y#z"), "music.youtube.com");
@@ -916,14 +643,16 @@ mod shortcut_tests {
     }
 
     #[test]
-    fn only_youtube_music_uses_the_embedded_website_widget() {
+    fn only_real_youtube_music_bubbles_carry_over_to_its_widget() {
+        // Luna has no built-in player: every address is a website unless it's a widget's bubble
         for target in ["news.example.com", "youtube.com", "https://music.youtube.com.example.org",
-                       "https://example.org/?site=music.youtube.com", "https://music.youtube.com@example.org"] {
+                       "https://example.org/?site=music.youtube.com", "https://music.youtube.com@example.org",
+                       "https://music.youtube.com/library"] {
             let shortcut = Shortcut { target: target.into(), ..Default::default() };
             assert!(matches!(widget_of(&shortcut), Widget::Link { .. }), "{target}");
+            // only the real site carries an older built-in player's bubble over
+            assert_eq!(super::is_youtube_music(&shortcut), target == "https://music.youtube.com/library", "{target}");
         }
-        let shortcut = Shortcut { target: "https://music.youtube.com/library".into(), ..Default::default() };
-        assert!(matches!(widget_of(&shortcut), Widget::Web { .. }));
     }
 
     /// A .lnk holding just these arguments (Unicode), like a browser's web-app shortcut.
@@ -941,11 +670,13 @@ mod shortcut_tests {
 
     #[test]
     fn a_kind_of_bubble_shows_its_own_page_and_older_settings_still_load() {
-        let todo = Shortcut { name: "To-do list".into(), target: r#""C:\Docs\To-do.md""#.into(), kind: "todo".into() };
+        let todo = Shortcut { name: "To-do list".into(), target: r#""C:\Docs\To-do.md""#.into(), kind: "todo".into(), ..Default::default() };
         assert_eq!(widget_of(&todo), Widget::Kind { id: "todo".into(), path: r"C:\Docs\To-do.md".into(), url: crate::kinds::page_url("todo") });
         // bubbles saved before there were kinds are links, as they were
         let old: Shortcut = serde_json::from_str(r#"{"name":"Music","target":"music.youtube.com"}"#).unwrap();
-        assert_eq!((old.kind.as_str(), widget_of(&old)), ("", Widget::Web { url: "https://music.youtube.com".into() }));
+        // (until settings load, which makes it the YouTube Music widget: config.rs `migrate_music`)
+        assert_eq!((old.kind.as_str(), widget_of(&old)), ("", Widget::Link { url: "https://music.youtube.com".into() }));
+        assert!(super::is_youtube_music(&old));
     }
 
     #[test]

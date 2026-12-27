@@ -46,6 +46,17 @@ impl Anchor {
 }
 
 pub(crate) static LAST_ANCHOR: Mutex<Option<(&'static str, i64, i64)>> = Mutex::new(None);
+/// During summon, the native sprite moves first. Neither follower may move the old
+/// panel to the new position until the summon sets its new anchor and geometry.
+#[cfg(windows)]
+pub(crate) static SUMMON_TRANSIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+pub(crate) static DISPLAY_TRANSIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+pub(crate) fn sprite_in_transit() -> bool {
+    use std::sync::atomic::Ordering::Acquire;
+    SUMMON_TRANSIT.load(Acquire) || DISPLAY_TRANSIT.load(Acquire)
+}
 
 /// Where the chat's window goes (its top-left, physical pixels) and what its page needs to
 /// know, on the side of Luna its page is laid out for.
@@ -133,20 +144,106 @@ pub(crate) fn emit_anchor(app: &AppHandle) {
     }
 }
 
+/// The chat's window as Windows knows it. The loops below look at it 60 times a second while
+/// it's open: asking Tauri instead would wake Luna's main thread for every answer.
+#[cfg(windows)]
+mod chat_native {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows_sys::Win32::{Foundation::{HWND, RECT}, UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::{GetWindowRect, IsWindowVisible}}};
+
+    static CHAT: AtomicIsize = AtomicIsize::new(0);
+    static OPENING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Held while the panel is being opened, before its window shows.
+    pub(super) struct OpeningCall;
+    impl OpeningCall {
+        pub(super) fn begin() -> Self {
+            OPENING.fetch_add(1, Ordering::SeqCst);
+            Self
+        }
+    }
+    impl Drop for OpeningCall {
+        fn drop(&mut self) { OPENING.fetch_sub(1, Ordering::SeqCst); }
+    }
+
+    pub(super) fn opening() -> bool { OPENING.load(Ordering::SeqCst) != 0 }
+
+    /// 0: it's gone.
+    pub(super) fn set(hwnd: isize) {
+        CHAT.store(hwnd, Ordering::SeqCst);
+    }
+    fn get() -> HWND {
+        CHAT.load(Ordering::SeqCst) as HWND
+    }
+    pub(super) fn visible() -> bool {
+        unsafe { IsWindowVisible(get()) != 0 }
+    }
+    pub(super) fn position() -> Option<(i32, i32)> {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        (unsafe { GetWindowRect(get(), &mut r) } != 0).then_some((r.left, r.top))
+    }
+    pub(super) fn scale() -> Option<f64> {
+        let dpi = unsafe { GetDpiForWindow(get()) };
+        (dpi > 0).then(|| dpi as f64 / 96.0)
+    }
+}
+
+/// A panel, a site's page or a menu is coming out: the watchers below look again at once.
+/// (With nothing out they only look now and then.)
+pub(crate) static PANELS: util::Nudge = util::Nudge::new();
+const NOTHING_OUT: Duration = Duration::from_secs(1);
+
 /// While the bubble is open: keep it on Luna, and let clicks fall through the see-through
 /// part of its window (only the bubble itself takes the mouse).
 fn start_follower(app: &AppHandle) {
     static FOLLOWER: std::sync::Once = std::sync::Once::new();
     let app = app.clone();
     FOLLOWER.call_once(move || { std::thread::spawn(move || {
+        let mut nudges = 0;
         let mut placed = None;
         let mut last_scale = 0.0;
         #[allow(unused_mut, unused_variables)]
         let mut ignoring = false;
         let mut last_showing = None;
+        #[cfg(windows)]
+        let mut summoning = false;
+        #[cfg(windows)]
+        let mut display_blocked = false;
         while !QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+            // A summon: the chat fades out where it is as she leaps, and fades back in
+            // on her side once she has landed and its window has moved, out of sight.
+            #[cfg(windows)]
+            {
+                let display = DISPLAY_TRANSIT.load(std::sync::atomic::Ordering::Acquire);
+                if display != display_blocked {
+                    display_blocked = display;
+                    if display {
+                        crate::widget_menu::dismiss(&app);
+                    }
+                    if let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::Acquire)) {
+                        let _ = w.set_ignore_cursor_events(display);
+                        ignoring = display;
+                    }
+                }
+                let transit = sprite_in_transit();
+                if transit != summoning {
+                    summoning = transit;
+                    if transit {
+                        let _ = app.emit_to("chat", "bubble-summon", serde_json::json!({ "phase": "leave" }));
+                    } else {
+                        *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        let anchor = chat_placement(&app, false).map(|(_, _, a)| a);
+                        if let Some(a) = &anchor { *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key()); }
+                        let _ = app.emit_to("chat", "bubble-summon", serde_json::json!({ "phase": "land", "anchor": anchor }));
+                    }
+                }
+                if transit {
+                    std::thread::sleep(Duration::from_millis(16));
+                    continue;
+                }
+            }
             let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) else {
-                std::thread::park_timeout(Duration::from_millis(80));
+                PANELS.wait(&mut nudges, NOTHING_OUT);
                 continue;
             };
             let showing = current_showing();
@@ -165,6 +262,9 @@ fn start_follower(app: &AppHandle) {
                 }
             }
             // moved onto a screen with other scaling: keep the bubble exactly the same size
+            #[cfg(windows)]
+            let sc = chat_native::scale().unwrap_or(1.0);
+            #[cfg(not(windows))]
             let sc = w.scale_factor().unwrap_or(1.0);
             if (sc - last_scale).abs() > 0.001 {
                 last_scale = sc;
@@ -172,6 +272,9 @@ fn start_follower(app: &AppHandle) {
                 placed = None;
             }
             let want = bubble_placement(&app).map(|(x, y, _)| (x, y));
+            #[cfg(windows)]
+            let actual = chat_native::position();
+            #[cfg(not(windows))]
             let actual = w.outer_position().ok().map(|p| (p.x, p.y));
             if want.is_some() && (want != placed || actual != want) {
                 #[cfg(windows)]
@@ -222,41 +325,64 @@ pub(crate) fn watch_outside_clicks(app: &AppHandle) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut was_down = false;
+        let (mut was_down, mut nudges) = (false, 0);
+        let visible_pages = || -> Vec<tauri::Window> {
+            app.windows().into_iter().filter(|(l, w)| l.starts_with("web-") && w.is_visible().unwrap_or(false)).map(|(_, w)| w).collect()
+        };
+        let (mut pages_open, mut pages_seen) = (false, None::<std::time::Instant>);
         loop {
-            let chat = app.get_webview_window("chat").filter(|w| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst) && w.is_visible().unwrap_or(false));
+            let chat_open = !PREWARMED.load(std::sync::atomic::Ordering::SeqCst) && chat_native::visible();
             let approval_id = crate::approval::active_id();
             let approval = approval_id.and_then(|_| app.get_webview_window("approval"))
                 .filter(|w| w.is_visible().unwrap_or(false));
             crate::approval::follow(&app, approval.as_ref());
-            let pages: Vec<tauri::Window> = app.windows().into_iter().filter(|(l, w)| l.starts_with("web-") && w.is_visible().unwrap_or(false)).map(|(_, w)| w).collect();
-            if chat.is_none() && approval.is_none() && pages.is_empty() {
+            // (a site's page is asked about less often: that answer comes from the main thread)
+            if pages_seen.is_none_or(|t| t.elapsed() >= Duration::from_millis(80)) {
+                pages_open = !visible_pages().is_empty();
+                pages_seen = Some(std::time::Instant::now());
+            }
+            let popup = crate::widget_menu::open_window(&app);
+            if !chat_open && approval.is_none() && !pages_open && popup.is_none() {
                 was_down = false;
-                std::thread::sleep(Duration::from_millis(80));
+                PANELS.wait(&mut nudges, NOTHING_OUT);
+                pages_seen = None;
                 continue;
             }
             let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0);
             if down && !was_down {
                 if let Some(c) = util::cursor_pos() {
                     let within = |x: i32, y: i32, w: i32, h: i32| c.0 >= x && c.0 < x + w && c.1 >= y && c.1 < y + h;
+                    // (right-clicking another of her bubbles moves the menu there: it isn't closed
+                    // here, or the two would race)
+                    let moves = unsafe { GetAsyncKeyState(VK_RBUTTON as i32) } < 0 && native_cat(&app).is_some_and(|n| n.on_menu(c.0, c.1));
+                    if !moves {
+                        if let Some(menu) = popup.filter(|w| w.is_visible().unwrap_or(false)) {
+                            let inside = menu.outer_position().ok().zip(menu.outer_size().ok()).is_some_and(|(p, s)|
+                                within(p.x, p.y, s.width as i32, s.height as i32));
+                            if inside {
+                                // A press on a menu action is never a desktop outside press.
+                                was_down = true;
+                                std::thread::sleep(Duration::from_millis(16));
+                                continue;
+                            }
+                            crate::widget_menu::request_dismiss(&menu);
+                            // Hit-test the same press against Chat and the other panels.
+                        }
+                    }
                     // (her menu's bubbles are hers too: choosing one doesn't close the chat first)
                     let on_luna = cat_geometry(&app).map(|(x, y, w, h, ..)| within(x, y, w, h)).unwrap_or(false) || native_cat(&app).map(|n| n.on_menu(c.0, c.1) || n.on_notification(c.0, c.1)).unwrap_or(false);
                     let on_approval = approval.as_ref().is_some_and(|w| crate::approval::on_panel(w, c));
-                    let on_chat = chat.as_ref().and_then(|w| w.outer_position().ok())
-                        .and_then(|p| on_bubble((p.x, p.y), c)) == Some(true);
+                    let on_chat = if chat_open { chat_native::position().and_then(|p| on_bubble(p, c)) } else { None };
                     if !on_luna {
-                        if let (Some(id), Some(w)) = (approval_id, approval.as_ref().filter(|_| !on_approval && !on_chat)) {
+                        if let (Some(id), Some(w)) = (approval_id, approval.as_ref().filter(|_| !on_approval && on_chat != Some(true))) {
                             let _ = w.emit("approval-close", id);
                         }
-                        if let Some(w) = chat.as_ref().filter(|_| !on_approval) {
-                            let pos = w.outer_position().ok().map(|p| (p.x, p.y));
-                            if pos.and_then(|p| on_bubble(p, c)) == Some(false) {
-                                // (`outside`: the page may know it was a click on its own
-                                // right-click menu, which sits outside the bubble)
-                                let _ = app.emit_to("chat", "bubble-close", json!({ "outside": true }));
-                            }
+                        if !on_approval && on_chat == Some(false) {
+                            // (`outside`: the page may know it was a click on its own
+                            // right-click menu, which sits outside the bubble)
+                            let _ = app.emit_to("chat", "bubble-close", json!({ "outside": true }));
                         }
-                        for p in &pages {
+                        for p in &visible_pages() {
                             let (Ok(pos), Ok(size)) = (p.outer_position(), p.outer_size()) else { continue };
                             if !within(pos.x, pos.y, size.width as i32, size.height as i32) {
                                 let _ = p.hide();
@@ -350,9 +476,16 @@ pub(crate) fn is_live_showing(showing: u64) -> bool {
 fn prepared(app: &AppHandle, mode: &str) -> serde_json::Value {
     if let Some(index) = mode.strip_prefix("widget:").and_then(|r| r.split(':').next()).and_then(|n| n.parse::<usize>().ok()) {
         return match widget_host::widget_info(app.clone(), index) {
+            // (its Settings show Luna's settings too)
+            Ok(info) if mode.ends_with(":settings") => json!({ "widget": info, "settings": app.try_state::<SharedAgent>().map(get_settings) }),
             Ok(info) => json!({ "widget": info }),
             Err(e) => json!({ "widgetError": e }),
         };
+    }
+    // One of a widget's chats ("...", a reply): its widget comes with it.
+    if let Some(chat) = mode.strip_prefix("working:").or(mode.strip_prefix("reply:")).and_then(|n| n.parse::<u64>().ok()) {
+        let index = app.try_state::<SharedAgent>().and_then(|agent| agent.widget_of_chat(chat));
+        return index.map_or(serde_json::Value::Null, |i| prepared(app, &format!("widget:{i}:settings")));
     }
     if mode.starts_with("settings") {
         if let Some(agent) = app.try_state::<SharedAgent>() {
@@ -360,6 +493,33 @@ fn prepared(app: &AppHandle, mode: &str) -> serde_json::Value {
         }
     }
     serde_json::Value::Null
+}
+
+/// The panel is on its way, on screen, or still closing: until Windows has hidden its window.
+#[cfg(windows)]
+pub(crate) fn panel_out() -> bool {
+    chat_native::opening() || chat_native::visible()
+        || matches!(&*first_bubble(), FirstBubble::Warming { requested: Some(_) })
+}
+
+/// The latest showing's number, and whether it was asked to show a chat (which one is known
+/// once the page says so) rather than a widget or Settings.
+#[cfg(windows)]
+pub(crate) fn showing_a_chat() -> (u64, bool) {
+    let p = panel();
+    (p.showing, p.last_open.as_ref().is_some_and(|(mode, _)| opens_a_chat(mode)))
+}
+
+#[cfg(any(windows, test))]
+fn opens_a_chat(mode: &str) -> bool {
+    mode == "chat" || mode.starts_with("reply") || mode.starts_with("working:")
+}
+
+#[cfg(test)]
+#[test]
+fn widgets_and_settings_do_not_open_on_a_chat() {
+    for mode in ["chat", "reply", "reply:3", "working:3"] { assert!(opens_a_chat(mode), "{mode}"); }
+    for mode in ["settings", "settings:update", "widget:0", "widget:1:settings", "widget-draft"] { assert!(!opens_a_chat(mode), "{mode}"); }
 }
 
 // Only the first hidden load needs a handshake. Tucked-away views are already listening.
@@ -422,6 +582,87 @@ pub(crate) fn open_bubble(app: &AppHandle, mode: &str) -> Result<(), String> {
     open_bubble_at(app, mode, util::now_ms())
 }
 
+
+/// An explicit open must activate the top-level window and hand keyboard input
+/// to its embedded WebView2. Focusing an HTML element alone does neither.
+/// Every Luna window that takes the keyboard (Chat, approvals, widget menus) uses this.
+pub(crate) fn focus_bubble_input(w: &WebviewWindow) {
+    let _ = w.set_focus();
+    #[cfg(windows)]
+    let _ = w.as_ref().set_focus();
+}
+
+/// Windows runs the browser's drawing process above every ordinary program. Luna draws in
+/// software, so her opening and closing would push a video or game aside: below them instead.
+/// (Said again whenever the browser's processes change: a crashed one is started afresh.)
+#[cfg(windows)]
+fn yield_to_other_programs(win: &WebviewWindow) {
+    use webview2_com::{ProcessInfosChangedEventHandler,
+        Microsoft::Web::WebView2::Win32::{ICoreWebView2Environment8, COREWEBVIEW2_PROCESS_KIND_GPU}};
+    use windows_core::Interface;
+    use windows_sys::Win32::{Foundation::CloseHandle,
+        System::Threading::{OpenProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, PROCESS_SET_INFORMATION}};
+    fn lower(env: &ICoreWebView2Environment8) -> windows_core::Result<()> {
+        unsafe {
+            let all = env.GetProcessInfos()?;
+            let mut count = 0;
+            all.Count(&mut count)?;
+            for i in 0..count {
+                let info = all.GetValueAtIndex(i)?;
+                let (mut kind, mut pid) = (Default::default(), 0);
+                info.Kind(&mut kind)?;
+                info.ProcessId(&mut pid)?;
+                if kind != COREWEBVIEW2_PROCESS_KIND_GPU { continue; }
+                let process = OpenProcess(PROCESS_SET_INFORMATION, 0, pid as u32);
+                if !process.is_null() {
+                    SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS);
+                    CloseHandle(process);
+                }
+            }
+        }
+        Ok(())
+    }
+    let _ = win.with_webview(|webview| {
+        let Ok(env) = webview.environment().cast::<ICoreWebView2Environment8>() else { return };
+        let _ = lower(&env);
+        let handler = ProcessInfosChangedEventHandler::create(Box::new(|sender, _| {
+            if let Some(env) = sender.and_then(|s| s.cast::<ICoreWebView2Environment8>().ok()) { let _ = lower(&env); }
+            Ok(())
+        }));
+        let _ = unsafe { env.add_ProcessInfosChanged(&handler, &mut 0) };
+    });
+}
+
+/// Forward just Find's shortcuts to the Chat document instead of WebView2's
+/// page finder (which can only see mounted messages). Keep other accelerators.
+#[cfg(windows)]
+fn forward_chat_find(win: &WebviewWindow) {
+    use webview2_com::{AcceleratorKeyPressedEventHandler,
+        Microsoft::Web::WebView2::Win32::ICoreWebView2AcceleratorKeyPressedEventArgs2};
+    use windows_core::Interface;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F, VK_F3, VK_MENU};
+    let _ = win.with_webview(|webview| {
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
+            if let Some(args) = args {
+                let mut key = 0;
+                unsafe {
+                    args.VirtualKey(&mut key)?;
+                    let find = GetKeyState(i32::from(VK_MENU)) >= 0 && (key == u32::from(VK_F3) ||
+                        key == u32::from(VK_F) && GetKeyState(i32::from(VK_CONTROL)) < 0);
+                    if find {
+                        if let Ok(args) = args.cast::<ICoreWebView2AcceleratorKeyPressedEventArgs2>() {
+                            args.SetIsBrowserAcceleratorKeyEnabled(false)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        // The controller owns the callback for the lifetime of this Chat window.
+        let _ = unsafe { webview.controller().add_AcceleratorKeyPressed(&handler, &mut 0) };
+    });
+}
+
 fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
     if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
@@ -438,6 +679,12 @@ fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
             Opening::Repeat => return Ok(()),
             Opening::Show { showing, was_tucked } => (showing, was_tucked),
         };
+        crate::pages::wake(w.as_ref());
+        // (on its way from here, before its window shows: see `panel_out`)
+        #[cfg(windows)]
+        let _opening = chat_native::OpeningCall::begin();
+        #[cfg(windows)]
+        if let Some(n) = native_cat(app) { n.chat_moved(); } // (she makes room at once)
         let ready = prepared(app, mode);
         if was_tucked {
             // the warmed-up bubble: put it on Luna (at this screen's scaling, before it shows,
@@ -452,23 +699,48 @@ fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
             // The page is still transparent; make the native window visible before
             // telling its renderer to start the entrance.
             let _ = w.show();
+            focus_bubble_input(&w);
             let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": anchor, "mode": mode, "showing": showing, "at": at, "ready": ready }));
-            let _ = w.set_focus();
             bubble_shown(app, &w);
             return Ok(());
         }
-        // already out: it changes to what was asked for from her menu (the chat, Settings, a
-        // widget; what it shows already stays as it is)
         follow_cat(app);
-        let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode, "showing": showing, "at": at, "ready": ready }));
         let _ = w.show();
-        let _ = w.set_focus();
+        focus_bubble_input(&w);
+        let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode, "showing": showing, "at": at, "ready": ready }));
         return Ok(());
     }
     // Cold fallback (for example, after the idle view has been freed).
+    #[cfg(windows)]
+    let _opening = chat_native::OpeningCall::begin();
     let w = build_bubble(app, mode, true, Some(at))?;
     bubble_shown(app, &w);
     Ok(())
+}
+
+/// WebView transparency doesn't prevent DWM from adding a border on Windows 11.
+/// The transparent rectangle is a stage, not the rounded panel drawn inside it.
+pub(crate) fn without_native_frame(window: &WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
+            DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE};
+        let square = 1u32; // DWMWCP_DONOTROUND: the WebView draws its own corners
+        let no_border = 0xFFFF_FFFEu32; // DWMWA_COLOR_NONE
+        // The page animates its own entrance and exit. With Windows' Animation effects on,
+        // DWM would also zoom-fade the window the first time it's shown, so the panel
+        // appeared to open twice. (With them off, DWM skips its own; the page follows the
+        // same setting through prefers-reduced-motion.)
+        let no_transitions = 1u32;
+        unsafe {
+            for (attribute, value) in [(DWMWA_WINDOW_CORNER_PREFERENCE, square), (DWMWA_BORDER_COLOR, no_border),
+                (DWMWA_TRANSITIONS_FORCEDISABLED, no_transitions)] {
+                DwmSetWindowAttribute(hwnd.0 as _, attribute as _, &value as *const u32 as *const _, 4);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 /// A click is waiting on the hidden first bubble. If its page still hasn't said it's ready
@@ -524,8 +796,8 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        .visible(visible)
-        .focused(visible)
+        .visible(false)
+        .focused(false)
         .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y, _)) = place {
         // a first guess in logical pixels; corrected to exact physical pixels right below
@@ -533,6 +805,13 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
         b = b.position(x as f64 / sc, y as f64 / sc);
     }
     let win = b.build().map_err(|e| e.to_string())?;
+    without_native_frame(&win);
+    #[cfg(windows)]
+    {
+        chat_native::set(win.hwnd().map_or(0, |h| h.0 as isize));
+        forward_chat_find(&win);
+        yield_to_other_programs(&win);
+    }
     FITTED_SCALE.store(0, std::sync::atomic::Ordering::SeqCst);
     place_and_fit(&win, place);
     let app2 = app.clone();
@@ -541,6 +820,8 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
             app2.state::<SharedAgent>().clear_read_focus();
         }
         if let WindowEvent::Destroyed = e {
+            #[cfg(windows)]
+            chat_native::set(0);
             PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             let agent = app2.state::<SharedAgent>();
             let mut g = lock(&agent.inner);
@@ -550,6 +831,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
             g.transcript_chat = None;
             agent.emit_status(&g);
             drop(g);
+            crate::widget_bubble::put_away(&app2);
             if was_open {
                 sync_cat_chat_open(&app2, false);
             }
@@ -561,6 +843,10 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
             let _ = app2.run_on_main_thread(move || finish_first_warmup(&h));
         }
     });
+    if visible {
+        win.show().map_err(|e| e.to_string())?;
+        focus_bubble_input(&win);
+    }
     Ok(win)
 }
 
@@ -581,6 +867,7 @@ pub(crate) fn bubble_shown(app: &AppHandle, win: &WebviewWindow) {
         agent.emit_status(&g);
     }
     sync_cat_chat_open(app, true);
+    PANELS.nudge();
 }
 
 /// Close the bubble with its little animation (the page plays it, then hides itself).
@@ -609,16 +896,16 @@ pub(crate) fn close_chat_window(app: &AppHandle) {
 #[cfg(windows)]
 pub(crate) fn focus_chat_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) {
-        let _ = w.set_focus();
+        focus_bubble_input(&w);
     }
 }
 
-/// Ctrl+Alt+L (or the tray icon) opens the bubble; if it's open but you were working
-/// elsewhere it comes back into focus; otherwise it closes.
+/// The tray icon toggles the current bubble; if it's open but you were working
+/// elsewhere it comes back into focus. The global shortcut opens Chat directly.
 pub(crate) fn toggle_chat_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("chat").filter(|_| !PREWARMED.load(std::sync::atomic::Ordering::SeqCst)) {
         if !w.is_focused().unwrap_or(true) {
-            let _ = w.set_focus();
+            focus_bubble_input(&w);
             return;
         }
         close_chat_window(app);

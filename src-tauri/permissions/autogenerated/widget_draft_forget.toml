@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-draft-forget"
+description = "Enables the widget_draft_forget command without any pre-configured scope."
+commands.allow = ["widget_draft_forget"]
+
+[[permission]]
+identifier = "deny-widget-draft-forget"
+description = "Denies the widget_draft_forget command without any pre-configured scope."
+commands.deny = ["widget_draft_forget"]
