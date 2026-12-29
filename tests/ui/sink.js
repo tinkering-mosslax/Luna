@@ -92,6 +92,55 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     below.frames.every(([w, h]) => w === below.before[0] && h === below.before[1]), below);
   check('Settings returns to the row only through the final dismissal',
     below.calls.includes('back_to_menu') && !below.calls.includes('show_luna_menu'), below.calls);
+  // Seek the opening to deterministic frames rather than racing an actual click.
+  for (const [showing, elapsed, side, mode] of [[4, 40, 'above', 'chat'], [5, 160, 'below', 'widget:0'], [6, 425, 'below', 'chat']]) {
+    await p.evaluate(({ showing, side, mode }) => window.__emit('bubble-show', {
+      mode, showing, anchor: { side, tail: 340, room: 800 },
+      ...(mode !== 'chat' && { ready: { widget: { name: 'Notes', target: 'C:/Notes', widget: { kind: 'folder', path: 'C:/Notes' } } } }),
+    }), { showing, side, mode });
+    await p.locator('#bubble.live.pop').waitFor();
+    const interrupted = await p.evaluate(({ showing, elapsed, side }) => {
+      const bubble = document.getElementById('bubble');
+      const glass = document.getElementById('glass');
+      const content = document.getElementById('content');
+      const tail = document.getElementById('tail');
+      const sample = () => {
+        const style = getComputedStyle(glass);
+        const matrix = new DOMMatrixReadOnly(style.transform);
+        const body = glass.getBoundingClientRect(), tip = tail.getBoundingClientRect();
+        return { glass: Array.from(matrix.toFloat64Array()), glassAlpha: Number(style.opacity),
+          text: Number(getComputedStyle(content).opacity),
+          oneLayer: tail.parentElement === glass,
+          join: side === 'below' ? body.top - tip.bottom : tip.top - body.bottom,
+          tailWidth: tip.width, scaledTailWidth: tail.clientWidth * matrix.a };
+      };
+      for (const a of bubble.getAnimations({ subtree: true })) {
+        if (!['bubble-in', 'glass-in', 'fade-in', 'contents-in'].includes(a.animationName)) continue;
+        a.pause();
+        a.currentTime = elapsed;
+      }
+      const before = sample();
+      window.__emit('bubble-close', { showing });
+      const after = sample();
+      const pop = bubble.classList.contains('pop');
+      const closing = bubble.classList.contains('closing');
+      for (const a of bubble.getAnimations({ subtree: true })) {
+        if (['glass-out', 'fade-out', 'contents-out', 'morph-out'].includes(a.animationName)) a.currentTime = 350;
+      }
+      return { before, after, pop, closing, during: sample() };
+    }, { showing, elapsed, side });
+    check(`closing at ${elapsed} ms takes over the opening without a size or opacity jump`,
+      interrupted.closing && !interrupted.pop
+      && interrupted.before.glass.every((v, i) => Math.abs(v - interrupted.after.glass[i]) < 0.02)
+      && Math.abs(interrupted.before.glassAlpha - interrupted.after.glassAlpha) < 0.02
+      && Math.abs(interrupted.before.text - interrupted.after.text) < 0.02
+      && interrupted.during.text < 0.02, interrupted);
+    check(`${mode} ${side} Luna: the tail stays attached to the glass during entrance and dismissal`,
+      [interrupted.before, interrupted.after, interrupted.during].every(s => s.oneLayer
+        && Math.abs(s.join) < 0.6 && Math.abs(s.tailWidth - s.scaledTailWidth) < 0.2)
+      && interrupted.during.glassAlpha < 1, interrupted);
+    await p.waitForFunction(showing => window.__calls.some(([cmd, args]) => cmd === 'tuck_away' && args.showing === showing), showing);
+  }
   check('no errors', !errs.length, errs);
   console.log(results.join('\n'));
   console.log(results.every((r) => r.startsWith('PASS')) ? 'ALL PASS' : 'SOME FAILED');

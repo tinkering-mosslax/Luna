@@ -36,13 +36,17 @@ parts that work like it change with it.
    small rounded tab at the tail expanding to the full panel, on a no-bounce spring) and
    closes back into her the same way, a little quicker. Every panel (chat, Settings, a
    widget) uses the same 0.7 s entrance once the panel is ready, including **Widget Settings**
-   from a bubble's right-click menu. The menu fades over 110 ms as the panel grows; an
-   ordinary widget page can load while the entrance runs. Every panel closes with the same
+   from a bubble's right-click menu. Chat's soft top and bottom edge costs a redraw of the
+   whole list in every frame, so it is off while the panel grows and fades in after (0.16 s).
+   The menu fades over 110 ms as the panel grows; an ordinary widget page can load while
+   the entrance runs. Every panel closes with the same
    sink (0.42 s), whether you press Back, click elsewhere, or open the full page from an
    embedded website panel. Its window hides when that motion has ended (`sinkIntoLuna`
    in `chat.js`), not on a fixed timer that can cut the animation short. Once dismissal
-   starts, the glass keeps its current width and height even if content is removed or
-   settings reload. When Back returns to the row, the host hides the panel first, then
+   starts, the glass keeps its layout size even if content is removed or settings reload.
+   If you close mid-entrance, the exit takes over at the current glass scale and opacity;
+   text fades from its current opacity and is gone before the glass shrinks.
+   When Back returns to the row, the host hides the panel first, then
    lets the row appear on the side it will actually occupy.
    **What's over her head comes out of her and goes back into her** (`cat_native/presence.rs`): the
    working dots, **Reply**, **Review request**, a widget's message and her own words, all alike. It
@@ -143,9 +147,18 @@ visible still fades across when Luna carries it to the other side. On every open
 the WebView waits for visibility and a transparent frame before starting the entrance.
 It can wait one more frame when the renderer resumes with a long gap. The hidden
 startup window is sized and zoomed on its actual monitor before the first reveal.
-The glass grows from the tail using a transform; the unscaled contents fade in after the
-glass has reached its full size. Only transforms and opacity animate on opening, so the
+The glass and its tail grow and fade as one layer, pointing toward Luna whether
+the panel is above or below her. The unscaled contents fade in after the glass
+has reached its full size. Only transforms and opacity animate on opening, so the
 browser can composite the entrance without a new outline to paint on each frame.
+Only the empty glass moves, never the bubble around it: that redrew every word on every frame.
+The glass and contents use continuous curves rather than holding at 30 positions per second.
+The display and renderer still decide how many frames you see. `bubble-in` and `morph-out`
+have no keyframes; they only time the motion for `chat.js`.
+When switching pages inside an open panel, the glass evaluates its spring from elapsed time
+instead of approximating it one frame at a time. The header uses the same spring rate.
+The glass itself fades as it grows or shrinks, instead of fading the entire panel as a layer.
+The entrance and exit still animate during games and full-screen video, unless Reduced Motion is on.
 The animation no longer waits for JavaScript to advance after a missed frame. The
 nominal entrance is 700 ms; this cannot guarantee frames if the system compositor
 itself stalls. Closing scales the glass the same way. Reduced motion skips the entrance.
@@ -242,7 +255,9 @@ selection) is loaded first, while the current page stays as it is. Then the chan
 is applied in one step inside a View Transition, and the old page's picture
 crossfades into the finished new page in 0.16 s (`--move`). There is never a
 "Loading" frame, an empty list that fills in, a page that swaps its words halfway
-through a fade, or bare glass between pages.
+through a fade, or bare glass between pages. If you navigate while the panel is
+still opening, the page change takes over; the destination does not replay the
+panel's entrance fade.
 
 The page is pictured inside the glass (`.clip-inner`), not with the glass itself.
 A change of size still springs as usual, and the pictures are cut to the glass's

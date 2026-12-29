@@ -47,7 +47,8 @@ jobs:
   browser:
     name: Browser tests
     runs-on: windows-2025
-    timeout-minutes: 20
+    # Leave room for the screenshot-heavy motion check and the rest of the suite.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: tests/ui

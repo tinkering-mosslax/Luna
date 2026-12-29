@@ -57,6 +57,13 @@ const UI = path.join(__dirname, '..', '..', 'ui');
       st.shortcuts = st.shortcuts.filter((s) => s.kind !== a.id);
       st.archivedShortcuts = st.archivedShortcuts.filter((s) => s.kind !== a.id);
       st.menuOrder = st.menuOrder.filter((key) => !targets.includes(key));
+      if (st.holdDelete === a.id) {
+        return new Promise(resolve => { window.__releaseDelete = () => {
+          delete st.holdDelete;
+          delete window.__releaseDelete;
+          resolve({ ...st });
+        }; });
+      }
       return { ...st };
     }
     if (c === 'pick_folder') return a.title === 'A folder for her bubble' ? 'D:\\\\Photos\\\\Trips' : 'D:\\\\Notes';
@@ -138,16 +145,25 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     assert.equal(await notesActions.getAttribute('aria-expanded'), 'true');
     assert.equal(await musicActions.getAttribute('aria-expanded'), 'false');
     await p.keyboard.press('Escape');
-    const heights = await trigger.evaluate(async button => {
+    const opened = await trigger.evaluate(button => {
       button.click();
       const menu = button.parentElement.querySelector('.library-actions');
-      const samples = [menu.getBoundingClientRect().height];
-      while (samples.length < 24) samples.push(await new Promise(resolve =>
-        requestAnimationFrame(() => resolve(menu.getBoundingClientRect().height))));
-      return samples;
+      const motion = menu.getAnimations().find(a => a.effect.getKeyframes().some(k => 'height' in k));
+      if (!motion) return { animated: false, heights: [menu.getBoundingClientRect().height] };
+      // Seek the actual animation: a busy renderer can skip every useful intermediate frame.
+      motion.pause();
+      const { duration } = motion.effect.getTiming();
+      const heights = [0, 0.35, 1].map(progress => {
+        motion.currentTime = duration * progress;
+        return menu.getBoundingClientRect().height;
+      });
+      motion.finish();
+      return { animated: true, heights };
     });
-    if (scheme === 'dark') assert(heights.some(h => h > 1 && h < heights.at(-1) - 1), String(heights));
-    else assert(heights.every(h => h === heights[0]), String(heights));
+    if (scheme === 'dark') {
+      const [start, middle, end] = opened.heights;
+      assert(opened.animated && middle > start + 1 && middle < end - 1, JSON.stringify(opened));
+    } else assert(!opened.animated && opened.heights[0] > 1, JSON.stringify(opened));
     await p.getByRole('menuitem', { name: 'Archive', exact: true }).click();
     const restore = row.getByRole('button', { name: 'Restore Groceries' });
     await restore.waitFor();
@@ -167,16 +183,39 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.keyboard.press('Escape');
     await action();
     await p.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
-    const deletedHeights = await p.getByRole('menuitem', { name: 'Delete Widget', exact: true }).evaluate(async button => {
+    const deleted = await p.getByRole('menuitem', { name: 'Delete Widget', exact: true }).evaluate(async button => {
       const row = button.closest('.library-entry');
-      const samples = [row.getBoundingClientRect().height];
-      button.click();
-      while (samples.length < 24) samples.push(await new Promise(resolve =>
-        requestAnimationFrame(() => resolve(row.getBoundingClientRect().height))));
-      return samples;
+      // Deletion awaits the host response before starting the row animation. Capture
+      // it at creation so a slow frame cannot miss it before we sample the fold.
+      let motion;
+      const animate = row.animate;
+      row.animate = function (...args) {
+        motion = animate.apply(this, args);
+        motion.pause();
+        return motion;
+      };
+      try {
+        button.click();
+        const deadline = performance.now() + 3000;
+        while (!motion && row.isConnected && performance.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        if (!motion) return { animated: false, removed: !row.isConnected };
+        const { duration } = motion.effect.getTiming();
+        const heights = [0, 0.6, 1].map(progress => {
+          motion.currentTime = duration * progress;
+          return row.getBoundingClientRect().height;
+        });
+        return { animated: true, heights };
+      } finally {
+        delete row.animate;
+        motion?.finish();
+      }
     });
-    if (scheme === 'dark') assert(deletedHeights.some(h => h > 1 && h < deletedHeights[0] - 1), String(deletedHeights));
-    else assert.equal(deletedHeights.at(-1), 0);
+    if (scheme === 'dark') {
+      const [start, middle, end] = deleted.heights || [];
+      assert(deleted.animated && middle > 1 && middle < start - 1 && end < 1, JSON.stringify(deleted));
+    } else assert(!deleted.animated && deleted.removed, JSON.stringify(deleted));
     await p.waitForFunction(() => window.__st.widgetDeleted);
     await row.getByRole('button', { name: 'Actions for Groceries' }).waitFor({ state: 'hidden' });
     assert.deepEqual(await row.locator('strong').allTextContents(), ['YouTube Music', 'My Notes']);
@@ -299,14 +338,19 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await p.keyboard.press('Escape');
     await row.getByRole('button', { name: 'Actions for My Music', exact: true }).click();
     await row.getByRole('menuitem', { name: 'Delete…', exact: true }).click();
+    await p.evaluate(() => { window.__st.holdDelete = 'youtube-music'; });
     await row.getByRole('menuitem', { name: 'Delete Widget', exact: true }).click();
-    await p.waitForFunction(() => !window.__st.shortcuts.some(s => s.name === 'My Music'));
+    await p.waitForFunction(() => typeof window.__releaseDelete === 'function'
+      && !window.__st.shortcuts.some(s => s.name === 'My Music'));
     assert(await p.evaluate(() => window.__st.shortcuts.some(s => s.name === 'My Notes')));
     assert(!await p.evaluate(() => window.__calls.some(([cmd]) => cmd === 'widget_sign_out')));
     const webIndex = await p.evaluate(() => window.__st.shortcuts.findIndex(s => s.target === 'https://example.org'));
     await p.evaluate(index => window.__emit('bubble-show', { mode: `widget:${index}:settings` }), webIndex);
     await music.getByRole('button', { name: 'Delete…', exact: true }).click();
     await music.getByRole('button', { name: 'Delete Widget', exact: true }).click();
+    assert(await p.evaluate(() => window.__st.shortcuts.some(s => s.target === 'https://example.org')),
+      'the second confirmation waits for the outstanding package deletion');
+    await p.evaluate(() => window.__releaseDelete());
     await p.waitForFunction(() => !window.__st.shortcuts.some(s => s.target === 'https://example.org'));
     assert(await p.evaluate(() => window.__st.shortcuts.some(s => s.name === 'My Notes')));
     assert.deepEqual(errors, []);

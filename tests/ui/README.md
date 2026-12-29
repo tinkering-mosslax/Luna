@@ -34,7 +34,9 @@ The suite reports a pass only if the script exits successfully and ends with
   intake, sandboxed preview, reset feedback, explicit permission approval, separate
   **New Chat**/**Chats** Settings choices, and keeping ordinary Chat's unsent text
   separate even when a Customize selection fails.
-  `bubbles.js` covers App and Website intake and reviewed settings changes;
+  `bubbles.js` covers App and Website intake and reviewed settings changes. It holds a
+  Library package deletion open and checks that a confirmed Website deletion waits,
+  then removes only the intended shortcut;
   `kinds.js` checks To-do's shared geometry and that its saved data is unchanged.
   These are browser tests with a host double, not native or agent isolation proof.
 - `widget-menu.js` checks the standalone Luna-styled action popup in both themes: one page
@@ -63,15 +65,19 @@ The suite reports a pass only if the script exits successfully and ends with
   and New Widget, frozen every 20 ms of the crossfade in both themes. It checks
   for flashes and dimming, including Back when selecting a different or already
   current Open Chats row, and checks that the composer gets focus. Reduced Motion
-  must swap without a crossfade.
-- `chat-follow.js` checks autofocus, New Chat draft clearing, follow-at-latest behavior,
+  must swap without a crossfade. The suite allows this screenshot-heavy script up to
+  15 minutes; other scripts keep their five-minute timeout.
+- `chat-follow.js` checks scrollbar visibility in both themes without hovering,
+  autofocus, New Chat draft clearing, follow-at-latest behavior,
   stable reading position, unread controls that stay visible during a live jump until
   arrival, keyboard focus after the jump, Reduced Motion, and composer sizing across
   restored drafts and width changes. A 400-message conversation starts with 80 mounted
   rows, loads earlier rows in place, and sheds those offscreen rows on return to latest.
   The widget-draft test also switches between two Customize conversations with separate
-  unsent drafts. Windows placement, blur and activation still require the native app. `widget-draft.js` and `sink.js` check that
-  closing holds the current dimensions and does not open the row before dismissal.
+  unsent drafts. Windows placement, blur and activation still require the native app.
+  `widget-draft.js` and `sink.js` check that closing holds the current dimensions and does
+  not open the row before dismissal. `sink.js` also checks that the tail scales and fades
+  with Chat and widgets on either side of Luna, including when an opening is interrupted.
 - `slash.js` checks that reopening `/model` in an existing Pi chat requests the
   agent's changed catalog, filtering choices does not make more requests, and keyboard
   movement through a long catalog scrolls just the options under the pinned header.
@@ -106,8 +112,9 @@ The suite reports a pass only if the script exits successfully and ends with
   entrances; and that new replies still animate. Native IPC cost is covered by the Rust
   test that a notice for the chat on screen sends no `reset` or transcript.
 - `reply.js` checks exact timed replies, single and multiple lingering replies, stale
-  targets, and cold and prewarmed views. It also checks that drafts and attachments
-  stay with their chat and that Settings does not report a transcript as read. It delays a Reply request to check that a newer showing can open the same
+  targets, and cold and prewarmed views. Reply and the desktop working dots dismiss
+  open project and command menus. It also checks that drafts and attachments stay
+  with their chat and that Settings does not report a transcript as read. It delays a Reply request to check that a newer showing can open the same
   target without waiting and that a late older showing is ignored. It simulates
   native open requests rather than clicking the Win32 pill.
 - `approve.js` opens separate real browser pages with mocked Tauri commands. It checks

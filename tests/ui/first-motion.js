@@ -97,14 +97,21 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
           assert.equal(await stalled.locator('#bubble.live').count(), 0, 'reopen waits while the window is hidden');
         }
         const after = await stalled.evaluate(showing => new Promise(resolve => {
+          const bubble = document.getElementById('bubble');
+          const names = ['bubble-in', 'glass-in', 'fade-in', 'contents-in'];
+          let animations;
+          const watch = new MutationObserver(() => {
+            if (!bubble.classList.contains('pop')) return;
+            // Capture at creation. A late frame can already be past the short glass fade.
+            animations = bubble.getAnimations({ subtree: true }).filter(a => names.includes(a.animationName));
+            watch.disconnect();
+          });
+          watch.observe(bubble, { attributes: true, attributeFilter: ['class'] });
           window.__lunaVisibility = 'visible';
           document.dispatchEvent(new Event('visibilitychange'));
           if (showing === 1) window.__emit('bubble-show', { mode: 'chat', showing });
-          const bubble = document.getElementById('bubble');
           const sample = () => {
-            const names = ['bubble-in', 'glass-in', 'fade-in', 'contents-in'];
-            const animations = bubble.getAnimations({ subtree: true }).filter(a => names.includes(a.animationName));
-            const entrance = animations.find(a => a.animationName === 'bubble-in');
+            const entrance = animations?.find(a => a.animationName === 'bubble-in');
             if (!(entrance?.currentTime >= 50)) return requestAnimationFrame(sample);
             const before = entrance.currentTime;
             const states = animations.map(a => a.playState);
@@ -125,6 +132,31 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
         await stalled.waitForFunction(() => document.querySelector('#bubble.live:not(.pop)'));
       }
     } finally { await stalled.close(); }
+    // Panels animate even if an old host still sends the now-ignored instant-opening flag.
+    // Fade the glass, not the whole panel, on ordinary openings and closings.
+    const game = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'no-preference' });
+    try {
+      await game.goto(pathToFileURL(file).href);
+      await game.waitForFunction(() => window.__warmed);
+      await game.evaluate(() => {
+        window.__lunaVisibility = 'visible';
+        window.__starts = [];
+        document.getElementById('bubble').addEventListener('animationstart', e => window.__starts.push([e.animationName, e.target.id]));
+      });
+      const tucked = () => game.evaluate(() => window.__calls.filter(([cmd]) => cmd === 'tuck_away').length);
+      for (const [showing, atOnce] of [[1, true], [2, false]]) {
+        await game.evaluate(([showing, atOnce]) => { window.__starts.length = 0; window.__emit('bubble-show', { mode: 'settings', showing, atOnce }); }, [showing, atOnce]);
+        await game.locator('#bubble.live:not(.pop)').waitFor();
+        const before = await tucked();
+        await game.evaluate(() => window.__emit('bubble-close', null));
+        await game.waitForFunction(n => window.__calls.filter(([cmd]) => cmd === 'tuck_away').length > n, before);
+        const moved = await game.evaluate(() => window.__starts.filter(([n]) => ['bubble-in', 'glass-in', 'morph-out', 'glass-out', 'fade-in', 'fade-out'].includes(n)));
+        assert.deepEqual(moved.sort(), [
+          ['bubble-in', 'bubble'], ['fade-in', 'glass'], ['fade-out', 'glass'],
+          ['glass-in', 'glass'], ['glass-out', 'glass'], ['morph-out', 'bubble'],
+        ], `old instant flag: ${atOnce}`);
+      }
+    } finally { await game.close(); }
     const reduced = await browser.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' });
     try {
       await reduced.goto(pathToFileURL(file).href);
@@ -132,14 +164,20 @@ const setup = `window.__LUNA_PREWARM=true; window.__MOCK={};
       await reduced.evaluate(() => {
         window.__starts = [];
         document.getElementById('bubble').addEventListener('animationstart', e => window.__starts.push(e.animationName));
+        // Windows can still have focus elsewhere when the warmed window starts to show.
+        Object.defineProperty(document, 'hasFocus', { value: () => false });
+        window.dispatchEvent(new Event('blur'));
         window.__lunaVisibility = 'visible';
         window.__emit('bubble-show', { mode: 'chat', showing: 1 });
       });
-      await reduced.locator('#bubble.live').waitFor();
+      await reduced.locator('#bubble.live').waitFor({ timeout: 5000 });
+      await reduced.waitForTimeout(250); // let the delayed focus check run
+      assert.equal(await reduced.locator('#bubble.live').count(), 1, 'a blur before opening cannot tuck the first Chat');
       assert.deepEqual(await reduced.evaluate(() => window.__starts.filter(n => n === 'bubble-in')), []);
-      await reduced.evaluate(() => window.__emit('bubble-close', {}));
+      await reduced.evaluate(() => window.dispatchEvent(new Event('blur')));
       await reduced.waitForFunction(() => window.__calls.some(([cmd]) => cmd === 'tuck_away'));
-      assert.equal(await reduced.locator('#bubble.closing, #bubble.pop').count(), 0);
+      assert.equal(await reduced.locator('#bubble.live, #bubble.closing, #bubble.pop').count(), 0,
+        'losing focus after Chat opens still tucks it away with Reduced Motion');
     } finally { await reduced.close(); }
     console.log('ALL PASS');
   } finally {

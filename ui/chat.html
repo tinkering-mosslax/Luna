@@ -10,11 +10,11 @@
 <body>
 <div class="stage" id="stage">
 <div class="bubble" id="bubble">
-  <svg class="tail" id="tail" viewBox="0 0 24 11" aria-hidden="true"><path d="M0 0h24c-4.2 0-6.6 2.2-8.6 6.1C14.3 8.7 13.3 10.5 12 10.5S9.7 8.7 8.6 6.1C6.6 2.2 4.2 0 0 0Z"/></svg>
-  <!-- the glass grows and shrinks (a plain shape: cheap to redraw); everything on it is laid
-       out once at full size and revealed by the clip's moving edge, so nothing inside is
-       laid out or painted again while the bubble changes size -->
-  <div class="glass" id="glass"><i class="grip" data-edge="n"></i><i class="grip" data-edge="w"></i><i class="grip" data-edge="e"></i><i class="grip" data-edge="nw"></i><i class="grip" data-edge="ne"></i></div>
+  <!-- The empty glass and its tail grow and fade together; the clipped contents stay unscaled. -->
+  <div class="glass" id="glass">
+    <svg class="tail" id="tail" viewBox="0 0 24 11" aria-hidden="true"><path d="M0 0h24c-4.2 0-6.6 2.2-8.6 6.1C14.3 8.7 13.3 10.5 12 10.5S9.7 8.7 8.6 6.1C6.6 2.2 4.2 0 0 0Z"/></svg>
+    <i class="grip" data-edge="n"></i><i class="grip" data-edge="w"></i><i class="grip" data-edge="e"></i><i class="grip" data-edge="nw"></i><i class="grip" data-edge="ne"></i>
+  </div>
   <div class="clip" id="clip">
   <div class="clip-inner" id="clip-inner">
   <div class="content" id="content">

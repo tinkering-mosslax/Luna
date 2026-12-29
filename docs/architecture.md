@@ -359,7 +359,7 @@ or `archivedShortcuts` (removed).
 | Add | none → active | Requires a free slot. Apps resolve through a local executable or Start menu shortcut. A duplicate target is refused. Each widget kind has one bubble, active or archived; the picker opens an existing bubble's details rather than creating another and `config::second_widget_bubble` enforces the same rule. |
 | Remove | active → removed | Leaves the desktop menu, prewarming, reminders, notices and the file bridge; a notice or animation of its own that is playing stops. An embedded site's window is closed and its cached state dropped. |
 | Restore | removed → active | Only with a free slot. |
-| Delete shortcut | removed → none | After a second confirmation. Forgets the shortcut and its Luna-only state: never its app, widget folder, kept file or a site's sign-in. |
+| Delete shortcut | removed → none | After a second confirmation. Forgets the shortcut and its Luna-only state: never its app, widget folder, kept file or a site's sign-in. Widget Settings waits for an in-progress Library package deletion, then checks that the same shortcut and confirmation are still open. |
 
 Every removal path (Settings, the bubble's popup, and deleting an installed widget) saves the
 new settings first, then calls `widget_host::forget_removed_bubbles` once. It forgets what Luna

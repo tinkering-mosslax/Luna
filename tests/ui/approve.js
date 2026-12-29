@@ -110,7 +110,8 @@ const setup = `
       return styles;
     };
     const normalEntrance = await entrance(chat, '.content');
-    assert.equal(normalEntrance[0][0], 'bubble-in, fade-in');
+    assert.equal(normalEntrance[0][0], 'bubble-in');
+    assert.equal(normalEntrance[1][0], 'glass-in, fade-in');
     assert.equal(normalEntrance[2][0], 'contents-in');
     assert.deepEqual(await entrance(approval, '#approve'), normalEntrance);
     console.log('PASS review glass, bubble and text use the ordinary entrance timing');
