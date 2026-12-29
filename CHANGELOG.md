@@ -1,5 +1,11 @@
 # Luna changelog
 
+## 0.2.2
+
+- Chat and widget bubbles open and close smoothly, even when you close them mid-opening. The little triangle stays attached, and Luna still respects Windows Reduced Motion.
+- Chat is ready to type in as soon as it opens. **Reply** and the working dots dismiss open menus without losing your draft. The scrollbar is easier to see and drag in Light and Dark themes.
+- If you confirm a Website widget deletion while the Library is removing another widget, Luna waits and then checks that you're still confirming the same shortcut before removing it.
+
 ## 0.2.1
 
 **Before you update:** YouTube Music is no longer built in. Your Music bubble stays, but it needs the separate [YouTube Music widget](https://github.com/tinkering-mosslax/Luna-widgets#youtube-music): download it, open **+ → Widget Library** and choose **Allow and install**. To-do lists, other widgets, settings and conversations stay as they are.
