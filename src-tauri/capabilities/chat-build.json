@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "chat-build",
+  "description": "Only Luna's Main Chat window can read or change project build consent, or open the latest build's folder.",
+  "windows": ["chat"],
+  "permissions": ["allow-chat-build-automation", "allow-show-last-build"]
+}

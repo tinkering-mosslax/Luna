@@ -53,6 +53,8 @@ pub enum WidgetMenuAction {
     Delete,
 }
 
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) use win::screen_filled;
 #[cfg(windows)]
 pub use win::{glyph_of, glyph_of_png, quiet_mode, user_idle_secs, Handlers, Shared, ShortcutBubble};
 #[cfg(windows)]

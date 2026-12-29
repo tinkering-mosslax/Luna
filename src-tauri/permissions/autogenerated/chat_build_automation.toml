@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-build-automation"
+description = "Enables the chat_build_automation command without any pre-configured scope."
+commands.allow = ["chat_build_automation"]
+
+[[permission]]
+identifier = "deny-chat-build-automation"
+description = "Denies the chat_build_automation command without any pre-configured scope."
+commands.deny = ["chat_build_automation"]

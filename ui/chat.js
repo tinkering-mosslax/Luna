@@ -81,7 +81,7 @@
   let conversations = [];
   let agents = [];
   let settings = {};
-  let busy = false;
+  let busy = false, building = false;
   let compacting = false;
   let waiting = false;
   let currentUnread = false;
@@ -816,10 +816,72 @@
         break;
       default:
         el.className = "info" + (meta.warn ? " warn" : "");
-        el.textContent = item.text;
+        if (meta.buildNotice === "build" || meta.buildWorking) {
+          el.innerHTML = '<div class="build-note-heading"><span>Build and test</span><span class="build-note-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="build-note-time" aria-hidden="true"></span></div><div class="build-note-track" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="build-note-detail"></div><div class="build-note-hint"></div><button class="btn tiny build-note-open" hidden>Show in folder</button>';
+          updateBuildNote(el, item, false);
+        } else {
+          el.textContent = item.text;
+        }
     }
     if (meta.history) el.classList.add("history");
     return el;
+  }
+
+  // A build's card stays the same element from its first word to its result, so nothing in it
+  // starts over: the dots keep their beat, a new stage fades in where the last one was, and
+  // the clock counts by itself. Only the result changes its height (it glides: see glideRows).
+  function updateBuildNote(row, item, moving = true) {
+    const meta = item.meta || {}, build = meta.buildWorking && meta.build, part = (name) => row.querySelector(`.build-note-${name}`);
+    const animate = (el, frames, duration) => moving && !reduced.matches && el.animate(frames, { duration, easing: cssVar("--enter") });
+    row.classList.add("build-note");
+    row.classList.toggle("warn", !!meta.warn);
+    row.classList.toggle("build-working", !!meta.buildWorking);
+    const detail = part("detail"), said = build ? build.step : item.text;
+    if (detail.textContent !== said) {
+      detail.textContent = said;
+      animate(detail, [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], 320);
+    }
+    const hint = part("hint");
+    const built = !meta.buildWorking && meta.built;
+    hint.textContent = build ? build.note : built ? `Finished ${finishedAt(built.at)}.${built.current ? " You’re using this version." : built.preview ? " You’re not using this version yet." : ""}` : "";
+    hint.hidden = !hint.textContent;
+    const open = part("open");
+    open.hidden = !built?.preview;
+    open.onclick = () => invoke("show_last_build", { at: built.at }).catch((e) => showNote(String(e), 4000));
+    if (!meta.buildWorking) {
+      const dots = part("dots");
+      const fade = dots && animate(dots, [{ opacity: 1 }, { opacity: 0 }], 200);
+      if (fade) fade.finished.then(() => dots.remove(), () => dots.remove());
+      else dots?.remove();
+    }
+    const track = part("track");
+    track.hidden = !build;
+    [...track.children].forEach((stage, i) => {
+      stage.className = !build ? "" : i < build.done ? "done" : i === build.done && build.started ? "now" : "";
+    });
+    if (!build?.started) part("time").textContent = "";
+    itemByRow.set(row, item);
+  }
+  // "at 20:57", or "27 Dec at 20:57" on another day
+  function finishedAt(ms) {
+    const at = new Date(ms), time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return at.toDateString() === new Date().toDateString() ? `at ${time}` : `${at.toLocaleDateString([], { day: "numeric", month: "short" })} at ${time}`;
+  }
+  // Show elapsed build time only while the transcript is visible.
+  const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  let clocks = 0;
+  function tickClocks() {
+    clearTimeout(clocks);
+    if (transcriptView() == null) return;
+    let next = 0;
+    for (const row of els.messages.querySelectorAll(".build-working")) {
+      const started = itemByRow.get(row)?.meta?.build?.started;
+      if (!started) continue;
+      const ms = Math.max(0, Date.now() - started);
+      next = 1000 - (ms % 1000);
+      row.querySelector(".build-note-time").textContent = clock(ms);
+    }
+    if (next) clocks = setTimeout(tickClocks, next);
   }
 
   // A question's fields, and your answer back to the agent. One choice and nothing more to
@@ -1463,6 +1525,9 @@
       itemByRow.set(existing, item);
       if (stick) glideRows(() => updateReply(existing, item.text));
       else updateReply(existing, item.text);
+    } else if (existing?.classList.contains("build-note") && item.meta?.buildNotice === "build") {
+      if (stick) glideRows(() => updateBuildNote(existing, item));
+      else updateBuildNote(existing, item);
     } else if (existing) {
       const el = renderItem(item);
       el.classList.add("no-anim"); // it's already on screen: no second entrance
@@ -1477,6 +1542,7 @@
       });
     }
     renderTyping();
+    tickClocks();
     if (stick) {
       if (historyIds.length - renderedFrom >= RENDER_WINDOW + RENDER_BATCH) trimEarlier();
       pinLatest();
@@ -1514,9 +1580,10 @@
     let cls = "";
     if (waiting) { text = "Waiting for you"; cls = "ask"; }
     else if (busy && compacting) { text = "Compacting"; cls = "compacting"; }
-    else if (busy) text = "Working";
+    else if (busy || building) text = "Working";
     if (els.status.textContent !== text) els.status.textContent = text;
-    els.status.title = cls === "compacting" ? "Summarizing earlier messages to make room for the conversation to continue." : "";
+    els.status.title = cls === "compacting" ? "Summarizing earlier messages to make room for the conversation to continue."
+      : building ? "Building and testing this project." : "";
     els.status.className = "status " + cls;
     sendButton();
     renderTyping();
@@ -1757,7 +1824,7 @@
     pick.innerHTML = '<span class="bubble-name"><span></span><small></small></span><span class="chat-state"></span>';
     pick.querySelector(".bubble-name > span").textContent = title;
     pick.querySelector("small").textContent = detail;
-    const [state, label] = chat?.waitingForYou ? ["ask", "Needs you"] : chat?.busy ? ["working", chat.compacting ? "Compacting" : "Working"] : chat?.unread ? ["unread", "New reply"] : ["", ""];
+    const [state, label] = chat?.waitingForYou ? ["ask", "Needs you"] : (chat?.busy || chat?.building) ? ["working", chat.compacting ? "Compacting" : "Working"] : chat?.unread ? ["unread", "New reply"] : ["", ""];
     const status = pick.querySelector(".chat-state");
     status.className = "chat-state " + state;
     status.textContent = label;
@@ -1937,6 +2004,7 @@
     }
     if (snap.chats) openChats = snap.chats;
     sel = snap.selection;
+    void refreshChatBuild();
     setMetrics(sel, snap.model, snap.context);
     if (widgetChat && moved) {
       closePreview();
@@ -1945,6 +2013,7 @@
       if (samePath(sel.worktree || "", widgetChat.path)) void refreshDraft();
     }
     busy = snap.busy;
+    building = !!snap.building;
     compacting = !!snap.compacting;
     currentUnread = !!snap.unread;
     keptChats.delete(chatId); // (it's on screen now)
@@ -2071,10 +2140,12 @@
     renderSummary();
     updateNote();
     renderAgentSetup();
+    void refreshChatBuild();
   }
 
   els.project.addEventListener("change", async () => {
     sel.project = els.project.value;
+    clearChatBuild();
     const request = worktreeRequest + 1;
     if (!(await loadWorktrees())) return;
     sel.worktree = defaultWorktree();
@@ -2087,6 +2158,7 @@
   });
   els.worktree.addEventListener("change", async () => {
     sel.worktree = els.worktree.value;
+    clearChatBuild();
     sel.conversation = "";
     await loadConversations();
     await applySelection();
@@ -2161,6 +2233,60 @@
   // The picker opens the same way however it's asked for (its chip, Send with no
   // project yet, the very first time), with everything in it up to date.
   const pickerOpen = () => els.context.classList.contains("open");
+  const buildRow = $("chat-build-row"), buildToggle = $("chat-build-toggle");
+  let buildSettings = null, buildRequest = 0;
+  const buildTarget = () => pickerOpen() && !repliesOnly && !widgetChat && chatId != null && sel.worktree
+    ? { chat: chatId, worktree: sel.worktree } : null;
+  const sameBuildTarget = (target) => {
+    const shown = buildTarget();
+    return shown?.chat === target.chat && shown?.worktree === target.worktree;
+  };
+  function clearChatBuild() {
+    buildRequest++;
+    buildSettings = null;
+    buildRow.hidden = true;
+    buildToggle.disabled = true;
+  }
+  async function refreshChatBuild() {
+    const target = buildTarget();
+    if (target && buildSettings && sameBuildTarget(buildSettings.target)) return;
+    clearChatBuild();
+    if (!target) return;
+    const request = buildRequest;
+    const enabled = await invoke("chat_build_automation", target).catch(() => null);
+    if (request !== buildRequest || !sameBuildTarget(target) || typeof enabled !== "boolean") return;
+    buildSettings = { target, enabled };
+    buildToggle.checked = enabled;
+    buildToggle.disabled = false;
+    buildRow.hidden = false;
+    retarget();
+  }
+  buildToggle.addEventListener("change", async (event) => {
+    const settings = buildSettings;
+    if (!event.isTrusted) {
+      buildToggle.checked = settings?.enabled ?? false;
+      return;
+    }
+    if (!settings || !sameBuildTarget(settings.target) || buildToggle.disabled) return;
+    const enabled = buildToggle.checked;
+    buildToggle.checked = settings.enabled;
+    buildToggle.disabled = true;
+    try {
+      const saved = await invoke("chat_build_automation", { ...settings.target, enabled });
+      if (buildSettings !== settings || !sameBuildTarget(settings.target)) return;
+      if (typeof saved !== "boolean") throw new Error("Automatic builds aren't available for this worktree.");
+      settings.enabled = saved;
+      showNote(saved ? "Automatic builds on for this project." : "Automatic builds off for this project.", 3500);
+    } catch (error) {
+      if (buildSettings === settings && sameBuildTarget(settings.target)) showNote(error.message || String(error), 5500);
+    } finally {
+      if (buildSettings === settings && sameBuildTarget(settings.target)) {
+        buildToggle.checked = settings.enabled;
+        buildToggle.disabled = false;
+        retarget();
+      }
+    }
+  });
   function setPicker(open, { still, replies = false, history } = {}) {
     if (open) closeFind(false);
     repliesOnly = open && replies;
@@ -2180,6 +2306,7 @@
     $("reply-status").hidden = true;
     $("open-chats").setAttribute("aria-label", repliesOnly ? title : "Open chats");
     els.summary.setAttribute("aria-expanded", String(open));
+    void refreshChatBuild();
     renderOpenChats();
     if (!widgetChat || !open || repliesOnly) clearWidgetChats();
     if (open) void refreshOpenTitles();
@@ -2465,7 +2592,9 @@
       showNote("Pick a project first");
       return;
     }
-    const files = attached.map(({ name, path, mime, data }) => ({ name, path, mime, data }));
+    const draftFiles = attached.slice();
+    const files = draftFiles.map(({ name, path, mime, data }) => ({ name, path, mime, data }));
+    const sendChat = chatId;
     saveWidgetComposer("", []);
     // A long message's box shrinks back to one line: the conversation glides down into the
     // room instead of jumping.
@@ -2476,9 +2605,12 @@
     try {
       await invoke("send_message", { chat: chatId, text, files });
     } catch (e) {
-      // Customize can refuse a message before it's sent (its agent isn't available, say):
-      // your words go back in the box
-      if (widgetChat && !els.input.value) {
+      // A build pauses Main Chat without sending the draft. Restore it if the
+      // user hasn't switched conversations or started a new draft meanwhile.
+      const duringBuild = String(e) === "Luna is reviewing or building an update. Chat replies resume when it finishes.";
+      if (duringBuild && !widgetChat && chatId === sendChat && !somethingToSend()) {
+        replaceComposer(text, draftFiles);
+      } else if (widgetChat && !els.input.value) {
         replaceComposer(text, []);
         saveWidgetComposer();
       }
@@ -2609,8 +2741,11 @@
     if (p.kind === "item") {
       // "/copy" and the like: what the agent gave to copy goes on the clipboard
       if (p.item.meta && p.item.meta.copy && !items.has(p.item.id)) navigator.clipboard.writeText(p.item.meta.copy).catch(() => {});
+      const result = p.item.meta?.buildResult;
+      const announce = result && !items.get(p.item.id)?.meta?.buildResult && transcriptView() != null;
       pendingRender.delete(p.item.id);
       upsertItem(p.item);
+      if (announce) showNote(result, 6000);
     }
     // the agent put words in your message box (a Pi extension, say)
     if (p.kind === "draft" && typeof p.text === "string") {
@@ -2631,6 +2766,7 @@
       if (p.completedReply && !document.hasFocus()) nudge();
       const stopped = busy && !p.busy;
       busy = p.busy;
+      building = !!p.building;
       compacting = !!p.compacting;
       currentUnread = !!p.unread;
       renderLatest();
@@ -2706,6 +2842,7 @@
     reportedChat = chat;
     reportedTranscript = transcript;
     reportedTucking = tucking;
+    tickClocks();
     invoke("mark_read", { chat, transcript, tucking, showing: showingNow }).catch(() => {});
   }
   window.addEventListener("focus", () => reportChatView(chatView() != null));
@@ -7207,6 +7344,7 @@
     sel = snap.selection;
     setMetrics(sel, snap.model, snap.context);
     busy = snap.busy;
+    building = !!snap.building;
     compacting = !!snap.compacting;
     currentUnread = !!snap.unread;
     noteTranscript(snap);

@@ -2,6 +2,8 @@
 
 ## 0.2.2
 
+- On Windows, Luna can build its own registered update worktrees even when Chat is closed. **Automatic builds** is off until you approve a Luna workspace. Builds wait during full-screen use and never install or publish a preview.
+
 - Chat and widget bubbles open and close smoothly, even when you close them mid-opening. The little triangle stays attached, and Luna still respects Windows Reduced Motion.
 - Chat is ready to type in as soon as it opens. **Reply** and the working dots dismiss open menus without losing your draft. The scrollbar is easier to see and drag in Light and Dark themes.
 - If you confirm a Website widget deletion while the Library is removing another widget, Luna waits and then checks that you're still confirming the same shortcut before removing it.

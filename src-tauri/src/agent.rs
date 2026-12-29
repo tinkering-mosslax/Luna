@@ -84,6 +84,7 @@ pub struct Snapshot {
     pub sent: Option<bool>,
     pub busy: bool,
     pub compacting: bool,
+    pub building: bool,
     pub any_working: bool,
     pub working_elsewhere: bool,
     pub waiting_elsewhere: bool,
@@ -138,6 +139,7 @@ pub struct ChatInfo {
     pub agent_name: String,
     pub busy: bool,
     pub compacting: bool,
+    pub building: bool,
     pub unread: bool,
     pub waiting_for_you: bool,
     /// Unread is retained for an archived widget, but it has no desktop reply target.
@@ -321,6 +323,13 @@ impl Chat {
         !self.pending_perms.is_empty() || !self.questions.is_empty()
     }
 
+    #[cfg(any(all(windows, feature = "local-build"), test))]
+    fn can_park_for_build(&self, cfg: &Config) -> bool {
+        matches!(proto_of(cfg, &self.sel.agent), Proto::Pi | Proto::Claude)
+            && !self.busy && !self.compacting && self.pi_acts.is_empty()
+            && !self.waiting_for_you() && self.waiting.is_empty()
+    }
+
     /// The transcript is changing: the number for what changed.
     fn changed(&mut self) -> u64 {
         self.rev += 1;
@@ -348,6 +357,7 @@ pub struct Inner {
     pub visible_chat: Option<u64>,
     /// The transcript on screen, regardless of keyboard focus (for the working shortcut).
     pub transcript_chat: Option<u64>,
+    build_running: Option<(u64, u64)>,
     /// When Luna's own agent last wrote to each conversation (ms), so a change she made
     /// herself is never mistaken for Orca's.
     own_writes: HashMap<String, u64>,
@@ -450,12 +460,31 @@ impl Inner {
 
     fn any_working(&self) -> bool {
         // Hiding a chat from the picker doesn't stop its agent.
-        self.chats.values().any(|c| c.busy && !c.waiting_for_you())
+        self.build_running.is_some() || self.chats.values().any(|c| c.busy && !c.waiting_for_you())
+    }
+
+    /// Prefer the selected project chat, then the newest eligible chat still on its list.
+    /// The panel's visibility is irrelevant. Never switch the user's selected chat.
+    #[cfg(any(all(windows, feature = "local-build"), test))]
+    fn automatic_build_chat(&self, in_scope: impl Fn(&str) -> bool) -> Option<u64> {
+        if self.any_working() { return None; }
+        self.chats.iter().filter(|&(id, c)| {
+            (*id == self.shown || c.listed) && in_scope(&c.sel.worktree)
+                && !crate::widget_workspace::restricted_path(&c.sel.worktree)
+                && !c.busy && !c.compacting && !c.waiting_for_you() && c.waiting.is_empty()
+                // Don't start a saved ACP session solely to make a place for a build card.
+                && (!c.lazy || proto_of(&self.cfg, &c.sel.agent) != Proto::Acp)
+        }).max_by_key(|&(id, c)| (*id == self.shown, c.last_shown, *id)).map(|(&id, _)| id)
+    }
+
+    fn building(&self, id: u64, chat: &Chat) -> bool {
+        self.build_running == Some((id, chat.transcript))
     }
 
     fn working_target(&self) -> Option<u64> {
         self.chats.iter()
-            .filter(|&(&id, chat)| Some(id) != self.transcript_chat && chat.listed && chat.busy && !chat.waiting_for_you())
+            .filter(|&(&id, chat)| Some(id) != self.transcript_chat && chat.listed
+                && (self.building(id, chat) || (chat.busy && !chat.waiting_for_you())))
             .max_by_key(|(_, chat)| chat.last_shown).map(|(&id, _)| id)
     }
 
@@ -482,6 +511,7 @@ impl Inner {
                 agent_name: self.cfg.spoken_name(&c.sel.agent),
                 busy: c.busy,
                 compacting: c.busy && c.compacting,
+                building: self.building(*id, c),
                 unread: c.unread,
                 waiting_for_you: c.waiting_for_you(),
                 reply_available: !c.unread || crate::widget_workspace::can_offer_reply(&self.cfg, &c.sel.worktree),
@@ -502,6 +532,49 @@ fn fresh_generation() -> u64 {
 /// Sends an event to the UI windows (a closure so the logic can be tested without a window).
 type Emitter = dyn Fn(&str, Value) + Send + Sync;
 pub type EmitFn = Box<Emitter>;
+
+#[cfg(all(windows, feature = "local-build"))]
+struct AutoBuildOffer {
+    transcript: u64,
+    revision: u64,
+    generation: u64,
+    root: std::path::PathBuf,
+    code: crate::luna_build::CodeFingerprint,
+}
+
+#[cfg(all(windows, feature = "local-build"))]
+impl AutoBuildOffer {
+    fn matches(&self, chat: &Chat) -> bool {
+        self.transcript == chat.transcript && self.revision == chat.rev && self.generation == chat.generation
+            && crate::luna_build::offer_scope(&self.root, &chat.sel.worktree)
+    }
+}
+
+/// Where a local build is, for its card in the chat (`updateBuildNote` in chat.js).
+#[cfg(any(all(windows, feature = "local-build"), test))]
+pub(crate) struct BuildStep {
+    step: &'static str,
+    note: &'static str,
+    /// How many of its four stages are done.
+    done: u8,
+    /// When it started running (ms): the card counts from there. None: not running yet.
+    started: Option<u64>,
+}
+
+#[cfg(any(all(windows, feature = "local-build"), test))]
+impl BuildStep {
+    pub(crate) fn before(step: &'static str, note: &'static str) -> Self {
+        Self { step, note, done: 0, started: None }
+    }
+    pub(crate) fn running((step, done): (&'static str, u8), started: u64) -> Self {
+        Self { step, note: "Chat replies resume when it finishes.", done, started: Some(started) }
+    }
+    fn text(&self) -> String { format!("{}. {}", self.step, self.note) }
+    fn meta(&self) -> Value {
+        json!({ "buildWorking": true, "buildNotice": "build",
+            "build": { "step": self.step, "note": self.note, "done": self.done, "started": self.started } })
+    }
+}
 
 pub struct Agent {
     pub inner: Mutex<Inner>,
@@ -560,6 +633,7 @@ impl Agent {
                 chat_open: false,
                 visible_chat: None,
                 transcript_chat: None,
+                build_running: None,
                 own_writes: HashMap::new(),
                 chats,
                 next_chat,
@@ -667,6 +741,7 @@ impl Agent {
             "shown": g.cur == g.shown,
             "busy": g.busy,
             "compacting": g.busy && g.compacting,
+            "building": g.building(g.cur, g),
             "anyWorking": g.any_working(),
             "workingElsewhere": g.working_elsewhere(),
             "completedReply": completed_reply,
@@ -771,6 +846,65 @@ impl Agent {
         }
     }
 
+    /// Offer a build once new code has settled, whoever wrote it: this chat's agent, another
+    /// program or you. It looks outside the chat lock and doesn't wait for the panel to open.
+    #[cfg(all(windows, feature = "local-build"))]
+    pub(crate) fn watch_build_inputs(self: &Arc<Self>) {
+        let owner = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            use crate::luna_build as runner;
+            use crate::luna_build_watch::{ChangeWatch, CodeCache};
+            let mut interrupted = runner::take_interrupted();
+            let mut watches = std::collections::BTreeMap::<std::path::PathBuf, (ChangeWatch, CodeCache)>::new();
+            while let Some(agent) = owner.upgrade() {
+                if !runner::automatic_enabled() {
+                    watches.clear();
+                } else if !runner::active() {
+                    let roots = runner::targets();
+                    watches.retain(|root, _| roots.contains(root));
+                    let full_screen = crate::cat_native::screen_filled();
+                    for root in roots {
+                        let (watch, cache) = watches.entry(root.clone()).or_insert_with(|| {
+                            let resume = interrupted.as_ref() == Some(&root);
+                            if resume { interrupted = None; }
+                            (if resume { ChangeWatch::resume() } else { ChangeWatch::default() }, CodeCache::default())
+                        });
+                        let Some(code) = watch.sample(runner::live_code(&root, cache)) else { continue; };
+                        if full_screen { continue; }
+                        if runner::already_offered(&root, code) {
+                            watch.handled(code);
+                            continue;
+                        }
+                        let target = {
+                            let mut g = lock(&agent.inner);
+                            g.automatic_build_chat(|selected| runner::is_worktree(&root, selected))
+                                .or_else(|| g.automatic_build_chat(runner::workspace_chat)).map(|id| {
+                                g.enter(Some(id));
+                                if g.lazy {
+                                    // Don't switch chats or start an agent just to report a build.
+                                    g.lazy = false;
+                                    agent.load_selection_history(&mut g);
+                                }
+                                let offer = AutoBuildOffer { transcript: g.transcript, revision: g.rev,
+                                    generation: g.generation, root: root.clone(), code };
+                                g.leave();
+                                (id, offer)
+                            })
+                        };
+                        if let Some((chat, offer)) = target {
+                            if crate::cat_native::screen_filled() { break; }
+                            if matches!(agent.build_luna(Some(chat), None, Some(offer)), Ok(true)) {
+                                watch.handled(code);
+                            }
+                        }
+                    }
+                }
+                drop(agent);
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+    }
+
     /// As soon as a new conversation's first message is on its way (or, failing that, once it is
     /// answered), hand Luna's title writer the job (see `titles`). Whichever agent it is, it asks
     /// that agent first. This only describes the job: it waits for nothing and can't change the chat.
@@ -825,12 +959,27 @@ impl Agent {
         }
         let kind = crate::setup::conversation_kind(&g.cfg, &sel.agent);
         let history = sessions::load_history(kind, &sel.worktree, &sel.conversation, usize::MAX);
-        for h in history {
+        let row = |g: &mut Inner, role: String, text: String, meta: Value| {
             let id = g.next_id;
             g.next_id += 1;
             let rev = g.changed();
-            g.items.push(Item { id, role: h.role, text: h.text, meta: json!({ "history": true }), rev });
+            g.items.push(Item { id, role, text, meta, rev });
+        };
+        // (Luna's own card for her latest build isn't in the agent's file)
+        #[cfg(any(all(windows, feature = "local-build"), test))]
+        let build = crate::luna_build_result::LastBuild::load().and_then(|b| Some((b.place(&sel, &history)?, b)));
+        #[cfg(any(all(windows, feature = "local-build"), test))]
+        let built = |g: &mut Inner, at: usize| if let Some((_, b)) = build.as_ref().filter(|(place, _)| *place == at) {
+            row(g, "info".into(), b.text().into(), b.meta());
+        };
+        #[cfg(not(any(all(windows, feature = "local-build"), test)))]
+        let built = |_: &mut Inner, _: usize| {};
+        let end = history.len();
+        for (i, h) in history.into_iter().enumerate() {
+            built(g, i);
+            row(g, h.role, h.text, json!({ "history": true }));
         }
+        built(g, end);
     }
 
     /// Read a conversation about to be shown before taking the chat's lock: a long one
@@ -1228,6 +1377,8 @@ impl Agent {
     }
 
     fn spawn(self: &Arc<Self>, g: &mut Inner) -> Result<(), String> {
+        #[cfg(all(windows, feature = "local-build"))]
+        crate::write_scope::check_agent_launch()?;
         let sel = g.sel.clone();
         if crate::widget_workspace::restricted_path(&sel.worktree) {
             return Err("The ordinary runner is unavailable in Widget Customize.".into());
@@ -1396,6 +1547,240 @@ impl Agent {
         self.send_in(None, text, files)
     }
 
+    /// Only a trusted Main Chat settings control can change this grant.
+    #[cfg(all(windows, feature = "local-build"))]
+    pub(crate) fn chat_build_automation(&self, chat: u64, worktree: &str, enabled: Option<bool>, owner: usize) -> Result<Option<bool>, String> {
+        let worktree = crate::util::path_key(worktree);
+        let transcript = {
+            let g = lock(&self.inner);
+            // The settings picker hides the transcript but does not change the selected chat.
+            let current = g.chats.get(&chat).filter(|c| {
+                g.shown == chat && crate::util::path_key(&c.sel.worktree) == worktree
+                    && crate::luna_build::auto_scope(&c.sel.worktree)
+                    && !crate::widget_workspace::restricted_path(&c.sel.worktree)
+            });
+            let Some(enabled) = enabled else { return Ok(current.map(|_| crate::luna_build::enabled_for(&worktree))); };
+            let c = current.ok_or("Open the configured Luna project to change its automatic builds.")?;
+            if !enabled { return crate::luna_build::disable_automation(&worktree).map(Some); }
+            c.transcript
+        };
+        self.enable_build_automation(chat, transcript, &worktree, owner).map(Some)
+    }
+
+    #[cfg(all(windows, feature = "local-build"))]
+    fn enable_build_automation(&self, chat: u64, transcript: u64, worktree: &str, owner: usize) -> Result<bool, String> {
+        let _active = crate::luna_build::ActiveBuild::begin()?;
+        crate::write_scope::with_quiet_build(|| {
+            let mut g = lock(&self.inner);
+            if g.shown != chat || !g.enter(Some(chat)) {
+                return Err("The chat changed before automatic builds could be enabled.".into());
+            }
+            let result: Result<(), String> = if g.transcript != transcript || crate::util::path_key(&g.sel.worktree) != worktree
+                || !crate::luna_build::auto_scope(&g.sel.worktree)
+                || crate::widget_workspace::restricted_path(&g.sel.worktree)
+            {
+                Err("The project changed before automatic builds could be enabled.".into())
+            } else if g.busy || g.compacting || g.waiting_for_you() || !g.waiting.is_empty() {
+                Err("Wait for this chat to finish before enabling automatic builds.".into())
+            } else {
+                if g.proc.is_some() { note_own_write(&mut g); }
+                self.stop_proc(&mut g);
+                self.emit_status(&g);
+                Ok(())
+            };
+            g.leave();
+            result
+        }, || {
+            // The checkbox was the explicit choice. Recheck the original chat after the
+            // launch gate drains, in case the selection changed while it was stopping.
+            let g = lock(&self.inner);
+            let c = g.chats.get(&chat).ok_or(CLOSED)?;
+            if g.shown != chat || c.transcript != transcript || crate::util::path_key(&c.sel.worktree) != worktree {
+                return Err("The project changed before automatic builds could be enabled.".into());
+            }
+            drop(g);
+            crate::luna_build::save_automation_choice(worktree, owner)
+        })
+    }
+
+    #[cfg(any(all(windows, feature = "local-build"), test))]
+    fn build_status(&self, g: &mut Inner, step: &BuildStep, target: (u64, u64), row: Option<u64>) {
+        let started = step.started.is_some() && g.build_running.is_none();
+        if started { g.build_running = Some(target); }
+        if (g.cur, g.transcript) == target {
+            if let Some(row) = row { self.update(g, row, |item| { item.text = step.text(); item.meta = step.meta(); }); }
+        }
+        if started { self.emit_status(g); }
+    }
+
+    #[cfg(any(all(windows, feature = "local-build"), test))]
+    fn finish_build_status(&self, g: &mut Inner, chat: u64, transcript: u64, row: Option<u64>, outcome: Result<crate::luna_build_result::Finished, String>) {
+        let ran = g.build_running.take() == Some((chat, transcript));
+        if !g.enter(Some(chat)) || g.transcript != transcript {
+            g.leave();
+            if ran { self.emit_status(g); }
+            return;
+        }
+        let warning = outcome.is_err();
+        let (text, made) = match outcome {
+            Ok(done) => (done.text, done.preview),
+            Err(e) => (format!("Luna build: {e}"), None),
+        };
+        let preview = if warning { "Build failed." } else { "Build and tests passed." };
+        let mut meta = json!({ "warn": warning, "buildNotice": "build" });
+        if ran {
+            let said = g.items.iter().rev().filter(|i| i.role == "user").map(|i| i.text.as_str());
+            let last = crate::luna_build_result::LastBuild::new(&g.sel, said, !warning, text.clone(), made);
+            if let Err(e) = last.keep() { crate::util::log(&format!("The build's result wasn't kept: {e}")); }
+            meta = last.meta();
+            meta["buildResult"] = json!(preview);
+        }
+        if let Some(row) = row {
+            self.update(g, row, |item| { item.text = text; item.meta = meta; });
+        } else {
+            self.push(g, "info", text, meta);
+        }
+        let notify = ran && g.listed && !g.seen();
+        if notify {
+            g.unread = true;
+            g.save_chats();
+        }
+        self.emit_status(g);
+        if notify {
+            self.tell_chat(json!({ "kind": "finished", "chat": chat, "replyAgent": "Luna", "preview": preview }));
+        }
+        g.leave();
+    }
+
+    /// Run the fixed local build outside the agent, reporting back only to this transcript.
+    #[cfg(all(windows, feature = "local-build"))]
+    pub(crate) fn build_luna_from_chat(&self, chat: Option<u64>, request: &str) -> Result<bool, String> {
+        self.build_luna(chat, Some(request), None)
+    }
+
+    #[cfg(all(windows, feature = "local-build"))]
+    fn build_luna(&self, chat: Option<u64>, request: Option<&str>, auto: Option<AutoBuildOffer>) -> Result<bool, String> {
+        let (chat, transcript, root) = {
+            let g = lock(&self.inner);
+            let id = chat.unwrap_or(g.shown);
+            let c = g.chats.get(&id).ok_or(CLOSED)?;
+            if crate::widget_workspace::restricted_path(&c.sel.worktree) { return Ok(false); }
+            if auto.is_none() && (g.shown != id || g.transcript_chat != Some(id)) {
+                return Err("Open Main Chat before requesting a Luna build.".into());
+            }
+            let root = match &auto {
+                Some(offer) => offer.root.clone(),
+                None => crate::luna_build::manual_target(&c.sel.worktree)
+                    .ok_or("Select the specific Luna update worktree in Chat before asking to build it.")?,
+            };
+            if auto.as_ref().is_some_and(|offer| {
+                g.any_working() || (!c.listed && g.shown != id) || c.busy || c.compacting
+                    || c.waiting_for_you() || !c.waiting.is_empty() || !offer.matches(c)
+            }) { return Ok(false); }
+            (id, c.transcript, root)
+        };
+        let _active = crate::luna_build::ActiveBuild::begin()?;
+        if auto.as_ref().is_some_and(|offer| crate::luna_build::already_offered(&root, offer.code)) { return Ok(true); }
+        let progress_row = std::cell::Cell::new(None);
+        let stopped_chat = std::cell::Cell::new(None);
+        let outcome = crate::write_scope::with_quiet_build(|| {
+            let mut g = lock(&self.inner);
+            if (auto.is_none() && (g.shown != chat || g.transcript_chat != Some(chat))) || !g.enter(Some(chat)) {
+                return Err("The chat changed before the build review.".into());
+            }
+            let result: Result<(), String> = if g.transcript != transcript || crate::widget_workspace::restricted_path(&g.sel.worktree)
+                || !crate::luna_build::offer_scope(&root, &g.sel.worktree) {
+                Err("The conversation changed before the build review.".into())
+            } else if auto.as_ref().is_some_and(|offer| {
+                g.any_working() || (!g.listed && g.shown != chat) || !offer.matches(&g)
+            }) {
+                Err("The chat changed before the automatic build review. No build started.".into())
+            } else if g.busy || g.compacting || g.waiting_for_you() || !g.waiting.is_empty() {
+                Err("This chat is still working or waiting for you. No build started.".into())
+            } else {
+                if let Some(request) = request { self.push(&mut g, "user", request.trim().into(), Value::Null); }
+                if auto.is_none() {
+                    g.listed = true;
+                    let step = BuildStep::before("Preparing your build review", "Luna checks your saved project approval before running.");
+                    progress_row.set(Some(self.push(&mut g, "info", step.text(), step.meta())));
+                }
+                if g.proc.is_some() { note_own_write(&mut g); }
+                self.stop_proc(&mut g);
+                stopped_chat.set(Some((g.rev, g.generation)));
+                if auto.is_some() {
+                    // No UI visit is needed to release an idle, resumable agent's slot.
+                    // The gate is sealed; active turns, requests and ACP sessions stay intact.
+                    let parked: Vec<_> = g.chats.iter().filter_map(|(&id, c)| {
+                        (id != chat && c.proc.is_some() && c.can_park_for_build(&g.cfg)).then_some(id)
+                    }).collect();
+                    for id in parked {
+                        if g.enter(Some(id)) {
+                            note_own_write(&mut g);
+                            self.stop_proc(&mut g);
+                        }
+                    }
+                    g.enter(Some(chat));
+                }
+                self.emit_status(&g);
+                Ok(())
+            };
+            g.leave();
+            result
+        }, || {
+            if auto.is_some() {
+                let mut g = lock(&self.inner);
+                if !g.enter(Some(chat)) { return Err(CLOSED.into()); }
+                // A busy gate is a deferral, not a failed build. Don't post a card or
+                // consume the pending edit until the tracked agents have actually stopped.
+                let ready = g.transcript == transcript && stopped_chat.get() == Some((g.rev, g.generation))
+                    && (g.listed || g.shown == chat) && !g.any_working() && !g.compacting
+                    && crate::luna_build::offer_scope(&root, &g.sel.worktree) && !crate::cat_native::screen_filled()
+                    && !g.waiting_for_you() && g.waiting.is_empty();
+                if ready {
+                    g.listed = true;
+                    let step = BuildStep::before("Copying the new code", "Chat replies resume when it finishes.");
+                    progress_row.set(Some(self.push(&mut g, "info", step.text(), step.meta())));
+                }
+                g.leave();
+                if !ready { return Err("The chat changed before the automatic build. No build started.".into()); }
+            }
+            crate::luna_build::run(&root, auto.as_ref().map(|offer| offer.code), |step| {
+                let mut g = lock(&self.inner);
+                g.enter(Some(chat));
+                if auto.is_some() && step.started.is_some() && g.build_running.is_none() {
+                    let visible = g.transcript_chat.is_some();
+                    crate::util::log(&format!("automatic build started; transcript visible: {visible}"));
+                }
+                self.build_status(&mut g, &step, (chat, transcript), progress_row.get());
+                g.leave();
+            })
+        });
+        if auto.is_some() && progress_row.get().is_none() {
+            return outcome.map(|_| false);
+        }
+        let mut g = lock(&self.inner);
+        self.finish_build_status(&mut g, chat, transcript, progress_row.get(), outcome);
+        Ok(true)
+    }
+
+    /// Reserve the exact Main Chat build request without treating it as an agent instruction.
+    /// With no configured runner, this path performs no build or approval.
+    #[cfg(all(windows, feature = "local-build"))]
+    pub(crate) fn report_luna_build_unavailable(&self, chat: Option<u64>, request: &str) -> Result<bool, String> {
+        let mut g = lock(&self.inner);
+        let id = chat.unwrap_or(g.shown);
+        let c = g.chats.get(&id).ok_or(CLOSED)?;
+        if crate::widget_workspace::restricted_path(&c.sel.worktree) { return Ok(false); }
+        if g.shown != id || g.transcript_chat != Some(id) || !g.enter(Some(id)) {
+            return Err("Open Main Chat before requesting a Luna build.".into());
+        }
+        self.push(&mut g, "user", request.trim().into(), Value::Null);
+        self.push(&mut g, "info", "This Luna doesn't have a trusted build runner yet. No build or tests started.".into(), json!({ "warn": true }));
+        self.emit_status(&g);
+        g.leave();
+        Ok(true)
+    }
+
     /// Send a message and its attachments to one open chat (`None`: the one on screen).
     /// While busy, Pi steers, Claude Code queues the message, and Luna queues it for other agents.
     pub fn send_in(self: &Arc<Self>, chat: Option<u64>, text: String, files: Vec<Attachment>) -> Result<(), String> {
@@ -1443,6 +1828,11 @@ impl Agent {
             let me = self.clone();
             std::thread::spawn(move || me.author_widget(cfg, place, generation, connection, &text, talk));
             return Ok(());
+        }
+        #[cfg(all(windows, feature = "local-build"))]
+        if crate::luna_build::active() {
+            g.leave();
+            return Err(crate::luna_build::CHAT_PAUSED.into());
         }
         let result = self.send_here(&mut g, text, files);
         g.leave();
@@ -2547,6 +2937,7 @@ fn snapshot_without_items(g: &Inner) -> Snapshot {
         sent: None,
         busy: g.busy,
         compacting: g.busy && g.compacting,
+        building: g.building(g.cur, g),
         any_working: g.any_working(),
         working_elsewhere: g.working_elsewhere(),
         waiting_elsewhere: g.approval_target().is_some(),

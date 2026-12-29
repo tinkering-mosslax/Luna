@@ -25,6 +25,8 @@ const COMMANDS: &[&str] = &[
     "show_chat",
     "close_chat",
     "get_snapshot",
+    "chat_build_automation",
+    "show_last_build",
     "send_message",
     "stop_agent",
     "answer_permission",
