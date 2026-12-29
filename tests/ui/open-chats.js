@@ -288,6 +288,7 @@ const UI = path.join(__dirname, '..', '..', 'ui');
   const aTitle = aRow.locator('.bubble-name > span');
   await aTitle.filter({ hasText: /^Tidy the logs$/ }).waitFor();
   const aRemove = aRow.locator('.icon-btn');
+  await p.waitForFunction(() => !document.getElementById('context').inert); // (it can't be focused before)
   await aRemove.focus();
   const selection = { ...here, conversation: 'a.jsonl' };
   await p.evaluate(selection => window.__emit('chat-title', {
@@ -301,6 +302,18 @@ const UI = path.join(__dirname, '..', '..', 'ui');
       await aRemove.evaluate(b => document.activeElement === b) &&
       await aRemove.getAttribute('aria-label') === 'Remove Review Log Retention from Open chats' &&
       await aRow.locator('.chat-state').textContent() === 'Working', await titles());
+  for (const control of ['.icon-btn', '.open-chat-pick']) {
+    await aRow.locator(control).focus();
+    const moved = await p.evaluate(control => {
+      const chats = [...document.querySelectorAll('#open-chats li')].map(li => ({ id: Number(li.dataset.chat),
+        selection: { project: 'F:/Tinkering/Mosslax', worktree: 'F:/Tinkering/Mosslax', agent: 'pi', conversation: `${li.dataset.chat}.jsonl` },
+        title: `Chat ${li.dataset.chat} ${control}`, agentName: 'Pi', busy: true }));
+      const before = document.activeElement;
+      window.__emit('chat', { kind: 'status', chat: 99, chats });
+      return { redrawn: !before.isConnected, on: document.activeElement.closest('#open-chats li')?.dataset.chat, same: document.activeElement.matches(control) };
+    }, control);
+    check(`news from another chat leaves the keyboard on ${control}`, moved.redrawn && moved.on === '1' && moved.same, moved);
+  }
 
   await p.emulateMedia({ reducedMotion: 'reduce' });
   await p.reload();

@@ -13,7 +13,10 @@ for (const t of tests) {
   let out = '';
   let ok = false;
   try {
-    out = execFileSync(process.execPath, [path.join(__dirname, t)], { encoding: 'utf8', timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Page motion captures hundreds of screenshots and can exceed five minutes
+    // while still making progress. Leave the ordinary watchdog unchanged.
+    const timeout = (t === 'page-motion.js' ? 15 : 5) * 60_000;
+    out = execFileSync(process.execPath, [path.join(__dirname, t)], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
     ok = out.trimEnd().split(/\r?\n/).at(-1) === 'ALL PASS';
   } catch (e) {
     out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n');

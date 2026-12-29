@@ -20,6 +20,7 @@ const setup = `
   });
   window.__MOCK = { handle(cmd, args) {
     if (cmd === 'get_snapshot') return snapshot(1);
+    if (cmd === 'list_commands') return [{ name: 'model', description: 'Choose a model' }];
     if (cmd === 'show_chat') {
       if (args.notice && args.chat === 99) throw new Error('Chat unavailable');
       if (flags.has('replace') && args.notice) {
@@ -105,6 +106,25 @@ const setup = `
     assert.equal(await input.inputValue(), 'Draft for chat 2');
     assert.deepEqual(await attached(), ['after.txt']);
     console.log('PASS exact Reply and manual switching keep drafts, files and Send in the right chat');
+
+    for (const [mode, showing] of [['reply:2', 20], ['working:2', 21]]) {
+      await p.locator('#context-summary').click();
+      await p.waitForFunction(() => document.getElementById('context').classList.contains('open'));
+      await emit(mode, showing);
+      await transcript(2);
+      await p.waitForFunction(() => !document.getElementById('context').classList.contains('open')
+        && document.activeElement?.id === 'input', null, { timeout: 4000 });
+      assert.equal(await input.inputValue(), 'Draft for chat 2');
+    }
+    for (const [mode, showing] of [['reply:2', 22], ['working:2', 23]]) {
+      await input.fill('');
+      await input.fill('/mo');
+      await p.locator('#cmd-list').getByText('/model', { exact: true }).waitFor();
+      await emit(mode, showing);
+      await p.locator('#cmd-list').waitFor({ state: 'hidden', timeout: 3000 });
+      assert.equal(await input.inputValue(), '/mo', 'closing a menu keeps the composer draft');
+    }
+    console.log('PASS Reply and working dots close project and command menus in the already-open chat');
 
     await p.goto('https://luna.test/chat.html?warm&single');
     await p.waitForFunction(() => window.__ready);

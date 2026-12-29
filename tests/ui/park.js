@@ -15,6 +15,9 @@ const setup = `
   window.__LUNA_PREWARM = true;
   window.__frames = 0;
   (function count() { window.__frames++; requestAnimationFrame(count); })();
+  // (a busy computer: frames come late, timers don't)
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (f) => raf(function g(t) { window.__hold ? setTimeout(() => raf(g), 30) : f(t); });
   window.__parkedAt = null;
   new MutationObserver(() => {
     const b = document.getElementById('bubble');
@@ -72,6 +75,21 @@ const setup = `
       await p.waitForTimeout(800);
       const after = await p.evaluate(() => ({ tucks: window.__tucks.length, live: document.getElementById('bubble').classList.contains('live') }));
       check(after.tucks === before && after.live, `${tag}: reopening while it parks keeps it open, without a stale hide`, JSON.stringify(after));
+      const late = await p.evaluate(() => new Promise((done) => {
+        const before = window.__tucks.length;
+        window.__emit('bubble-close', {});
+        const look = setInterval(() => {
+          if (document.getElementById('bubble').classList.contains('live')) return;
+          clearInterval(look);
+          window.__hold = true; // (parked: its cleared frame isn't drawn yet)
+          setTimeout(() => {
+            const early = window.__tucks.length > before;
+            window.__hold = false;
+            setTimeout(() => done({ early, hidden: window.__tucks.length > before }), 300);
+          }, 600);
+        }, 1);
+      }));
+      check(!late.early && late.hidden, `${tag}: on a busy computer it's hidden only once the cleared frame is drawn`, JSON.stringify(late));
       check(!errors.length, `${tag}: no errors`, errors.join(' | '));
       await p.close();
     }

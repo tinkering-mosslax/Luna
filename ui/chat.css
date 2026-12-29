@@ -7,12 +7,13 @@
    so each frame would restyle the whole page: these stop at the few that ask for them. */
 @property --tail-x { syntax: "<length-percentage>"; inherits: false; initial-value: 50%; }
 @property --content-max { syntax: "*"; inherits: false; }
+@property --list-edge { syntax: "<length>"; inherits: false; initial-value: 14px; }
 @property --page-cut-top { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --page-cut-bottom { syntax: "<length>"; inherits: false; initial-value: 0px; }
 :is(.tail, .glass) { --tail-x: inherit; }
 
 :root {
-  /* see-through glass, kept dark enough under the text that it stays easy to read */
+  /* The glass intentionally lets the desktop show through, even when the theme is fixed. */
   --surface: rgba(243, 243, 247, 0.95); /* one surface for every panel: chat, picker, Settings, widgets */
   --focus: rgba(28, 28, 33, 0.42);
   --field-halo: rgba(28, 28, 33, 0.23);
@@ -185,13 +186,13 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   width: 24px;
   height: 11px;
   left: calc(var(--tail-x) - 12px);
-  top: calc(100% - 0.5px);
+  top: 100%;
   fill: var(--surface);
   stroke: none;
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.12)); /* short: the tip sits at the window edge */
   transition: left 0.22s var(--move);
 }
-[data-side="below"] .tail { top: auto; bottom: calc(100% - 0.5px); transform: scaleY(-1); }
+[data-side="below"] .tail { top: auto; bottom: 100%; transform: scaleY(-1); }
 /* (while you size it, the tail stays right under her, not a beat behind) */
 .bubble.sizing .tail { transition: none; }
 /* the content keeps its natural height and is revealed as the bubble grows toward Luna's far side */
@@ -213,63 +214,62 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 
 /* Grow only the glass from the tail, then fade in the unscaled content. Transform and
    opacity let the compositor advance the entrance without repainting a changing outline. */
-@keyframes bubble-in {
-  from { transform: translateY(var(--enter-y, 6px)); }
-  to { transform: none; }
-}
+/* bubble-in and morph-out move nothing: they time the whole motion (chat.js waits for them).
+   Moving the bubble itself redrew all of it, words and all, on every frame. */
+@keyframes bubble-in {}
 @keyframes glass-in {
-  from { transform: scale(.16, .14); }
+  from { transform: translateY(var(--enter-y, 6px)) scale(.16, .14); }
   to { transform: none; }
 }
-@keyframes morph-out {
-  from { transform: none; }
-  to { transform: translateY(var(--enter-y, 6px)); }
-}
+@keyframes morph-out {}
 @keyframes glass-out {
-  from { transform: none; }
-  to { transform: scale(.16, .14); }
+  from { transform: var(--sink-glass-from, none); }
+  to { transform: translateY(var(--enter-y, 6px)) scale(.16, .14); }
 }
 @keyframes fade-in { from { opacity: 0; } }
-@keyframes fade-out { to { opacity: 0; } }
+@keyframes fade-out { from { opacity: var(--sink-glass-alpha, 1); } to { opacity: 0; } }
 [data-side="below"] { --enter-y: -6px; }
 .bubble.pop {
   /* shared entrance for chat, Settings, widgets and Review request */
-  animation: bubble-in 0.7s var(--apple) both, fade-in 0.14s var(--enter) both;
+  animation: bubble-in 0.7s linear;
 }
 .bubble:is(.pop, .closing, .settle) .glass { transform-origin: var(--tail-x) bottom; }
 [data-side="below"] .bubble:is(.pop, .closing, .settle) .glass { transform-origin: var(--tail-x) top; }
 .bubble.pop .glass {
-  animation: glass-in 0.32s var(--apple) both;
+  animation: glass-in 0.32s var(--apple) backwards, fade-in 0.14s var(--enter) backwards;
 }
+/* (its soft edges alone cost 40% of every frame the text fades in: they come after, in chat.js) */
+.bubble.pop .messages { mask-image: none; }
 /* only what's actually showing fades: the chat, or the panel that's open (never a hidden one) */
 /* (the chat only while no panel is over it, and never held on afterwards: a panel that opens
    mid-pop hides it at once) */
 .bubble.pop .clip-inner > :is(.sheet.open, #settings:not([hidden]), .fit:not([hidden])),
-.bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in 0.7s var(--move) backwards; }
+.bubble.pop:not(:has(.sheet.open, #settings:not([hidden]), .fit:not([hidden]))) .clip-inner > .content { animation: contents-in 0.385s 0.315s var(--move) backwards; }
 /* The review already provided the entrance. Reveal the transcript without the
    regular chat's delayed contents-in, or a second full-length glass animation. */
-.bubble.pop.approval-handoff, .bubble.pop.approval-handoff .clip-inner > :is(.content, .sheet) { animation-duration: 0.10s; }
-.bubble.pop.approval-handoff .glass { animation-duration: 0.08s; }
+.bubble.pop.approval-handoff, .bubble.pop.approval-handoff .clip-inner > :is(.content, .sheet) { animation-duration: 0.10s; animation-delay: 0s; }
+.bubble.pop.approval-handoff .glass { animation-duration: 0.08s, 0.10s; }
 #bubble.pop.approval-handoff:not(.solo) .clip-inner > .content { animation: fade-in 0.09s var(--enter) both; }
-/* the words leave first (0.08 s); the empty glass follows them into her */
-.bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.08s var(--move) both; }
-@keyframes contents-in { 0%, 46% { opacity: 0; } 80%, 100% { opacity: 1; } }
-@keyframes contents-out { to { opacity: 0; } }
+/* The words finish fading before the glass starts shrinking (0.06 s). */
+.bubble:is(.closing, .settle) .clip-inner > :is(.content, .sheet.open, #settings:not([hidden]), .fit:not([hidden])) { animation: contents-out 0.06s var(--move) both; }
+@keyframes contents-in { from { opacity: 0; } }
+@keyframes contents-out { from { opacity: var(--sink-content-from, 1); } to { opacity: 0; } }
 /* closing (click outside, Esc at the top) and Back: back into Luna, a little quicker than it
    came out. It eases in and out (no sudden start, no crawl at the end), and dissolves over
    the last part of the way, so it's gone just as it reaches her (0.42 s in all: SINK_MS).
    Like the entrance, only the glass scales: clipping the whole bubble to a shrinking shape
    repainted everything in it each frame, and stalled the graphics card the first time. */
-.bubble:is(.closing, .settle) { animation: morph-out 0.36s 0.06s var(--sink) both, fade-out 0.12s 0.3s var(--sink) both; }
-.bubble:is(.closing, .settle) .glass { animation: glass-out 0.36s 0.06s var(--sink) both; }
+.bubble:is(.closing, .settle) { animation: morph-out 0.36s 0.06s linear; }
+.bubble:is(.closing, .settle) .glass {
+  animation: glass-out 0.36s 0.06s var(--sink) both, fade-out 0.12s 0.3s var(--move) both;
+}
 /* A standalone panel hides both Chat and its picker, even during the picker's exit fade. */
 .bubble.solo :is(.content, .context) { visibility: hidden; }
 /* going across to her other side: out of sight while it moves */
-.bubble.live.away { opacity: 0; transition: opacity 0.1s var(--exit); }
+.bubble.live.away { opacity: 0; transition: opacity 0.12s var(--exit); }
 .bubble.back { animation: fade-in 0.16s var(--enter) both; }
 /* back after a summon: a little slower, so arriving on her other side reads as one move */
 .bubble.back.summoned { animation-duration: 0.26s; }
-.bubble.live.away.summoned, .bubble.live.away { transition: opacity 0.12s var(--exit); }
 /* a gentle nudge when Luna wants attention (a reply arrives while you're elsewhere) */
 .bubble.nudge { animation: nudge 0.36s var(--move); }
 @keyframes nudge { 30% { transform: translateY(-3px); } }
@@ -288,7 +288,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   flex-direction: column;
   gap: 7px;
   scroll-behavior: smooth;
-  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 4px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--list-edge), #000 calc(100% - 0.2857 * var(--list-edge)), transparent 100%);
   overscroll-behavior: contain;
   overflow-anchor: none; /* where its end is kept is up to the chat (the browser's own guess undid it a frame later) */
 }
@@ -1109,11 +1109,15 @@ html[data-page-side="above"]::view-transition-new(luna-page) { inset-block-start
 .library-actions button:disabled { opacity: 0.45; cursor: default; }
 .group-last { margin-top: 18px; } /* Quit Luna, on its own at the end */
 
-/* scrollbars: thin, either way, and only there while you point at what scrolls */
+/* Thin scrollbars. Keep Chat's native thumb visible so a long transcript
+   always shows where you are; the other panels still reveal theirs on hover. */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; }
 :hover::-webkit-scrollbar-thumb { background: var(--hair); }
 ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+.messages::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 82%, transparent); }
+.messages:hover::-webkit-scrollbar-thumb { background: var(--muted); }
+.messages::-webkit-scrollbar-thumb:hover { background: var(--text); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-button { display: none; }
 

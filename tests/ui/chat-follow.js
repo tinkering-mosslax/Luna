@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 const UI = path.join(__dirname, '..', '..', 'ui');
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
   const pageFile = path.join(UI, '__chat-follow.html');
   const selection = { project: 'F:/Tinkering/Mosslax', worktree: 'F:/Tinkering/Mosslax', agent: 'pi', conversation: 'long.jsonl', fork: false };
   const history = Array.from({ length: 36 }, (_, i) => ({ id: i + 1, role: i % 2 ? 'assistant' : 'user', text: `Earlier message ${i + 1} with enough words to make this transcript scroll.`, meta: { history: true } }));
@@ -28,6 +28,26 @@ const UI = path.join(__dirname, '..', '..', 'ui');
     await input.waitFor();
     assert.equal(await input.evaluate(e => document.activeElement === e), true, 'opening Chat focuses the composer');
     await p.waitForFunction(() => { const m=document.querySelector('#messages'); return m.scrollHeight-m.scrollTop-m.clientHeight < 3; });
+
+    // Long chats still show a thumb even when the pointer is nowhere near the transcript.
+    await p.mouse.move(1, 1);
+    const thumbs = await messages.evaluate(m => {
+      const root = document.documentElement, theme = root.getAttribute('data-theme');
+      const read = () => getComputedStyle(m, '::-webkit-scrollbar-thumb').backgroundColor;
+      try {
+        root.dataset.theme = 'light';
+        const light = read();
+        root.dataset.theme = 'dark';
+        return { light, dark: read(), hasScroll: m.scrollHeight > m.clientHeight && m.offsetWidth > m.clientWidth };
+      } finally {
+        if (theme === null) root.removeAttribute('data-theme'); else root.dataset.theme = theme;
+      }
+    });
+    assert.equal(thumbs.hasScroll, true, 'a long chat has room for its native scrollbar');
+    for (const theme of ['light', 'dark']) {
+      assert.notEqual(thumbs[theme], 'rgba(0, 0, 0, 0)', `${theme} Chat shows its thumb without hover`);
+    }
+    assert.notEqual(thumbs.light, thumbs.dark, 'the chat scrollbar follows the theme');
 
     await messages.evaluate(m => { m.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 })); m.style.scrollBehavior = 'auto'; m.scrollTop = 0; m.dispatchEvent(new Event('scroll')); });
     await p.waitForFunction(() => document.querySelector('#messages').scrollTop < 2 && !document.querySelector('#jump-latest').hidden);

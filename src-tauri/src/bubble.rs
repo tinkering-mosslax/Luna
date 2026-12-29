@@ -696,18 +696,18 @@ fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
                 *LAST_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.key());
                 a
             });
-            // The page is still transparent; make the native window visible before
-            // telling its renderer to start the entrance.
+            // Show the transparent window before starting the entrance. Tell the
+            // renderer first so the focus handoff doesn't delay its opening.
             let _ = w.show();
-            focus_bubble_input(&w);
             let _ = app.emit_to("chat", "bubble-show", json!({ "anchor": anchor, "mode": mode, "showing": showing, "at": at, "ready": ready }));
+            focus_bubble_input(&w);
             bubble_shown(app, &w);
             return Ok(());
         }
         follow_cat(app);
         let _ = w.show();
-        focus_bubble_input(&w);
         let _ = app.emit_to("chat", "bubble-show", json!({ "mode": mode, "showing": showing, "at": at, "ready": ready }));
+        focus_bubble_input(&w);
         return Ok(());
     }
     // Cold fallback (for example, after the idle view has been freed).

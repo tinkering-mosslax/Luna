@@ -166,7 +166,7 @@
       const closingId = id;
       const finish = () => parkBubble(() => id === closingId && closed, () => hide(closingId));
       if (!visible || reduce.matches) return finish();
-      bubbleEl.classList.add("closing");
+      beginBubbleSink("closing");
       const motion = bubbleEl.getAnimations().find((a) => a.animationName === "morph-out");
       if (!motion) return finish();
       let done = false;
@@ -306,6 +306,7 @@
   // returns early above, uses it too.)
   function parkBubble(still, then) {
     bubbleEl.classList.remove("live", "pop", "closing", "settle", "approval-handoff", "away", "back", "summoned", "nudge");
+    clearSinkStart();
     for (const a of bubbleEl.getAnimations()) a.cancel();
     let done = false;
     const go = () => {
@@ -314,7 +315,33 @@
       if (still()) then();
     };
     requestAnimationFrame(() => requestAnimationFrame(go));
-    setTimeout(go, 150); // (a window out of sight may draw no frames)
+    // (a window out of sight may draw no frames. One in view on a busy computer draws them
+    // late: hidden before that, it would show its old picture at the next opening)
+    setTimeout(go, 1500);
+  }
+  function clearSinkStart() {
+    for (const prop of ["--sink-glass-from", "--sink-glass-alpha", "--sink-content-from"]) {
+      bubbleEl.style.removeProperty(prop);
+    }
+  }
+  function beginBubbleSink(cls) {
+    clearSinkStart();
+    if (bubbleEl.classList.contains("pop")) {
+      // Sample the animated values before removing .pop. Otherwise the glass jumps
+      // to full size, or the opening keeps fading the words in over the shrinking glass.
+      const glass = getComputedStyle(bubbleEl.querySelector(".glass"));
+      const inner = bubbleEl.querySelector(".clip-inner");
+      const content = inner.getAnimations({ subtree: true }).find(a =>
+        (a.animationName === "contents-in" || a.animationName === "fade-in")
+        && a.effect?.target?.parentElement === inner)?.effect.target;
+      const transform = glass.transform, glassAlpha = glass.opacity;
+      const textAlpha = content ? getComputedStyle(content).opacity : "1";
+      bubbleEl.style.setProperty("--sink-glass-from", transform);
+      bubbleEl.style.setProperty("--sink-glass-alpha", glassAlpha);
+      bubbleEl.style.setProperty("--sink-content-from", textAlpha);
+      bubbleEl.classList.remove("pop", "approval-handoff");
+    }
+    bubbleEl.classList.add(cls);
   }
   // Deleting: what's deleted goes up in a little puff of Luna's pixel dust (the puff she
   // makes landing), and the space it took closes up. Resolves once it's gone. (The same in
@@ -1758,6 +1785,9 @@
     const look = JSON.stringify([repliesOnly, chatId, widgetChat && widgetChatName(), rows, rows.map(chatTitle), projects.map((p) => [p.path, p.name])]);
     if (look === drawnOpenChats && ul.childElementCount === rows.length) return;
     drawnOpenChats = look;
+    // Another chat's news must not move the keyboard off the current row.
+    const active = document.activeElement, focused = active?.closest("#open-chats li")?.dataset.chat;
+    const control = active?.matches(".icon-btn") ? ".icon-btn" : ".open-chat-pick";
     ul.replaceChildren();
     for (const c of rows) {
       const here = c.id === chatId;
@@ -1786,6 +1816,7 @@
       li.append(x);
       ul.append(li);
     }
+    if (focused) [...ul.children].find((li) => li.dataset.chat === focused)?.querySelector(control)?.focus({ preventScroll: true });
   }
   async function removeOpenChat(id, row, button) {
     if (closingOpenChat) return;
@@ -2785,15 +2816,19 @@
       raf = requestAnimationFrame(step);
     }
   }
+  const GLASS_RATE = (2 * Math.PI) / 0.32;
   function step(t) {
-    const dt = Math.min(0.032, Math.max(0.001, (t - lastT) / 1000));
+    const dt = Math.min(0.05, Math.max(0, (t - lastT) / 1000));
     lastT = t;
-    // critically damped: it settles quickly and never overshoots (nothing was flung)
-    const w = (2 * Math.PI) / 0.32, zeta = 1, tw = wantW();
-    V += (w * w * (target - H) - 2 * zeta * w * V) * dt;
-    H += V * dt;
-    VW += (w * w * (tw - W) - 2 * zeta * w * VW) * dt;
-    W += VW * dt;
+    // Evaluate the critically damped spring directly. Integrating acceleration once
+    // per frame made the glass take a different path from its header as frames varied.
+    const w = GLASS_RATE, tw = wantW(), decay = Math.exp(-w * dt);
+    const dh = H - target, dw = W - tw;
+    const vh = V + w * dh, vw = VW + w * dw;
+    H = target + (dh + vh * dt) * decay;
+    W = tw + (dw + vw * dt) * decay;
+    V = (V - w * vh * dt) * decay;
+    VW = (VW - w * vw * dt) * decay;
     if (Math.abs(target - H) < 0.25 && Math.abs(V) < 4 && Math.abs(tw - W) < 0.25 && Math.abs(VW) < 4) {
       H = target;
       V = 0;
@@ -3105,8 +3140,8 @@
     raf = 0;
     V = VW = 0;
     const mine = ++sinking;
-    if (reduced.matches) return parkBubble(() => mine === sinking, gone);
-    bubbleEl.classList.add(cls);
+    if (reduced.matches || !bubbleEl.classList.contains("live")) return parkBubble(() => mine === sinking, gone);
+    beginBubbleSink(cls);
     let done = false;
     // (once it's all the way in, the page is parked: see parkBubble)
     const finish = () => {
@@ -3161,10 +3196,12 @@
   listen("widget-popup-active", (e) => { widgetPopupActive = !!e.payload; popupRevision++; });
   window.addEventListener("blur", () => {
     reportChatView();
-    if (widgetPopupActive) return;
-    const revision = popupRevision;
+    // A focus change while the window is tucked away, or during an earlier
+    // showing, must not close a panel opened after that change.
+    if (!shown || closing || widgetPopupActive) return;
+    const revision = popupRevision, request = panelRequest;
     setTimeout(() => {
-      if (revision === popupRevision && !document.hasFocus() && !nativeMenuOpen && !approvalActive && !widgetPopupActive) closeBubble();
+      if (request === panelRequest && revision === popupRevision && !document.hasFocus() && !nativeMenuOpen && !approvalActive && !widgetPopupActive) closeBubble();
     }, 120);
   });
   // a click on the clear space around the bubble (it can land there before the window
@@ -3231,7 +3268,7 @@
   // Its path is the glass's own: the spring in `step` (critically damped, 2π/0.32 s),
   // sampled as a CSS linear() curve.
   const GLASS_EASE = (() => {
-    const w = (2 * Math.PI) / 0.32, D = 0.42, n = 28, points = [];
+    const w = GLASS_RATE, D = 0.42, n = 28, points = [];
     for (let i = 0; i <= n; i++) {
       const t = (D * i) / n, p = i === n ? 1 : 1 - (1 + w * t) * Math.exp(-w * t);
       points.push(`${p.toFixed(4)} ${((100 * i) / n).toFixed(2)}%`);
@@ -3257,9 +3294,12 @@
     if (head) head.style.viewTransitionName = "luna-head";
   }
   async function pageTransition(change) {
-    // (while the bubble is out of sight, or opening from Luna, the page is just set)
-    if (pageDepth || panelChanging || reduced.matches || !shown || closing || document.visibilityState !== "visible"
-      || typeof document.startViewTransition !== "function") return applyPage(change);
+    // While the window is being prepared, the page is just set. Once the panel
+    // is live, navigating inside it ends any remaining entrance: the destination
+    // must not start a new contents-in fade beneath the page crossfade.
+    if (pageDepth || panelChanging || !shown || closing || document.visibilityState !== "visible") return applyPage(change);
+    bubbleEl.classList.remove("pop", "approval-handoff");
+    if (reduced.matches || typeof document.startViewTransition !== "function") return applyPage(change);
     pageMotion?.skipTransition();
     bubbleEl.classList.add("page-motion");
     document.documentElement.dataset.pageSide = stageEl.dataset.side === "below" ? "below" : "above";
@@ -4272,9 +4312,13 @@
     retarget();
   }
 
+  // Widget Settings waits for the Library deletion to release the shortcut lock.
+  let kindDeleteDone = null;
   async function deleteInstalledWidget(id, row) {
     if (changingShortcuts) return;
     changingShortcuts = true;
+    let release;
+    kindDeleteDone = new Promise(resolve => { release = resolve; });
     try {
       const next = await invoke("delete_kind", { id });
       const active = next.shortcuts, archived = next.archivedShortcuts;
@@ -4291,6 +4335,8 @@
       showNote(`Couldn't delete widget: ${e}`, 5000);
     } finally {
       changingShortcuts = false;
+      kindDeleteDone = null;
+      release();
     }
   }
   // the one thing each needs: a website's address, an app's name, a kind's name
@@ -6661,8 +6707,20 @@
       keep.addEventListener("click", () => { ask.replaceWith(remove); remove.focus(); retarget(); });
       confirm.addEventListener("click", async () => {
         confirm.disabled = keep.disabled = true;
-        if (opened() && await action.run() && opened()) goBackToLuna();
-        else if (opened()) confirm.disabled = keep.disabled = false;
+        // Keep the confirmation while the Library deletion settles; never act
+        // on a replaced or closed widget when that pending deletion finishes.
+        if (kindDeleteDone) await kindDeleteDone;
+        if (!opened() || !ask.isConnected) return;
+        const live = current();
+        if (!live || live.key !== b.key || live.sc.kind !== b.sc.kind || live.sc.workspace !== b.sc.workspace) {
+          ask.replaceWith(remove);
+          remove.focus();
+          retarget();
+          return;
+        }
+        if (changingShortcuts) showNote("Wait for the current change to finish, then try again.");
+        else if (await action.run() && opened()) return goBackToLuna();
+        if (opened()) confirm.disabled = keep.disabled = false;
       });
       keep.focus();
       retarget();
@@ -6991,6 +7049,8 @@
       performance.clearMarks("luna-entrance-end");
       performance.mark("luna-entrance-end");
       bubbleEl.classList.remove("pop", "approval-handoff");
+      // Restore the list's soft edges after the glass entrance.
+      if (chatInFront()) els.messages.animate({ "--list-edge": ["0px", "14px"] }, { duration: 160, easing: "steps(3)" });
     }
   });
   let readyToShow = false;
@@ -7079,8 +7139,13 @@
       repliesOnly ? "replies" : "chat";
     if (!pendingWidgetChat && shown && !closing && bubbleEl.classList.contains("live") && mode.replace(/:signed-in$/, "") === now) {
       if (now === "chat") {
+        if (reply || working) {
+          closeBubbleMenu(false, false);
+          closeList();
+          hideCommands(true);
+          reportChatView();
+        }
         els.input.focus({ preventScroll: true });
-        if (reply || working) reportChatView();
       } else if (toVersion) showVersionSection();
       return;
     }
