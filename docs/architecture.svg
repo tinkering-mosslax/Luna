@@ -79,8 +79,8 @@
 <rect x="470" y="222" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="243" font-size="14" font-weight="700" fill="#1c1c21">agent.rs + widget_edit.rs</text>
 <text x="484" y="258" font-size="12" fill="#626269">per-chat agents, approvals, Open chats;</text>
-<text x="484" y="273" font-size="12" fill="#626269">tool-less editor for one chat’s draft;</text>
-<text x="484" y="288" font-size="12" fill="#626269">write_scope.rs limits Windows writes</text>
+<text x="484" y="273" font-size="12" fill="#626269">tool-less widget editor; scoped agent jobs;</text>
+<text x="484" y="288" font-size="12" fill="#626269">luna_build.rs runs approved local builds</text>
 <rect x="470" y="334" width="300" height="75" rx="10" fill="#f3f3f7" stroke="#1c1c21" stroke-width="1.2"/>
 <text x="484" y="355" font-size="14" font-weight="700" fill="#1c1c21">widget_host.rs + widget_net.rs</text>
 <text x="484" y="370" font-size="12" fill="#626269">file, preferences and HTTPS by bubble;</text>

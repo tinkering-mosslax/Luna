@@ -22,6 +22,46 @@ const INNER: &str = "--luna-scoped";
 /// The helper's exit code when it couldn't set the limits.
 pub const REFUSED: i32 = 125;
 
+// Ordinary WSL launcher programs are not available from a tracked agent job.
+// This is not a general boundary around every virtualization API.
+#[cfg(all(windows, feature = "local-build"))]
+fn opens_wsl(program: &str) -> bool {
+    let path = program.to_lowercase().replace('/', "\\");
+    let (dir, name) = path.rsplit_once('\\').unwrap_or(("", &path));
+    let distro = ["ubuntu", "debian", "kali"].iter().any(|d| name.starts_with(d)) && dir.contains("\\windowsapps");
+    matches!(name, "wsl.exe" | "wslg.exe" | "wslconfig.exe") || distro
+        || (name == "bash.exe" && (dir.ends_with("\\system32") || dir.ends_with("\\sysnative")))
+}
+
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) const LAUNCH_PAUSED: &str = "Luna is reviewing or building an update. Chat replies resume when it finishes.";
+
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) fn guard_build_host() -> Result<(), String> {
+    static GUARDED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    GUARDED.get_or_init(platform::guard).clone()
+}
+
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) fn with_quiet_build<T>(stop: impl FnOnce() -> Result<(), String>, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    guard_build_host()?;
+    platform::with_quiet_build(stop, action)
+}
+
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) fn check_agent_launch() -> Result<(), String> {
+    if crate::luna_build::active() { return Err(LAUNCH_PAUSED.into()); }
+    platform::check_agent_launch()
+}
+
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) const NO_AGENTS_FILE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;S-1-2-0)(A;;RC;;;OW)";
+
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) fn new_private_build_grant(path: &Path) -> std::io::Result<std::fs::File> {
+    platform::new_private_build_grant(path)
+}
+
 /// The command that starts `program` for an agent, unable to change widget code or Luna's
 /// settings. `projects`: folders it works with, whose widget packages are protected too.
 pub fn command(program: &Path, projects: &[&str]) -> Command {
@@ -31,6 +71,8 @@ pub fn command(program: &Path, projects: &[&str]) -> Command {
     let own = std::env::current_exe().unwrap_or_default(); // (missing: it won't start)
     let mut cmd = Command::new(own);
     cmd.args(helper_args(&protected(projects), program));
+    #[cfg(all(windows, feature = "local-build"))]
+    platform::attach_build_gate(&mut cmd);
     cmd
 }
 
@@ -126,7 +168,11 @@ pub fn helper() -> Option<i32> {
     if first != FLAG {
         return None;
     }
-    let run = parse(args).ok_or_else(|| "bad arguments".to_string()).and_then(|(deny, program)| platform::run(&deny, &program));
+    let run = parse(args).ok_or_else(|| "bad arguments".to_string()).and_then(|(deny, program)| {
+        #[cfg(all(windows, feature = "local-build"))]
+        guard_build_host()?;
+        platform::run(&deny, &program)
+    });
     Some(run.unwrap_or_else(|e| {
         eprintln!("Luna couldn't limit what this agent can change, so it wasn't started ({e}).");
         REFUSED
@@ -153,7 +199,31 @@ mod platform {
     use windows_sys::Win32::Storage::FileSystem::*;
     use windows_sys::Win32::System::Console::*;
     use windows_sys::Win32::System::JobObjects::*;
+    #[cfg(feature = "local-build")]
+    use windows_sys::Win32::System::{IO::*, SystemServices::JOB_OBJECT_MSG_NEW_PROCESS};
     use windows_sys::Win32::System::Threading::*;
+
+    #[cfg(feature = "local-build")]
+    mod build_gate;
+    #[cfg(feature = "local-build")]
+    pub(super) use build_gate::{attach as attach_build_gate, check_agent_launch, with_quiet_build};
+
+    #[cfg(feature = "local-build")]
+    pub(super) fn new_private_build_grant(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::windows::io::FromRawHandle;
+        unsafe {
+            let mut sd = null_mut();
+            let sddl = wide(OsStr::new(super::NO_AGENTS_FILE));
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, null_mut()) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let attrs = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+            let h = CreateFileW(wide(path.as_os_str()).as_ptr(), GENERIC_WRITE, 0, &attrs, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut());
+            let failed = std::io::Error::last_os_error();
+            LocalFree(sd as _);
+            if h == INVALID_HANDLE_VALUE { Err(failed) } else { Ok(std::fs::File::from_raw_handle(h as _)) }
+        }
+    }
 
     const WRITES: u32 = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER;
 
@@ -162,6 +232,66 @@ mod platform {
     const GROUP_DENY_ONLY: u32 = 0x10;
     const GROUP_INTEGRITY: u32 = 0x20;
     const GROUP_LOGON: u32 = 0xC000_0000;
+
+    #[cfg(feature = "local-build")]
+    const NOT_AGENTS: &str = "S-1-2-0";
+
+    #[cfg(feature = "local-build")]
+    fn own_token() -> Result<Handle, String> {
+        let mut mine = null_mut();
+        let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
+        if unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut mine) } == 0 { return Err(last("token")); }
+        Ok(Handle(mine))
+    }
+
+    #[cfg(feature = "local-build")]
+    pub(super) fn guard() -> Result<(), String> {
+        let mine = own_token()?;
+        guard_process(unsafe { GetCurrentProcess() }, &mine)?;
+        // Threads made from now on, and programs Luna starts, are closed to agents the same way:
+        // widgets and Settings are drawn by her web view, in processes of its own.
+        unsafe {
+            let sd = gate_permissions()?;
+            let (mut present, mut dacl, mut defaulted) = (0, null_mut(), 0);
+            GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted);
+            let default = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+            let ok = present != 0 && !dacl.is_null()
+                && SetTokenInformation(mine.0, TokenDefaultDacl, &default as *const _ as _, size_of::<TOKEN_DEFAULT_DACL>() as u32) != 0;
+            let failed = last("default permissions");
+            LocalFree(sd as _);
+            if ok { Ok(()) } else { Err(failed) }
+        }
+    }
+
+    /// Windows and `NOT_AGENTS` may do anything; anyone may see that it runs and wait for it
+    /// (0x101000: SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION). OW: an owner could otherwise
+    /// always change these permissions, and agents run as the owner.
+    #[cfg(feature = "local-build")]
+    fn gate_permissions() -> Result<PSECURITY_DESCRIPTOR, String> {
+        let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{NOT_AGENTS})(A;;0x101000;;;WD)(A;;RC;;;OW)");
+        let mut sd = null_mut();
+        let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(OsStr::new(&sddl)).as_ptr(), 1, &mut sd, null_mut()) };
+        if ok == 0 { Err(last("process permissions")) } else { Ok(sd) }
+    }
+
+    /// Admit Windows and `NOT_AGENTS` only; anyone may still see that it runs and wait for it.
+    #[cfg(feature = "local-build")]
+    fn guard_process(process: HANDLE, mine: &Handle) -> Result<(), String> {
+        let gate = sid(NOT_AGENTS)?;
+        let groups = info(mine.0, TokenGroups)?;
+        let groups = groups.as_ptr() as *const TOKEN_GROUPS;
+        let groups = unsafe { std::slice::from_raw_parts((*groups).Groups.as_ptr(), (*groups).GroupCount as usize) };
+        let has = groups.iter().any(|g| g.Attributes & GROUP_ENABLED != 0 && unsafe { EqualSid(g.Sid, gate) } != 0);
+        unsafe { LocalFree(gate as _) };
+        if !has { return Err("this sign-in isn't in Windows' LOCAL group".into()); }
+        unsafe {
+            let sd = gate_permissions()?;
+            let ok = SetKernelObjectSecurity(process, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sd);
+            let failed = last("process permissions");
+            LocalFree(sd as _);
+            if ok == 0 { Err(failed) } else { Ok(()) }
+        }
+    }
 
     fn wide(s: &OsStr) -> Vec<u16> { s.encode_wide().chain([0]).collect() }
     fn last(what: &str) -> String { format!("{what}: {}", std::io::Error::last_os_error()) }
@@ -248,6 +378,31 @@ mod platform {
         Ok(buf)
     }
 
+    /// End WSL whenever something in this job starts it, for as long as the helper runs.
+    #[cfg(feature = "local-build")]
+    fn refuse_wsl(job: &Handle) -> Result<(), String> {
+        let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) };
+        if port.is_null() { return Err(last("watch")); }
+        let to = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: null_mut(), CompletionPort: port };
+        if unsafe { SetInformationJobObject(job.0, JobObjectAssociateCompletionPortInformation, &to as *const _ as _, size_of_val(&to) as u32) } == 0 { return Err(last("watch")); }
+        let port = port as usize; // (kept open: the helper's end closes it)
+        std::thread::spawn(move || loop {
+            let (mut what, mut key, mut about) = (0, 0, null_mut());
+            if unsafe { GetQueuedCompletionStatus(port as HANDLE, &mut what, &mut key, &mut about, INFINITE) } == 0 { return; }
+            if what != JOB_OBJECT_MSG_NEW_PROCESS { continue; }
+            // for this message, "about" is the new process's id
+            let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, about as usize as u32) };
+            if process.is_null() { continue; }
+            let process = Handle(process);
+            let (mut path, mut len) = ([0u16; 1024], 1024);
+            if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut len) } != 0
+                && super::opens_wsl(&String::from_utf16_lossy(&path[..len as usize])) {
+                unsafe { TerminateProcess(process.0, super::REFUSED as u32) };
+            }
+        });
+        Ok(())
+    }
+
     pub fn run(deny: &[PathBuf], program: &[OsString]) -> Result<i32, String> {
         let (own, owner) = (sid(AGENT)?, sid(OWNER_RIGHTS)?);
         // One helper changes permissions at a time: they read, then write, a folder's list.
@@ -292,7 +447,14 @@ mod platform {
             may.push(user);
             let list: Vec<_> = may.iter().map(|s| SID_AND_ATTRIBUTES { Sid: *s, Attributes: 0 }).collect();
             let mut limited = null_mut();
-            if CreateRestrictedToken(mine.0, WRITE_RESTRICTED, 0, null(), 0, null(), list.len() as u32, list.as_ptr(), &mut limited) == 0 { return Err(last("limited token")); }
+            // The shared launch gate admits LOCAL, which must be deny-only in
+            // the agent token. Only the trusted helper can enroll an agent.
+            #[cfg(feature = "local-build")]
+            let off = [SID_AND_ATTRIBUTES { Sid: sid("S-1-2-0")?, Attributes: 0 }];
+            #[cfg(not(feature = "local-build"))]
+            let off: [SID_AND_ATTRIBUTES; 0] = [];
+            let disabled = if off.is_empty() { null() } else { off.as_ptr() };
+            if CreateRestrictedToken(mine.0, WRITE_RESTRICTED, off.len() as u32, disabled, 0, null(), list.len() as u32, list.as_ptr(), &mut limited) == 0 { return Err(last("limited token")); }
             let limited = Handle(limited);
             // What the agent creates for itself (pipes, events, threads) has to admit the scope,
             // or it can't use its own objects.
@@ -313,6 +475,8 @@ mod platform {
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as _, size_of_val(&limits) as u32) == 0 { return Err(last("job")); }
 
+            #[cfg(feature = "local-build")]
+            refuse_wsl(&job)?;
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let mut line: Vec<u16> = vec![];
             quote(&mut line, exe.as_os_str());
@@ -330,6 +494,12 @@ mod platform {
             let mut started: PROCESS_INFORMATION = std::mem::zeroed();
             if CreateProcessAsUserW(limited.0, null(), line.as_mut_ptr(), &sa, &sa, 1, CREATE_SUSPENDED | CREATE_NO_WINDOW, null(), null(), &start, &mut started) == 0 { return Err(last("start")); }
             let (process, thread) = (Handle(started.hProcess), Handle(started.hThread));
+            // Enroll the suspended process before adding its nested lifetime job.
+            #[cfg(feature = "local-build")]
+            if let Err(e) = build_gate::admit(process.0) {
+                TerminateProcess(process.0, 1);
+                return Err(e);
+            }
             if AssignProcessToJobObject(job.0, process.0) == 0 {
                 let e = last("job");
                 TerminateProcess(process.0, 1);

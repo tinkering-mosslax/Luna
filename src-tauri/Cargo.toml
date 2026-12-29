@@ -10,9 +10,16 @@ name = "luna_lib"
 crate-type = ["rlib"]
 
 [features]
+default = ["local-build"]
 # A Windows build that breaks Luna's desktop window on purpose, to check it's put back
 # (see docs/architecture.md, "If Luna's window breaks"). Never in a release.
 crash-drill = []
+# The opt-in local Windows builder; kept separate from Google preview code.
+local-build = [
+  "windows-sys/Win32_Security_Cryptography",
+  "windows-sys/Win32_System_IO",
+  "windows-sys/Win32_System_SystemServices",
+]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

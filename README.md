@@ -448,6 +448,8 @@ Every animation follows `docs/motion.md`.
 
 ### Building
 
+Luna developers on Windows can also use [Automatic builds](docs/local-chat-build.md) for registered Luna worktrees.
+
 Needs Rust. On Windows:
 
 ```bash

@@ -22,6 +22,16 @@ mod widget_net;
 mod calendar;
 #[cfg(test)]
 mod google_connections;
+#[cfg(all(windows, feature = "local-build"))]
+mod luna_build;
+#[cfg(any(all(windows, feature = "local-build"), test))]
+mod luna_build_approval;
+#[cfg(any(all(windows, feature = "local-build"), test))]
+mod luna_build_result;
+#[cfg(all(windows, any(feature = "local-build", test)))]
+mod luna_build_scope;
+#[cfg(any(all(windows, feature = "local-build"), test))]
+mod luna_build_watch;
 mod projects;
 mod sessions;
 mod talk;
@@ -742,12 +752,77 @@ fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
     agent.snapshot()
 }
 
+#[cfg(any(windows, test))]
+fn asks_for_luna_build(text: &str, no_files: bool) -> bool {
+    no_files && text.trim().trim_end_matches(['.', '!']).eq_ignore_ascii_case("Build and test this update")
+}
+
+/// "Show in folder" on the latest build's card. The page says which build, never a path.
+#[tauri::command]
+async fn show_last_build(window: WebviewWindow, at: u64) -> R<()> {
+    if window.label() != "chat" { return Err("Open Main Chat to find a build.".into()); }
+    #[cfg(all(windows, feature = "local-build"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || luna_build::show_preview(at)).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(all(windows, feature = "local-build")))]
+    {
+        let _ = at;
+        Err("Local builds aren't available in this Luna.".into())
+    }
+}
+
+/// The trusted Main Chat settings row reads and changes a grant for the current worktree.
+#[tauri::command]
+async fn chat_build_automation(window: WebviewWindow, agent: State<'_, SharedAgent>, chat: u64, worktree: String, enabled: Option<bool>) -> R<Option<bool>> {
+    if window.label() != "chat" { return Err("Open Main Chat to manage automatic builds.".into()); }
+    #[cfg(all(windows, feature = "local-build"))]
+    {
+        let agent = agent.inner().clone();
+        let owner = if enabled == Some(true) { window.hwnd().map_err(|e| e.to_string())?.0 as usize } else { 0 };
+        tauri::async_runtime::spawn_blocking(move || agent.chat_build_automation(chat, &worktree, enabled, owner))
+            .await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(all(windows, feature = "local-build")))]
+    {
+        let _ = (agent, chat, worktree);
+        if enabled.is_some() { return Err("Automatic builds aren't available in this Luna.".into()); }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_build_request_is_exact_and_attachment_free() {
+    assert!(asks_for_luna_build("Build and test this update", true));
+    assert!(asks_for_luna_build(" BUILD AND TEST THIS UPDATE! ", true));
+    assert!(!asks_for_luna_build("Build and test this update", false));
+    for text in ["Don't build and test this update", "\"Build and test this update\"", "Build and test this update\nthen publish"] {
+        assert!(!asks_for_luna_build(text, true), "{text}");
+    }
+}
+
 /// Your message, and what you attached (pictures are read and sent off the main thread).
 /// Each goes to the chat it was done in (`chat`; none: the one on screen).
 #[tauri::command]
-async fn send_message(agent: State<'_, SharedAgent>, chat: Option<u64>, text: String, files: Option<Vec<agent::Attachment>>) -> R<()> {
+async fn send_message(window: WebviewWindow, agent: State<'_, SharedAgent>, chat: Option<u64>, text: String, files: Option<Vec<agent::Attachment>>) -> R<()> {
     let a = agent.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || a.send_in(chat, text, files.unwrap_or_default())).await.map_err(|e| e.to_string())?
+    let files = files.unwrap_or_default();
+    #[cfg(windows)]
+    if window.label() == "chat" && asks_for_luna_build(&text, files.is_empty()) {
+        #[cfg(feature = "local-build")]
+        {
+            let local = a.clone();
+            let request = text.clone();
+            let took = tauri::async_runtime::spawn_blocking(move || local.build_luna_from_chat(chat, &request))
+                .await.map_err(|e| e.to_string())??;
+            if took || a.report_luna_build_unavailable(chat, &text)? { return Ok(()); }
+        }
+        return Err("Local builds aren't available for this chat.".into());
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    tauri::async_runtime::spawn_blocking(move || a.send_in(chat, text, files)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -996,6 +1071,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     util::log(&format!("Luna {} starting", env!("CARGO_PKG_VERSION")));
+    #[cfg(all(windows, feature = "local-build"))]
+    if let Err(e) = write_scope::guard_build_host() { util::log(&format!("The protected local builder is unavailable: {e}")); }
     // started by Windows at sign-in, a second start this soon after is Windows starting her
     // twice (an older start-up entry), not you
     const SIGN_IN_GRACE: Duration = Duration::from_secs(30);
@@ -1135,6 +1212,8 @@ pub fn run() {
                 }),
                 cfg.clone(),
             );
+            #[cfg(all(windows, feature = "local-build"))]
+            agent.watch_build_inputs();
             app.manage(agent);
             {
                 let cfg = cfg.clone();
@@ -1271,6 +1350,8 @@ pub fn run() {
             show_chat,
             close_chat,
             get_snapshot,
+            chat_build_automation,
+            show_last_build,
             send_message,
             stop_agent,
             answer_permission,
@@ -1364,11 +1445,18 @@ mod permission_tests {
         let approval = include_str!("../capabilities/approval.json");
         let popup = include_str!("../capabilities/widget-menu.json");
         let authoring = include_str!("../capabilities/widget-authoring.json");
+        let chat_build = include_str!("../capabilities/chat-build.json");
+        assert!(chat_build.contains("\"windows\": [\"chat\"]") && !chat_build.contains("remote"));
+        assert_eq!(chat_build.matches("\"allow-").count(), 2);
         assert!(authoring.contains("\"windows\": [\"chat\"]"), "widget authoring is Luna's bubble only");
         for c in &handled {
             assert!(build.contains(&format!("\"{c}\"")), "{c} is missing from build.rs");
             let perm = format!("\"allow-{}\"", c.replace('_', "-"));
-            assert!(granted.contains(&perm) || remote.contains(&perm) || worker.contains(&perm) || approval.contains(&perm) || popup.contains(&perm) || authoring.contains(&perm), "{c} isn't granted");
+            let other = [granted, remote, worker, approval, popup, authoring].iter().any(|scope| scope.contains(&perm));
+            let build_only = chat_build.contains(&perm);
+            assert!(other || build_only, "{c} isn't granted");
+            assert_eq!(["chat_build_automation", "show_last_build"].contains(c), build_only);
+            if build_only { assert!(!other, "{c} isn't exclusive to Main Chat"); }
             if authoring.contains(&perm) {
                 assert!(!granted.contains(&perm) && !remote.contains(&perm) && !worker.contains(&perm), "{c} reaches a page other than Luna's bubble");
             }

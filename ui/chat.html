@@ -113,6 +113,10 @@
       <div class="group conversation-group">
         <label class="item project-only"><span class="item-label">Project</span><select id="sel-project"></select></label>
         <label class="item project-only"><span class="item-label">Worktree</span><select id="sel-worktree"></select></label>
+        <div class="group project-only" id="chat-build-row" hidden>
+          <label class="item"><span class="item-label">Automatic builds</span><input type="checkbox" class="toggle" id="chat-build-toggle" aria-describedby="chat-build-hint" /></label>
+          <p class="group-note" id="chat-build-hint">Build current and future registered Luna updates with your usual development permissions. Only turn this on if you trust the code in those updates. Nothing is installed or published.</p>
+        </div>
         <label class="item" id="conversation-row"><span class="item-label">Conversation</span><select id="sel-conversation"></select></label>
         <button class="item item-action project-only" id="btn-add-folder"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Add a Project</button>
       </div>
