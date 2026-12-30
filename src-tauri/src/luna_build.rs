@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, MessageBoxW, 
 
 const RECIPE: &str = include_str!("luna_local_build.sh");
 // Also bump this when changing native launcher behavior or the approved build scope.
-const RECIPE_ID: &str = "luna/public-workspace-windows-offline-wsl/1";
+const RECIPE_ID: &str = "luna/public-workspace-windows-offline-wsl/2";
 const LIMIT: usize = 64 * 1024 * 1024;
 const NO_WINDOW: u32 = 0x0800_0000;
 const ROOT_INPUTS: &[&str] = &[".gitattributes", ".gitignore", ".github", "AGENTS.md", "CHANGELOG.md", "README.md", "docs", "packaging", "src-tauri", "tests", "tools", "ui"];
@@ -492,24 +492,60 @@ fn run_review(root: &Path, auto: Option<CodeFingerprint>, on_step: &mut dyn FnMu
         update.file_name().unwrap_or_default().to_string_lossy()), preview: Some(preview) })
 }
 
-/// Open the folder of the latest build's preview. `at`: the build whose card was clicked. The
-/// path is Luna's own record, and has to be where builds are kept.
+/// The trusted profile contains the path; the page never chooses a folder.
 pub(crate) fn show_preview(at: u64) -> Result<(), String> {
     let preview = LastBuild::load().filter(|b| b.at == at).and_then(|b| b.preview).ok_or("A newer build has replaced this one.")?;
-    let folder = preview.parent().filter(|p| p.file_name().is_some_and(|name| name == "preview"))
-        .ok_or("That preview isn't there any more.")?;
-    let job = folder.parent().filter(|p| p.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("chat-build-")))
-        .ok_or("That preview isn't there any more.")?;
-    let kept = job.parent().ok_or("That preview isn't there any more.")?;
-    let inside = targets().iter().filter_map(|root| root.parent()).any(|parent| kept == parent.join("verification").as_path());
-    if !inside || !ordinary_absolute(&preview) || !preview.file_name().is_some_and(|name| name == "Luna.exe") {
-        return Err("That preview isn't inside a registered Luna update.".into());
-    }
-    directory(folder)?;
-    let info = fs::symlink_metadata(&preview).map_err(display_error)?;
-    check_file(&info)?;
-    if !info.is_file() { return Err("That preview isn't there any more.".into()); }
+    let folder = saved_preview_folder(&preview).ok_or("Luna couldn't find that saved preview in its update folder.")?;
     crate::util::open_with_windows(crate::util::native_path(&folder.to_string_lossy()))
+}
+
+/// Opening an existing preview folder does not run code. A changed build recipe,
+/// revoked approval, or removed worktree must not hide an already built preview.
+fn saved_preview_folder(preview: &Path) -> Option<&Path> {
+    fn named(path: &Path, name: &str) -> bool {
+        path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }
+    if !ordinary_absolute(preview) || !named(preview, "Luna.exe") { return None; }
+    let folder = preview.parent().filter(|p| named(p, "preview"))?;
+    let job = folder.parent()?;
+    // Require the same timestamp, process ID, and review ID format as the runner.
+    let id = job.file_name()?.to_str()?.strip_prefix("chat-build-")?;
+    let ids: Vec<_> = id.split('-').collect();
+    if ids.len() != 3 || ids.iter().any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit())) { return None; }
+    let verification = job.parent().filter(|p| named(p, "verification"))?;
+    let development = verification.parent()?.parent().filter(|p| named(p, "Development Files"))?;
+    Workspace::open(development.parent()?)?;
+    directory(folder).ok()?;
+    let info = fs::symlink_metadata(preview).ok()?;
+    check_file(&info).ok()?;
+    info.is_file().then_some(folder)
+}
+
+#[cfg(test)]
+#[test]
+fn saved_preview_folder_does_not_require_a_build_grant_or_live_worktree() {
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = Temp(std::env::temp_dir().join(format!("luna-preview-folder-{}-{now}", std::process::id())));
+    let root = &base.0;
+    fs::create_dir_all(root.join("source/.git")).unwrap();
+    fs::create_dir_all(root.join("source/src-tauri")).unwrap();
+    fs::write(root.join("source/src-tauri/tauri.conf.json"), br#"{"identifier":"dev.luna.desktop"}"#).unwrap();
+    let folder = root.join("Development Files/Finished Update/verification/chat-build-10-20-30/preview");
+    fs::create_dir_all(&folder).unwrap();
+    let preview = folder.join("Luna.exe");
+    fs::write(&preview, b"dummy").unwrap();
+    assert_eq!(saved_preview_folder(&preview), Some(folder.as_path()));
+    assert_eq!(saved_preview_folder(&folder.join("../preview/Luna.exe")), None);
+    let outsider = root.join("Other/Finished Update/verification/chat-build-10-20-30/preview");
+    fs::create_dir_all(&outsider).unwrap();
+    fs::write(outsider.join("Luna.exe"), b"dummy").unwrap();
+    assert_eq!(saved_preview_folder(&outsider.join("Luna.exe")), None);
+    fs::remove_file(&preview).unwrap();
+    assert_eq!(saved_preview_folder(&preview), None);
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ impl Workspace {
     pub(crate) fn open(root: &Path) -> Option<Self> {
         directory(root).ok()?;
         directory(&root.join("Development Files")).ok()?;
-        directory(&root.join("source/.git/worktrees")).ok()?;
+        directory(&root.join("source/.git")).ok()?;
         directory(&root.join("source/src-tauri")).ok()?;
         let config = read_plain(&root.join("source/src-tauri/tauri.conf.json"))?;
         let config: serde_json::Value = serde_json::from_str(&config).ok()?;
