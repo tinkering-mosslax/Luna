@@ -5,8 +5,8 @@ export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
 unset BASH_ENV ENV TAURI_CONFIG LUNA_ISOLATED_PROFILE LUNA_GOOGLE_CLIENTS LUNA_CHAT_BUILD_WORKTREE
 cache_key=${1:?Luna must supply a scoped build cache key}
 [[ $cache_key =~ ^[0-9a-f]{64}$ ]] || { printf 'Invalid Luna build cache key.\n' >&2; exit 2; }
-job=$(cd .. && pwd)
-cd src-tauri
+approved=$(pwd -P)
+job=$(dirname -- "$approved")
 export XDG_CONFIG_HOME="$job/test-profile"
 CARGO=("$HOME/.cargo/bin/cargo")
 if [[ ! -x ${CARGO[0]} ]]; then
@@ -63,7 +63,12 @@ rm -f -- "$job/step.pid"
     kill -TERM $$ || true
 ) &
 watcher=$!
-trap 'kill "$watcher" 2>/dev/null || true' EXIT
+scratch=
+cleanup() {
+    kill "$watcher" 2>/dev/null || true
+    if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi
+}
+trap cleanup EXIT
 exec 3<&-
 
 phase() {
@@ -103,6 +108,19 @@ step() {
     wait "$running"
     running=
 }
+# Compile the exact reviewed bytes from a private, neutral path. Rust remapping
+# does not cover every embedded directory (for example CARGO_MANIFEST_DIR).
+# Logs and artifacts still belong to this update; the source copy is disposable.
+scratch=$(mktemp -d /tmp/luna-build.XXXXXXXX)
+step cp -a -- "$approved" "$scratch/source"
+cd -- "$scratch/source/src-tauri"
+unset RUSTFLAGS
+export CARGO_ENCODED_RUSTFLAGS
+CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s\037%s\037%s\037%s\037%s' \
+    --remap-path-prefix "$scratch/source=/luna-build" \
+    --remap-path-prefix "$HOME=/build" \
+    --remap-path-prefix "$job=/luna-verification")
+
 # Always compile the normal configuration. Don't forward development opt-ins
 # or accept feature flags from Chat.
 phase clippy

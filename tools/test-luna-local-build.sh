@@ -10,6 +10,7 @@ mkdir -p "$fixture/home/.cargo/bin"
 export HOME="$fixture/home"
 export FAKE_TRACE="$fixture/cargo.log"
 export FAKE_TARGETS="$fixture/targets.log"
+export FAKE_SOURCE_PATHS="$fixture/source-paths.log"
 # Git Bash has no flock; model its return for recipe tests. On Linux normally use
 # the real tool, unless a locked-cache failure is deliberately simulated.
 real_flock=$(command -v flock || true)
@@ -34,10 +35,14 @@ set -eu
 if ( : >&9 ) 2>/dev/null; then printf 'Cargo inherited the build cache lock\n' >&2; exit 1; fi
 printf '%s\n' "$1" >> "$FAKE_TRACE"
 [[ -z ${LUNA_GOOGLE_CLIENTS+x} && -z ${LUNA_CHAT_BUILD_WORKTREE+x} ]]
-[[ ${PWD##*/} = src-tauri ]]
+[[ $PWD == /tmp/luna-build.*/source/src-tauri ]]
+printf '%s\n' "${PWD%/source/src-tauri}" >> "$FAKE_SOURCE_PATHS"
+job=${XDG_CONFIG_HOME%/test-profile}
+[[ $(<approved.txt) == "$(<"$job/source/src-tauri/approved.txt")" ]]
+[[ $CARGO_ENCODED_RUSTFLAGS == *"${PWD%/src-tauri}=/luna-build"* ]]
 case "$1" in
-    clippy|build) [[ $(<../../phase.txt) == "$1" ]] ;;
-    test) [[ $(<../../phase.txt) == tests ]] ;;
+    clippy|build) [[ $(<"$job/phase.txt") == "$1" ]] ;;
+    test) [[ $(<"$job/phase.txt") == tests ]] ;;
 esac
 [[ " $* " == *' --offline '* && " $* " == *' --locked '* ]]
 [[ " $* " != *' --features '* ]]
@@ -60,7 +65,7 @@ fi
 if [[ $step == build ]]; then
     d=$2/x86_64-pc-windows-gnu/release
     mkdir -p "$d"
-    printf 'fake Luna artifact for %s\n' "$PWD" > "$d/luna.exe"
+    printf 'fake Luna artifact for %s built in %s\n' "$(<approved.txt)" "$PWD" > "$d/luna.exe"
     printf 'fake WebView2 loader\n' > "$d/WebView2Loader.dll"
 fi
 FAKE
@@ -73,6 +78,7 @@ run_recipe() {
     mkdir -p "$job/source/src-tauri" "$job/source/ui/fonts"
     printf 'fake font notice\n' > "$job/source/ui/fonts/Font-OFL.txt"
     mkdir -p "$job/source/tools"
+    printf '%s\n' "$1" > "$job/source/src-tauri/approved.txt"
     printf '[features]\n' > "$job/source/src-tauri/Cargo.toml"
     if [[ ${FAKE_STABLE-} != yes ]]; then
         printf 'google-preview = []\n' >> "$job/source/src-tauri/Cargo.toml"
@@ -86,6 +92,8 @@ run_recipe success
 cmp "$FAKE_TRACE" <(printf 'clippy\ntest\ntest\nbuild\n')
 [[ ! -e $fixture/success/windows-tests ]]
 (cd "$fixture/success/preview" && sha256sum -c SHA256SUMS && test -f Font-OFL.txt)
+grep -F 'fake Luna artifact for success built in /tmp/luna-build.' "$fixture/success/preview/Luna.exe"
+if grep -F "$fixture" "$fixture/success/preview/Luna.exe"; then exit 1; fi
 mv "$FAKE_TARGETS" "$fixture/first-targets.log"
 : > "$FAKE_TRACE"
 FAKE_STABLE=yes run_recipe stable "$another_key"
@@ -133,4 +141,7 @@ if LUNA_RUNS=2 FAKE_LOCKED=yes run_recipe waiting; then printf 'Expected the cac
 [[ $(<"$fixture/waiting/phase.txt") == cache && ! -e $fixture/waiting/preview ]]
 if run_recipe invalid ../not-a-key; then printf 'Expected invalid cache key refusal\n' >&2; exit 1; fi
 [[ ! -s $FAKE_TRACE && ! -e $fixture/locked/preview && ! -e $fixture/invalid/preview ]]
-printf 'PASS: repeats all checks, reuses only the scoped cache, runs the Windows tests, waits for a busy cache, stops on Luna exit, and does not package a failed or blocked build.\n'
+while IFS= read -r scratch; do
+    [[ ! -e $scratch ]] || { printf 'Temporary source remained: %s\n' "$scratch" >&2; exit 1; }
+done < "$FAKE_SOURCE_PATHS"
+printf 'PASS: builds reviewed source from a neutral path, cleans up on success and interruption, reuses only the scoped cache, and does not package a failed or blocked build.\n'
