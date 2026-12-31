@@ -111,6 +111,9 @@ The suite reports a pass only if the script exits successfully and ends with
   frame of the Chat bubble; that a whole transcript (`reset`) never replays row
   entrances; and that new replies still animate. Native IPC cost is covered by the Rust
   test that a notice for the chat on screen sends no `reset` or transcript.
+- `chat-tables.js` checks tables in saved and streaming replies, wrapping as the
+  pane resizes, and local keyboard scrolling for wide tables. It also checks that ordinary
+  pipes and fenced code stay text and HTML in cells is not executed.
 - `reply.js` checks exact timed replies, single and multiple lingering replies, stale
   targets, and cold and prewarmed views. Reply and the desktop working dots dismiss
   open project and command menus. It also checks that drafts and attachments stay
