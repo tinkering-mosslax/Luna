@@ -377,6 +377,17 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .msg a.link:hover { text-decoration-color: currentColor; }
 .msg.assistant ul, .msg.assistant ol { margin: 2px 0 6px; padding-left: 18px; }
 .msg.assistant h4 { margin: 6px 0 4px; font-size: var(--fs-read); }
+/* Use the reply's width, not the monitor's; a wide table scrolls on its own. */
+.msg.assistant:has(> .reply-table) { width: 100%; }
+.reply-table { overflow-x: auto; margin: 5px 0; border: 1px solid var(--hair); border-radius: 8px; }
+.reply-table:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.reply-table table { width: 100%; min-width: calc(var(--columns) * 6rem); table-layout: fixed; border-collapse: collapse; }
+.reply-table :is(th, td) { padding: 5px 7px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.reply-table .col-center { text-align: center; }
+.reply-table .col-right { text-align: right; }
+.reply-table th { background: var(--hair); }
+.reply-table tr > * + * { border-left: 1px solid var(--hair); }
+.reply-table tbody td { border-top: 1px solid var(--hair); }
 .msg code {
   font-family: "Cascadia Code", Consolas, ui-monospace, monospace;
   font-size: var(--fs-small);

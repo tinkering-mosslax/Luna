@@ -410,6 +410,26 @@
   // code in a reply has its own Copy, there when you point at it
   const COPY_BTN = `<button class="copy" title="Copy" aria-label="Copy code"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9"/></svg><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>`;
 
+  // Split a pipe row without treating an escaped pipe as a column boundary.
+  function pipeCells(line) {
+    const cells = [""];
+    const row = line.trim();
+    let lastPipe = -1;
+    for (let i = 0; i < row.length; i++) {
+      if (row[i] === "|") {
+        cells.push("");
+        lastPipe = i;
+      } else {
+        if (row[i] === "\\" && /[|\\]/.test(row[i + 1] || "")) i++;
+        cells[cells.length - 1] += row[i];
+      }
+    }
+    if (lastPipe < 0) return null;
+    if (lastPipe === row.length - 1) cells.pop();
+    if (row.startsWith("|")) cells.shift();
+    return cells.map((c) => c.trim());
+  }
+
   // Small, safe markdown: everything is escaped first.
   function md(src) {
     const parts = [];
@@ -440,7 +460,28 @@
         if (list) html += `<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`;
         list = null;
       };
-      for (const line of lines) {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const rule = lines[i + 1];
+        // A separator is required, so ordinary pipes and incomplete headers stay text.
+        if (!para.length && !list && line.includes("|") && rule && /^[\t |:-]+$/.test(rule)) {
+          const head = pipeCells(line), marks = pipeCells(rule);
+          if (head?.length && head.length === marks?.length && marks.every((m) => /^:?-{3,}:?$/.test(m))) {
+            const align = marks.map((m) => m.endsWith(":") ? (m.startsWith(":") ? "center" : "right") : "left");
+            const row = (cells, tag) => `<tr>${head.map((_, j) =>
+              `<${tag} class="col-${align[j]}"${tag === "th" ? ' scope="col"' : ''}>${inline(cells[j] || "")}</${tag}>`).join("")}</tr>`;
+            const body = [];
+            i++;
+            while (i + 1 < lines.length && !/^\s*(?:#{1,6}\s|[-*•]\s|\d+[.)]\s)/.test(lines[i + 1])) {
+              const cells = pipeCells(lines[i + 1]);
+              if (!cells) break;
+              body.push(row(cells, "td"));
+              i++;
+            }
+            html += `<div class="reply-table" role="group" aria-label="Reply table" tabindex="0"><table style="--columns:${head.length}"><thead>${row(head, "th")}</thead><tbody>${body.join("")}</tbody></table></div>`;
+            continue;
+          }
+        }
         const h = line.match(/^#{1,6}\s+(.*)$/);
         const ul = line.match(/^\s*[-*•]\s+(.*)$/);
         const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
