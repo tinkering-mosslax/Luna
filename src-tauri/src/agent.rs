@@ -859,18 +859,18 @@ impl Agent {
             while let Some(agent) = owner.upgrade() {
                 if !runner::automatic_enabled() {
                     watches.clear();
+                    runner::cancel_storage_recovery();
                 } else if !runner::active() {
                     let roots = runner::targets();
                     watches.retain(|root, _| roots.contains(root));
-                    let full_screen = crate::cat_native::screen_filled();
                     for root in roots {
                         let (watch, cache) = watches.entry(root.clone()).or_insert_with(|| {
+                            runner::restore_storage_retry(&root);
                             let resume = interrupted.as_ref() == Some(&root);
                             if resume { interrupted = None; }
                             (if resume { ChangeWatch::resume() } else { ChangeWatch::default() }, CodeCache::default())
                         });
-                        let Some(code) = watch.sample(runner::live_code(&root, cache)) else { continue; };
-                        if full_screen { continue; }
+                        let Some(code) = watch.sample_with_recovery(runner::live_code(&root, cache), |_| runner::storage_recovered(&root)) else { continue; };
                         if runner::already_offered(&root, code) {
                             watch.handled(code);
                             continue;
@@ -892,7 +892,6 @@ impl Agent {
                             })
                         };
                         if let Some((chat, offer)) = target {
-                            if crate::cat_native::screen_filled() { break; }
                             if matches!(agent.build_luna(Some(chat), None, Some(offer)), Ok(true)) {
                                 watch.handled(code);
                             }
@@ -1734,7 +1733,7 @@ impl Agent {
                 // consume the pending edit until the tracked agents have actually stopped.
                 let ready = g.transcript == transcript && stopped_chat.get() == Some((g.rev, g.generation))
                     && (g.listed || g.shown == chat) && !g.any_working() && !g.compacting
-                    && crate::luna_build::offer_scope(&root, &g.sel.worktree) && !crate::cat_native::screen_filled()
+                    && crate::luna_build::offer_scope(&root, &g.sel.worktree)
                     && !g.waiting_for_you() && g.waiting.is_empty();
                 if ready {
                     g.listed = true;

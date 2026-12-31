@@ -167,36 +167,6 @@ pub fn quiet_mode() -> bool {
     matches!(notification_state(), Some(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
 }
 
-/// A game or a full-screen video fills one of the screens, in front or behind another window
-/// (it goes on drawing there). A window with a title bar, however large, isn't one; nor are
-/// the desktop and the see-through layers other programs keep over everything.
-#[cfg(feature = "local-build")]
-pub fn screen_filled() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GWL_STYLE, WS_CAPTION};
-    unsafe extern "system" fn look(hwnd: HWND, found: isize) -> i32 {
-        const OVERLAY: u32 = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0
-            || GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION
-            || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & OVERLAY != 0 { return 1; }
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..std::mem::zeroed() };
-        let mut rect = RECT::default();
-        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 || GetWindowRect(hwnd, &mut rect) == 0 { return 1; }
-        let r = info.rcMonitor;
-        if rect.left > r.left + 2 || rect.top > r.top + 2 || rect.right < r.right - 2 || rect.bottom < r.bottom - 2 { return 1; }
-        let mut cloaked = 0u32;
-        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, &mut cloaked as *mut u32 as *mut _, 4);
-        let mut class = [0u16; 16];
-        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-        if cloaked != 0 || matches!(String::from_utf16_lossy(&class[..n]).as_str(), "Progman" | "WorkerW") { return 1; }
-        *(found as *mut bool) = true;
-        0
-    }
-    let mut found = false;
-    unsafe { EnumWindows(Some(look), &mut found as *mut bool as isize) };
-    found
-}
-
 pub(super) fn exclusive_display(foreground: HWND) -> Option<Area> {
     if foreground.is_null() { return None; }
     unsafe {

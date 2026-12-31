@@ -6,6 +6,62 @@ use std::path::Path;
 
 pub(crate) type CodeFingerprint = [u8; 32];
 
+// Leave headroom for a cold offline build, rather than retrying after the user frees a few MB.
+const LOW_SPACE: u64 = 512 * 1024 * 1024;
+const RECOVERED_SPACE: u64 = 12 * 1024 * 1024 * 1024;
+
+pub(crate) struct BuildOffer {
+    pub(crate) code: CodeFingerprint,
+    recovery: Recovery,
+}
+
+#[derive(Default)]
+enum Recovery {
+    #[default]
+    None,
+    Waiting(Vec<std::path::PathBuf>),
+    Used,
+}
+
+impl BuildOffer {
+    pub(crate) fn attempt(code: CodeFingerprint, prior: Option<&Self>) -> Self {
+        let recovery = match prior.filter(|prior| prior.code == code).map(|prior| &prior.recovery) {
+            Some(Recovery::Waiting(_) | Recovery::Used) => Recovery::Used,
+            _ => Recovery::None,
+        };
+        Self { code, recovery }
+    }
+
+    pub(crate) fn wait_for_space(&mut self, paths: Vec<std::path::PathBuf>, free: impl Fn(&Path) -> Option<u64>) -> bool {
+        if !matches!(self.recovery, Recovery::None) { return false; }
+        let low: Vec<_> = paths.into_iter().filter(|path| free(path).is_some_and(|bytes| bytes < LOW_SPACE)).collect();
+        if low.is_empty() { return false; }
+        self.recovery = Recovery::Waiting(low);
+        true
+    }
+
+    pub(crate) fn restore(code: CodeFingerprint, paths: Vec<std::path::PathBuf>) -> Self {
+        Self { code, recovery: Recovery::Waiting(paths) }
+    }
+
+    pub(crate) fn ready(&self, free: impl Fn(&Path) -> Option<u64>) -> bool {
+        matches!(&self.recovery, Recovery::Waiting(low) if low.iter().all(|p| free(p).is_some_and(|bytes| bytes >= RECOVERED_SPACE)))
+    }
+
+    pub(crate) fn cancel_recovery(&mut self) {
+        if matches!(self.recovery, Recovery::Waiting(_)) { self.recovery = Recovery::Used; }
+    }
+}
+
+// Old runners didn't record the free bytes. Recognize explicit disk-full errors and the
+// WSL host exhaustion seen when ext4 goes read-only and Rust reports I/O failures together.
+// This is only a scheduling hint for an already-approved local worktree, not a permission.
+pub(crate) fn legacy_storage_failure(log: &str) -> bool {
+    log.contains("No space left on device (os error 28)")
+        || log.contains("There is not enough space on the disk. (os error 112)")
+        || (log.contains("Read-only file system (os error 30)") && log.contains("Input/output error (os error 5)"))
+}
+
 /// Adds up the path, size and time of every file under `folder`, without opening any. The
 /// order they're listed in makes no difference. A linked folder counts as one entry.
 pub(crate) fn stamp(root: &Path, folder: &Path, skip: &dyn Fn(&Path) -> bool) -> std::io::Result<u64> {
@@ -60,13 +116,18 @@ impl ChangeWatch {
         Self { baseline: Some([0; 32]), previous: None }
     }
 
+    #[cfg(test)]
     pub(crate) fn sample(&mut self, code: Option<CodeFingerprint>) -> Option<CodeFingerprint> {
+        self.sample_with_recovery(code, |_| false)
+    }
+
+    pub(crate) fn sample_with_recovery(&mut self, code: Option<CodeFingerprint>, ready: impl FnOnce(CodeFingerprint) -> bool) -> Option<CodeFingerprint> {
         let stable = self.previous == code;
         self.previous = code;
         let code = code?;
         // The first readable scan sets the baseline; just starting Luna does not queue a build.
         let baseline = self.baseline.get_or_insert(code);
-        (stable && *baseline != code).then_some(code)
+        (stable && (*baseline != code || ready(code))).then_some(code)
     }
 
     pub(crate) fn handled(&mut self, code: CodeFingerprint) {
@@ -125,6 +186,39 @@ mod tests {
         assert_eq!(watch.sample(Some(saved)), Some(saved));
         watch.handled(saved);
         assert_eq!(watch.sample(Some(saved)), None);
+    }
+
+    #[test]
+    fn storage_recovery_retries_the_same_stable_code_at_most_once() {
+        let code = [1; 32];
+        let disk = std::path::PathBuf::from("wsl");
+        let output = std::path::PathBuf::from("output");
+        let mut offer = BuildOffer::attempt(code, None);
+        assert!(!offer.wait_for_space(vec![disk.clone()], |_| None));
+        assert!(!offer.wait_for_space(vec![disk.clone()], |_| Some(RECOVERED_SPACE)));
+        assert!(offer.wait_for_space(vec![disk.clone(), output], |_| Some(0)));
+        assert!(!offer.ready(|_| Some(LOW_SPACE)));
+        assert!(!offer.ready(|p| (p == disk).then_some(RECOVERED_SPACE)), "both low drives must recover");
+        let mut watch = ChangeWatch::default();
+        let sample = |watch: &mut ChangeWatch| watch.sample_with_recovery(Some(code), |_| offer.ready(|_| Some(RECOVERED_SPACE)));
+        assert_eq!(sample(&mut watch), None);
+        assert_eq!(sample(&mut watch), Some(code));
+        assert_eq!(sample(&mut watch), Some(code), "an unavailable chat does not consume the retry");
+        let mut retry = BuildOffer::attempt(code, Some(&offer));
+        assert!(!retry.wait_for_space(vec![disk.clone()], |_| Some(0)), "a failed retry does not arm another retry");
+        assert!(!retry.ready(|_| Some(RECOVERED_SPACE)));
+        assert!(BuildOffer::attempt([2; 32], Some(&retry)).wait_for_space(vec![disk], |_| Some(0)), "new edits get their own attempt");
+        offer.cancel_recovery();
+        assert!(!offer.ready(|_| Some(RECOVERED_SPACE)), "turning off automatic builds cancels the retry");
+    }
+
+    #[test]
+    fn old_logs_need_specific_storage_evidence() {
+        assert!(!legacy_storage_failure("could not compile a crate: type mismatch"));
+        assert!(!legacy_storage_failure("Read-only file system (os error 30)"));
+        assert!(!legacy_storage_failure("Input/output error (os error 5)"));
+        assert!(legacy_storage_failure("error writing: No space left on device (os error 28)"));
+        assert!(legacy_storage_failure("couldn't create a temp dir: Input/output error (os error 5)\nfailed to write: Read-only file system (os error 30)"));
     }
 
     #[test]
