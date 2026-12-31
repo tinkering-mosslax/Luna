@@ -7,14 +7,14 @@ use crate::luna_build_result::{Finished, LastBuild};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TASKMODAL, MB_YESNO};
 
 const RECIPE: &str = include_str!("luna_local_build.sh");
@@ -22,6 +22,9 @@ const RECIPE: &str = include_str!("luna_local_build.sh");
 const RECIPE_ID: &str = "luna/public-workspace-windows-offline-wsl/2";
 const LIMIT: usize = 64 * 1024 * 1024;
 const NO_WINDOW: u32 = 0x0800_0000;
+const WSL_DISTRO: &str = "Ubuntu-24.04";
+const STORAGE_FORMAT: &str = "storage-retry-v1";
+const STORAGE_WAITING: &str = "waiting-for-storage";
 const ROOT_INPUTS: &[&str] = &[".gitattributes", ".gitignore", ".github", "AGENTS.md", "CHANGELOG.md", "README.md", "docs", "packaging", "src-tauri", "tests", "tools", "ui"];
 
 use crate::luna_build_scope::{ordinary_absolute, same_path, Workspace};
@@ -81,8 +84,8 @@ pub(crate) fn disable_automation(selected: &str) -> Result<bool, String> {
     let _lock = GRANT_IO.lock().map_err(|_| "Project build settings are unavailable.")?;
     if !workspace().is_some_and(|workspace| in_workspace(&workspace, selected)) { return Ok(false); }
     match fs::remove_file(grant_path()?) {
-        Ok(()) => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(()) => { cancel_storage_recovery(); Ok(false) }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => { cancel_storage_recovery(); Ok(false) }
         Err(e) => Err(format!("Couldn't turn off automatic builds: {e}")),
     }
 }
@@ -108,6 +111,7 @@ pub(crate) fn save_automation_choice(selected: &str, chat_window: usize) -> Resu
         Ok(info) if info.is_file() => {
             check_file(&info)?;
             fs::remove_file(&file).map_err(|e| format!("Couldn't replace the previous build permission: {e}"))?;
+            cancel_storage_recovery();
         }
         Ok(_) => return Err("The project build setting isn't a regular file.".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -141,10 +145,10 @@ pub(crate) fn take_interrupted() -> Option<PathBuf> {
 }
 
 pub(crate) use crate::luna_build_watch::CodeFingerprint;
-use crate::luna_build_watch::{stamp, CodeCache};
+use crate::luna_build_watch::{legacy_storage_failure, stamp, BuildOffer, CodeCache};
 /// The folders whose files make a new build worthwhile (Markdown in them doesn't).
 const CODE_INPUTS: &[&str] = &["src-tauri", "ui", "tests", "tools", "packaging"];
-static LAST_OFFER: Mutex<BTreeMap<PathBuf, CodeFingerprint>> = Mutex::new(BTreeMap::new());
+static LAST_OFFER: Mutex<BTreeMap<PathBuf, BuildOffer>> = Mutex::new(BTreeMap::new());
 
 fn read_small(path: &Path) -> Option<String> {
     let info = fs::symlink_metadata(path).ok()?;
@@ -199,7 +203,116 @@ pub(crate) fn live_code(root: &Path, cache: &mut CodeCache) -> Option<CodeFinger
 }
 
 pub(crate) fn already_offered(root: &Path, code: CodeFingerprint) -> bool {
-    LAST_OFFER.lock().is_ok_and(|last| last.get(root) == Some(&code))
+    LAST_OFFER.lock().is_ok_and(|last| last.get(root).is_some_and(|offer| offer.code == code && !offer.ready(free_bytes)))
+}
+
+pub(crate) fn storage_recovered(root: &Path) -> bool {
+    // A newly edited worktree should build its current code, not the failed review copy.
+    LAST_OFFER.lock().is_ok_and(|last| last.get(root).is_some_and(|offer| offer.ready(free_bytes)))
+}
+
+pub(crate) fn cancel_storage_recovery() {
+    if let Ok(mut last) = LAST_OFFER.lock() {
+        for offer in last.values_mut() { offer.cancel_recovery(); }
+    }
+}
+
+// Query the Windows volumes, not free blocks inside the dynamically growing Linux disk.
+// Resolve only the existing local distro registration, never a path supplied by build output.
+fn wsl_disk_folder() -> Option<PathBuf> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let distros = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Lxss").ok()?;
+    for entry in distros.enum_keys().flatten() {
+        let Ok(distro) = distros.open_subkey(entry) else { continue; };
+        if distro.get_value::<String, _>("DistributionName").is_ok_and(|name| name == WSL_DISTRO) {
+            return distro.get_value::<String, _>("BasePath").ok().map(PathBuf::from);
+        }
+    }
+    None
+}
+
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::path::{Component, Prefix};
+    if !path.is_absolute() || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))) {
+        return None;
+    }
+    let dir: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut bytes = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut bytes, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(bytes)
+}
+
+fn job_time(name: &str) -> Option<u64> {
+    let (time, rest) = name.strip_prefix("chat-build-")?.split_once('-')?;
+    let (pid, id) = rest.split_once('-')?;
+    pid.parse::<u32>().ok()?;
+    id.parse::<u64>().ok()?;
+    time.parse().ok()
+}
+
+fn latest_job(verification: &Path) -> Option<(u64, PathBuf)> {
+    directory(verification).ok()?;
+    fs::read_dir(verification).ok()?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        let time = job_time(entry.file_name().to_str()?)?;
+        Some((time, entry.path()))
+    }).max()
+}
+
+fn log_reports_storage_failure(path: &Path) -> bool {
+    let result = (|| -> Option<bool> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        check_file(&meta).ok()?;
+        if !meta.is_file() { return None; }
+        let mut log = File::open(path).ok()?;
+        let bound = 128 * 1024;
+        log.seek(SeekFrom::Start(meta.len().saturating_sub(bound))).ok()?;
+        let mut text = Vec::new();
+        log.take(bound).read_to_end(&mut text).ok()?;
+        Some(legacy_storage_failure(&String::from_utf8_lossy(&text)))
+    })();
+    result.unwrap_or(false)
+}
+
+/// A job record can wake an already opted-in worktree, never authorize one or supply
+/// the source to run. Only consider the latest job, not older failures behind it.
+fn recoverable_job(verification: &Path, grant_since: SystemTime, now: SystemTime) -> Option<PathBuf> {
+    let (at, job) = latest_job(verification)?;
+    directory(&job).ok()?;
+    let started = UNIX_EPOCH.checked_add(Duration::from_millis(at))?;
+    let age = now.duration_since(started).ok()?;
+    if started < grant_since || fs::symlink_metadata(job.join("preview")).is_ok() { return None; }
+    let has_format = fs::symlink_metadata(job.join(STORAGE_FORMAT)).is_ok();
+    let waiting = if has_format {
+        read_small(&job.join(STORAGE_WAITING)).as_deref() == Some("1")
+    } else {
+        age <= Duration::from_secs(7 * 24 * 60 * 60)
+            && matches!(read_small(&job.join("phase.txt")).as_deref(), Some("clippy" | "tests" | "build"))
+            && log_reports_storage_failure(&job.join("build.log"))
+    };
+    waiting.then_some(job)
+}
+
+pub(crate) fn restore_storage_retry(root: &Path) {
+    let probe = || {
+        let verification = root.parent()?.join("verification");
+        let grant_since = fs::metadata(grant_path().ok()?).ok()?.modified().ok()?;
+        let job = recoverable_job(&verification, grant_since, SystemTime::now())?;
+        let code = Snapshot::read(&job.join("source"), true).ok()?.code_fingerprint();
+        Some(BuildOffer::restore(code, vec![verification, wsl_disk_folder()?]))
+    };
+    if let Some(pending) = probe() {
+        if let Ok(mut last) = LAST_OFFER.lock() { last.entry(root.to_owned()).or_insert(pending); }
+    }
+}
+
+fn wait_for_storage(root: &Path, code: CodeFingerprint, output: &Path) -> bool {
+    let Ok(_permit) = GRANT_IO.lock() else { return false; };
+    if workspace().is_none_or(|workspace| !workspace.targets().iter().any(|target| target.as_path() == root)) { return false; }
+    let Ok(mut last) = LAST_OFFER.lock() else { return false; };
+    let Some(offer) = last.get_mut(root).filter(|offer| offer.code == code) else { return false; };
+    let paths = std::iter::once(output.to_owned()).chain(wsl_disk_folder()).collect();
+    offer.wait_for_space(paths, free_bytes)
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -379,6 +492,13 @@ fn run_review(root: &Path, auto: Option<CodeFingerprint>, on_step: &mut dyn FnMu
     if auto.is_some() && !unattended {
         return Ok("Automatic builds are off for this project. Nothing ran.".into());
     }
+    if auto.is_some() {
+        // The approved runner took the offer. Even an error before staging must not
+        // make the watcher keep reopening the same recovery attempt.
+        if let Some(offer) = LAST_OFFER.lock().map_err(|_| "Couldn't track this build. No build started.")?.get_mut(root) {
+            if offer.ready(free_bytes) { offer.cancel_recovery(); }
+        }
+    }
     let update = root.parent().ok_or("The configured worktree has no update folder.")?;
     let verification = update.join("verification");
     match fs::create_dir(&verification) {
@@ -402,6 +522,8 @@ fn run_review(root: &Path, auto: Option<CodeFingerprint>, on_step: &mut dyn FnMu
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
     let job = verification.join(format!("chat-build-{timestamp}-{}-{}", std::process::id(), review.id));
     fs::create_dir(&job).map_err(display_error)?;
+    // A newer attempt supersedes the old record, even if the retry itself fails.
+    File::create(job.join(STORAGE_FORMAT)).map_err(display_error)?;
     let source = job.join("source");
     snapshot.stage(&source)?;
     let manifest = job.join("review.txt");
@@ -414,7 +536,11 @@ fn run_review(root: &Path, auto: Option<CodeFingerprint>, on_step: &mut dyn FnMu
     drop(review_file);
     let file_count = snapshot.entries.len();
     drop(snapshot);
-    LAST_OFFER.lock().map_err(|_| "Couldn't track this build. No build started.")?.insert(root.to_owned(), code);
+    {
+        let mut last = LAST_OFFER.lock().map_err(|_| "Couldn't track this build. No build started.")?;
+        let offer = BuildOffer::attempt(code, last.get(root));
+        last.insert(root.to_owned(), offer);
+    }
     if !unattended {
         Command::new(windows.join("notepad.exe")).arg(&manifest).current_dir(&windows).spawn()
             .map_err(|e| format!("Couldn't open the build review. No build started: {e}"))?;
@@ -456,7 +582,7 @@ fn run_review(root: &Path, auto: Option<CodeFingerprint>, on_step: &mut dyn FnMu
     let cache_key = grant_key(root.to_str().ok_or("The worktree path isn't supported.")?, RECIPE_ID, RECIPE);
     // Its input is a pipe that's never written to: it closes when Luna ends, however she ends,
     // and the recipe stops then. A build must not go on while no launch gate holds agents back.
-    let mut child = Command::new(wsl).args(["-d", "Ubuntu-24.04", "--cd"]).arg(&source)
+    let mut child = Command::new(wsl).args(["-d", WSL_DISTRO, "--cd"]).arg(&source)
         .args(["--exec", "/usr/bin/env", "-u", "BASH_ENV", "-u", "ENV", "/bin/bash", "--noprofile", "--norc", "-c", RECIPE, "luna-local-build"])
         .arg(cache_key).current_dir(&windows).env_remove("WSLENV").stdin(Stdio::piped())
         .stdout(Stdio::from(output)).stderr(Stdio::from(errors)).creation_flags(NO_WINDOW).spawn()
@@ -485,7 +611,16 @@ fn run_review(root: &Path, auto: Option<CodeFingerprint>, on_step: &mut dyn FnMu
     if status.code() == Some(75) {
         return Err(format!("Another build still holds the build cache. No checks started. Log: {}", log.display()));
     }
-    if !status.success() { return Err(format!("It stopped at “{}” ({status}). Log: {}", stage.0, log.display())); }
+    if !status.success() {
+        let recovery = if auto.is_some() && wait_for_storage(root, code, &verification) {
+            if crate::util::write_atomic(&job.join(STORAGE_WAITING), b"1").is_ok() {
+                " A drive used by this build is nearly full. Luna will wait for space and try once more, even if you restart her."
+            } else {
+                " A drive used by this build is nearly full. While Luna stays open, she'll wait for space and try once more."
+            }
+        } else { "" };
+        return Err(format!("It stopped at “{}” ({status}).{recovery} Log: {}", stage.0, log.display()));
+    }
     let preview = job.join("preview/Luna.exe");
     if !preview.is_file() { return Err(format!("WSL reported success, but no preview appeared. Log: {}", log.display())); }
     Ok(Finished { text: format!("{}: Windows Clippy, Rust tests, and the Windows build passed. Browser tests weren't run.",
@@ -519,6 +654,33 @@ fn saved_preview_folder(preview: &Path) -> Option<&Path> {
     let info = fs::symlink_metadata(preview).ok()?;
     check_file(&info).ok()?;
     info.is_file().then_some(folder)
+}
+
+#[cfg(test)]
+#[test]
+fn latest_failed_storage_build_can_be_recovered_after_restart_or_upgrade() {
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = Temp(std::env::temp_dir().join(format!("luna-storage-recovery-{}-{now}", std::process::id())));
+    let after = UNIX_EPOCH + Duration::from_secs(10);
+    let old = base.0.join("chat-build-1000-20-1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("phase.txt"), "tests\n").unwrap();
+    fs::write(old.join("build.log"), "error: couldn't create a temp dir: Input/output error (os error 5)\nerror: failed to write: Read-only file system (os error 30)").unwrap();
+    assert_eq!(recoverable_job(&base.0, UNIX_EPOCH, after), Some(old.clone()));
+    assert_eq!(recoverable_job(&base.0, after, after), None, "a fresh grant doesn't revive an old failure");
+    assert_eq!(recoverable_job(&base.0, UNIX_EPOCH, after + Duration::from_secs(8 * 24 * 60 * 60)), None, "don't revive stale legacy logs");
+    let newer = base.0.join("chat-build-2000-20-2");
+    fs::create_dir(&newer).unwrap();
+    fs::write(newer.join(STORAGE_FORMAT), "").unwrap();
+    assert_eq!(recoverable_job(&base.0, UNIX_EPOCH, after), None, "don't search behind a newer attempt");
+    fs::write(newer.join(STORAGE_WAITING), "1").unwrap();
+    assert_eq!(recoverable_job(&base.0, UNIX_EPOCH, after), Some(newer.clone()), "new runners remember a confirmed disk failure");
+    fs::create_dir(newer.join("preview")).unwrap();
+    assert_eq!(recoverable_job(&base.0, UNIX_EPOCH, after), None, "never redo a packaged preview");
 }
 
 #[cfg(test)]

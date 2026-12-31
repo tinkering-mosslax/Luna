@@ -29,7 +29,7 @@ const boxes = {
   worker: { col: 'screen', row: 3, title: 'Background pages', lines: ['hidden ui/worker.html: allowed', 'widgets\' pages in sealed iframes'] },
 
   lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + approval.rs', lines: ['startup, settings and shortcuts;', 'places windows; routes Chat Find keys;', 'atomic widget revision activation'] },
-  agent: { col: 'host', row: 1, title: 'agent.rs + widget_edit.rs', lines: ['per-chat agents, approvals, Open chats;', 'tool-less widget editor; scoped agent jobs;', 'luna_build.rs runs approved local builds'] },
+  agent: { col: 'host', row: 1, title: 'agent.rs + widget_edit.rs', lines: ['per-chat agents, approvals, Open chats;', 'tool-less widget editor; scoped agent jobs;', 'approved local builds; one low-disk retry'] },
   host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'signed-in WebView2 with exact-origin grant;', 'background.rs: allowed pages, cache'] },
   kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages;', 'serves cached review snapshots'] },
   package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['checks selected .lunawidget files;', 'stages installs and updates'] },
