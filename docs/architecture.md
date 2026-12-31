@@ -172,6 +172,12 @@ draws.
   A closing chat reports its tuck before detaching. The pill goes then
   and comes back over her head once the chat is gone (`panel_out` in `cat_native/win/above.rs`). The approval window itself keeps the pill hidden until it
   closes; a failed opening releases it.
+- **Tables in replies.** The Chat Markdown renderer shows pipe tables with a header
+  and separator as HTML tables, in both saved and streaming replies. Cells wrap to
+  the available chat width; if there are too many columns to fit, the table scrolls
+  sideways without moving the transcript. The table frame can take keyboard focus
+  so the arrow keys can scroll it. Pipes in ordinary text and fenced code
+  do not create a table.
 - **Finished replies.** `chat.js` reports the visible, focused transcript with
   `mark_read`. The same report also carries the displayed transcript for working dots,
   even when the window loses keyboard focus. Keyboard focus counts as reading only while
