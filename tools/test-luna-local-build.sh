@@ -11,6 +11,7 @@ export HOME="$fixture/home"
 export FAKE_TRACE="$fixture/cargo.log"
 export FAKE_TARGETS="$fixture/targets.log"
 export FAKE_SOURCE_PATHS="$fixture/source-paths.log"
+export FAKE_COMPILER="$fixture/compiler.log"
 # Git Bash has no flock; model its return for recipe tests. On Linux normally use
 # the real tool, unless a locked-cache failure is deliberately simulated.
 real_flock=$(command -v flock || true)
@@ -37,8 +38,10 @@ printf '%s\n' "$1" >> "$FAKE_TRACE"
 [[ -z ${LUNA_GOOGLE_CLIENTS+x} && -z ${LUNA_CHAT_BUILD_WORKTREE+x} ]]
 [[ $PWD == /tmp/luna-build.*/source/src-tauri ]]
 printf '%s\n' "${PWD%/source/src-tauri}" >> "$FAKE_SOURCE_PATHS"
+printf '%s %s\n' "$PWD" "$CARGO_ENCODED_RUSTFLAGS" >> "$FAKE_COMPILER"
 job=${XDG_CONFIG_HOME%/test-profile}
 [[ $(<approved.txt) == "$(<"$job/source/src-tauri/approved.txt")" ]]
+[[ ! -e leftover.txt ]]
 [[ $CARGO_ENCODED_RUSTFLAGS == *"${PWD%/src-tauri}=/luna-build"* ]]
 case "$1" in
     clippy|build) [[ $(<"$job/phase.txt") == "$1" ]] ;;
@@ -95,13 +98,20 @@ cmp "$FAKE_TRACE" <(printf 'clippy\ntest\ntest\nbuild\n')
 grep -F 'fake Luna artifact for success built in /tmp/luna-build.' "$fixture/success/preview/Luna.exe"
 if grep -F "$fixture" "$fixture/success/preview/Luna.exe"; then exit 1; fi
 mv "$FAKE_TARGETS" "$fixture/first-targets.log"
+mv "$FAKE_COMPILER" "$fixture/first-compiler.log"
 : > "$FAKE_TRACE"
 FAKE_STABLE=yes run_recipe stable "$another_key"
 cmp "$FAKE_TRACE" <(printf 'clippy\ntest\nbuild\n')
 (cd "$fixture/stable/preview" && sha256sum -c SHA256SUMS)
 : > "$FAKE_TARGETS"
 : > "$FAKE_TRACE"
+: > "$FAKE_COMPILER"
+# (left by a build that was killed: the next one starts from a clean copy all the same)
+mkdir -p "/tmp/luna-build.$key/source/src-tauri"
+printf 'left over\n' > "/tmp/luna-build.$key/source/src-tauri/leftover.txt"
 run_recipe warm
+# Cargo recompiles every library when its flags change, so they must not differ between builds.
+cmp "$FAKE_COMPILER" "$fixture/first-compiler.log"
 cmp "$FAKE_TRACE" <(printf 'clippy\ntest\ntest\nbuild\n')
 cmp "$FAKE_TARGETS" "$fixture/first-targets.log"
 (cd "$fixture/success/preview" && sha256sum -c SHA256SUMS)

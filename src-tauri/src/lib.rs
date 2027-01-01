@@ -231,7 +231,7 @@ fn widget_reply_scopes<'a>(chats: impl IntoIterator<Item = &'a Value>) -> std::c
 /// of a chat "reset" event, for `luna_view`.
 #[cfg(windows)]
 fn startup_state(app: &AppHandle) -> Value {
-    json!({ "kind": "reset", "snapshot": app.state::<SharedAgent>().snapshot() })
+    json!({ "kind": "reset", "snapshot": app.state::<SharedAgent>().status() })
 }
 
 /// Agent status → native cat (working dots, "Reply" and "Review request" bubbles).

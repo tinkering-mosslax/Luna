@@ -226,6 +226,8 @@ impl State {
         let panel_side = self.panel_side(now);
         self.was_beside = panel_side;
         if panel_side.is_some() { self.last_panel = panel_side; }
+        self.tuck_since = self.shared.chat_tucking.load(Ordering::SeqCst).then(|| self.tuck_since.unwrap_or(now));
+        self.panel_going = self.tuck_since.is_some_and(|t| now.saturating_duration_since(t) >= TURN_BACK_AFTER);
         let cat = (base_x as f64, base_y as f64, cw as f64, ch as f64);
         // Anchor to her resting position, not the animated head.
         let head_x = (base_x + cw / 2) as f64;
@@ -380,10 +382,11 @@ impl State {
             None => String::new(),
         };
         // something needs the row's place: it turns round her to another, but never while the
-        // pointer is on it (see `settled_side`)
-        if let Some((shown, side)) = self.menu.as_ref().filter(|m| m.closing.is_none() && m.drag.is_none() && !crate::widget_menu::is_open()).map(|m| (m.order.len(), m.side)) {
-            let claim = self.notice_claim();
-            let want = settled_side(side, self.menu_side(shown, claim), self.pointer_near_menu(), self.menu_side_clear(side, shown, claim));
+        // pointer is on it (see `settled_side`), nor halfway through a turn
+        if let Some((shown, side)) = self.menu.as_ref().filter(|m| m.closing.is_none() && m.drag.is_none() && m.turning.is_none() && !crate::widget_menu::is_open()).map(|m| (m.order.len(), m.side)) {
+            // (what's over her head isn't back yet while the panel goes: its place is kept)
+            let claim = if self.panel_going { self.row_claim() } else { self.notice_claim() };
+            let want = settled_side(side, self.menu_side(shown, claim), self.pointer_holds_row(), self.menu_side_clear(side, shown, claim), panel_out && !self.panel_going);
             if let Some(m) = self.menu.as_mut().filter(|m| m.side != want) {
                 m.turning = Some((m.side, now));
                 m.side = want;
@@ -403,7 +406,7 @@ impl State {
                 ((now - m.since).as_secs_f64() * 120.0).min(200.0) as i32,
                 m.closing.map(|c| ((now - c).as_secs_f64() * 120.0) as i32),
                 m.hover.map(|(i, t)| (i, ((now - t).as_secs_f64() * 120.0).min(80.0) as i32)),
-                (m.pressed, m.hov.iter().chain(&m.slot).map(|h| (h * 200.0) as i32).collect::<Vec<_>>(), m.drag.as_ref().map(|g| (g.at.0 as i32, g.at.1 as i32)), m.side, m.turning.map(|(_, t)| ((now - t).as_secs_f64() * 120.0) as i32)),
+                (m.pressed, m.hov.iter().chain(&m.slot).map(|h| (h * 200.0) as i32).collect::<Vec<_>>(), m.drag.as_ref().map(|g| (g.at.0 as i32, g.at.1 as i32)), m.side, m.turning.map(|(_, t)| ((now - t).as_secs_f64() * 480.0) as i32)),
                 self.inputs.unread as u8 + 2 * self.inputs.waiting as u8
             )
         });

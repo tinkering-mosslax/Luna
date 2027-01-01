@@ -505,22 +505,63 @@
     return html;
   }
 
+  // How much of this Markdown can't change any more, whatever follows it: up to the last
+  // empty line outside code. Everything in `md` ends at one, so the two parts can be drawn apart.
+  function settledLength(src) {
+    const re = /```[^\n]*\n?[\s\S]*?(```|$)/g;
+    let end = 0, from = 0, m;
+    const look = (to) => {
+      const at = src.lastIndexOf("\n\n", to - 2);
+      if (at >= from) end = at + 2;
+    };
+    while ((m = re.exec(src))) {
+      if (!m[0]) break;
+      look(m.index);
+      if (!m[1]) return end; // (code still being written)
+      from = re.lastIndex;
+    }
+    look(src.length);
+    return end;
+  }
+
   // A reply streaming in only changes at its end: the paragraphs, lists and code already
   // drawn stay as they are, so nothing there is laid out again (or loses its selection).
+  // What can't change any more isn't even read again, so a long reply costs no more per
+  // word than a short one. (`settled`: that text, and the last thing drawn for it)
+  const settled = new WeakMap();
   function updateReply(row, text) {
+    let { src, last } = settled.get(row) || { src: "", last: null };
+    if (!text.startsWith(src) || (last && last.parentNode !== row)) {
+      settled.delete(row);
+      [src, last] = ["", null];
+    }
+    const rest = text.slice(src.length), cut = settledLength(rest);
     const next = document.createElement("template");
-    next.innerHTML = md(text);
-    let old = row.firstChild, fresh = next.content.firstChild;
-    while (old && fresh && old.isEqualNode(fresh)) [old, fresh] = [old.nextSibling, fresh.nextSibling];
+    let old = last ? last.nextSibling : row.firstChild;
+    const draw = (part) => {
+      next.innerHTML = md(part);
+      for (let fresh; old && (fresh = next.content.firstChild) && old.isEqualNode(fresh); old = old.nextSibling) {
+        last = old;
+        fresh.remove();
+      }
+      if (!next.content.firstChild) return;
+      while (old) {
+        const after = old.nextSibling;
+        old.remove();
+        old = after;
+      }
+      last = next.content.lastChild;
+      row.append(next.content);
+    };
+    if (cut) {
+      draw(rest.slice(0, cut));
+      settled.set(row, { src: src + rest.slice(0, cut), last });
+    }
+    draw(rest.slice(cut));
     while (old) {
       const after = old.nextSibling;
       old.remove();
       old = after;
-    }
-    while (fresh) {
-      const after = fresh.nextSibling;
-      row.append(fresh);
-      fresh = after;
     }
   }
 

@@ -670,6 +670,13 @@ fn cached_history(agent: &str, path: &Path) -> std::sync::Arc<Vec<HistoryItem>> 
     items
 }
 
+/// What a tool answered, in Pi's file: often most of it, and never shown. Told from the start of
+/// the line, without reading the rest. (Inside any text these quotes would be escaped.)
+fn is_tool_result(line: &[u8]) -> bool {
+    const ROLE: &[u8] = br#""message":{"role":"toolResult""#;
+    line[..line.len().min(400)].windows(ROLE.len()).any(|w| w == ROLE)
+}
+
 /// What was said in a conversation file (the latest `limit` of it).
 fn history_of(agent: &str, path: &Path, limit: usize) -> Vec<HistoryItem> {
     let Ok(f) = File::open(path) else { return vec![] };
@@ -696,8 +703,13 @@ fn history_of(agent: &str, path: &Path, limit: usize) -> Vec<HistoryItem> {
         }
     };
 
-    for line in (&mut reader).lines().map_while(Result::ok) {
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+    // (one damaged line costs only itself, not the rest of the conversation)
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if !reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) { break; }
+        if agent == "pi" && is_tool_result(&line) { continue; }
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if agent == "pi" {
             if ty != "message" {
@@ -862,6 +874,22 @@ mod history_tests {
         assert_eq!(all.last().unwrap().text, "answer 79");
         assert_eq!(history_of("pi", &path, 5).first().unwrap().text, "answer 77");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn tool_answers_are_passed_over_and_a_damaged_line_costs_only_itself() {
+        let path = std::env::temp_dir().join(format!("luna-tool-history-{}.jsonl", std::process::id()));
+        let mut file = Vec::new();
+        file.extend_from_slice(br#"{"type":"message","id":"1","message":{"role":"user","content":"say \"message\":{\"role\":\"toolResult\""}}"#);
+        file.extend_from_slice(b"\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"\xff\"}}\n");
+        file.extend_from_slice(br#"{"type":"message","id":"2","parentId":"1","message":{"role":"toolResult","content":[{"type":"text","text":"a long answer"}]}}"#);
+        file.extend_from_slice(b"\r\n");
+        file.extend_from_slice(br#"{"type":"message","id":"3","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}"#);
+        std::fs::write(&path, file).unwrap();
+        let all = history_of("pi", &path, usize::MAX);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(all.iter().map(|i| (i.role.as_str(), i.text.as_str())).collect::<Vec<_>>(),
+            [("user", r#"say "message":{"role":"toolResult""#), ("assistant", "Done.")]);
     }
 
     #[test]

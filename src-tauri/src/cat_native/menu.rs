@@ -71,16 +71,26 @@ pub struct MenuSide {
 }
 
 /// Where an open row should be, given where it is and where a fresh one would go. It never
-/// moves while the pointer is on it, and only moves at all when something needs its place:
-/// her chat closing doesn't send it back under her.
-pub fn settled_side(now: MenuSide, fresh: MenuSide, pointer_on_row: bool, still_clear: bool) -> MenuSide {
-    if pointer_on_row || still_clear { now } else { fresh }
+/// moves while the pointer is on it. Beside a panel it only moves when something needs its
+/// place; once the panel is gone it goes back to where a fresh row would be.
+pub fn settled_side(now: MenuSide, fresh: MenuSide, pointer_on_row: bool, still_clear: bool, panel_out: bool) -> MenuSide {
+    if pointer_on_row || (still_clear && panel_out) { now } else { fresh }
+}
+
+/// Whether the pointer holds the row where it is: near one of its bubbles, or right on one.
+/// Over Luna herself only right on one counts, as the nearest bubbles reach over her.
+pub fn holds_row(near: bool, on_bubble: bool, over_her: bool) -> bool {
+    on_bubble || (near && !over_her)
 }
 
 /// Her menu turning to her other side: how long each bubble takes, and how far behind the
 /// one before it each starts.
 pub(super) const TURN_LEN: f64 = 0.38;
 pub(super) const TURN_STAGGER: f64 = 0.03;
+
+/// How far into a panel's closing (0.42 s) the row sets off for the side the panel had: it comes
+/// round her as the last of the panel goes into her, rather than after.
+pub(super) const TURN_BACK_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A bubble going round `about` from `from` to `to` (`k`: 0 to 1), the way a wheel turns,
 /// on its own side of her: one on her left goes round her left, one on her right round
@@ -167,12 +177,30 @@ mod menu_order_tests {
     fn an_open_row_stays_put_under_the_pointer_and_until_its_place_is_needed() {
         let over = MenuSide { above: true, beside: None };
         let under = MenuSide { above: false, beside: None };
-        // her chat (under her) closed: a new row would go under her, but this one stays
-        assert_eq!(settled_side(over, under, true, true), over);
-        assert_eq!(settled_side(over, under, false, true), over);
+        // her chat (under her) is still there, or still closing: the row stays over her
+        assert_eq!(settled_side(over, under, false, true, true), over);
+        // it's gone: the row goes back under her, once the pointer isn't on it
+        assert_eq!(settled_side(over, under, true, true, false), over);
+        assert_eq!(settled_side(over, under, false, true, false), under);
         // a pill takes its place: it waits for the pointer to leave, then makes room
-        assert_eq!(settled_side(over, under, true, false), over);
-        assert_eq!(settled_side(over, under, false, false), under);
+        assert_eq!(settled_side(over, under, true, false, true), over);
+        assert_eq!(settled_side(over, under, false, false, true), under);
+    }
+
+    #[test]
+    fn resting_on_her_does_not_hold_the_row_but_its_bubbles_do() {
+        assert!(!holds_row(true, false, true), "over her, near a bubble");
+        assert!(holds_row(true, true, true), "on a bubble that reaches over her");
+        assert!(holds_row(true, false, false), "between two bubbles");
+        assert!(!holds_row(false, false, false));
+    }
+
+    #[test]
+    fn a_row_turning_back_reaches_the_panels_side_as_the_panel_fades() {
+        // (how far round the first bubble is, this long after the panel began to close)
+        let at = |t: f64| crate::cat_native::smoothstep((t - TURN_BACK_AFTER.as_secs_f64()) / TURN_LEN);
+        assert!(at(0.3) < 0.6, "about level with her as the panel begins to fade: {}", at(0.3));
+        assert!(at(0.42) < 1.0, "still arriving once it's gone: {}", at(0.42));
     }
 
     #[test]

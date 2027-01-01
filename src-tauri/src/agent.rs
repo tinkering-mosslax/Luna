@@ -1249,6 +1249,12 @@ impl Agent {
         snapshot(&lock(&self.inner))
     }
 
+    /// How the chats are, without the transcript.
+    #[cfg(windows)]
+    pub fn status(&self) -> Snapshot {
+        snapshot_without_items(&lock(&self.inner))
+    }
+
     /// An approval window reads just the pending cards, without selecting or loading a chat.
     pub fn approval_snapshot(&self, target: Option<u64>) -> Value {
         let g = lock(&self.inner);

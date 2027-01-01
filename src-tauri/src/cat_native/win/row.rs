@@ -50,7 +50,23 @@ impl State {
             _ => None,
         };
         // (`was_beside`: a panel that was asked for but isn't on her yet)
-        (self.carried_above.filter(|_| self.inputs.chat_open).or(self.was_beside), approval.or(notice.map(|n| n.0)))
+        (self.carried_above.filter(|_| self.inputs.chat_open && !self.panel_going).or(self.was_beside), approval.or(notice.map(|n| n.0)))
+    }
+
+    /// What the row keeps clear of over her head: what's there, or what may be about to come
+    /// back, as after a panel (so the row doesn't go there first).
+    pub(super) fn row_claim(&self) -> Option<(DotsSide, f64)> {
+        let returning = self.status_target.is_none() && match self.brain.status(&self.inputs) {
+            Some(Status::Message(_)) => self.shared.message.lock().is_ok_and(|m| m.as_ref().is_some_and(|m| m.stay)),
+            Some(Status::Ask) => self.inputs.waiting_elsewhere,
+            status => status.is_some(),
+        };
+        if !returning { return self.notice_claim(); }
+        let (x, y, w, h) = self.cat_box;
+        let cat = (x as f64, y as f64, w as f64, h as f64);
+        let mut sh = working_dots_shape(cat, cat.0 + cat.2 / 2.0, self.area, self.ui());
+        if let Some(above) = self.menu_claims(None).0 { sh = beside_panel(sh, cat, self.area, above); }
+        Some(pill_claim((sh.x, sh.y, sh.w, sh.h), cat, self.ui()))
     }
 
     /// Whether an open row can stay where it is: it fits, and nothing else has that side.
@@ -101,21 +117,7 @@ impl State {
         for (place, &item) in order.iter().enumerate() {
             slot[item] = place as f64;
         }
-        // (what's over her head may be about to come back, as after a panel: its place is kept,
-        // so the row doesn't come out there first)
-        let returning = self.status_target.is_none() && match self.brain.status(&self.inputs) {
-            Some(Status::Message(_)) => self.shared.message.lock().is_ok_and(|m| m.as_ref().is_some_and(|m| m.stay)),
-            Some(Status::Ask) => self.inputs.waiting_elsewhere,
-            status => status.is_some(),
-        };
-        let claim = if returning {
-            let (x, y, w, h) = self.cat_box;
-            let cat = (x as f64, y as f64, w as f64, h as f64);
-            let mut sh = working_dots_shape(cat, cat.0 + cat.2 / 2.0, self.area, self.ui());
-            if let Some(above) = self.menu_claims(None).0 { sh = beside_panel(sh, cat, self.area, above); }
-            Some(pill_claim((sh.x, sh.y, sh.w, sh.h), cat, self.ui()))
-        } else { self.notice_claim() };
-        let side = self.menu_side(order.len(), claim);
+        let side = self.menu_side(order.len(), self.row_claim());
         self.menu = Some(Menu {
             since: now,
             closing: None,
@@ -157,6 +159,15 @@ impl State {
         let mut pt = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut pt) };
         self.menu_hits.iter().any(|(cx, cy, r)| (pt.x as f64 - cx).hypot(pt.y as f64 - cy) < r * 3.0)
+    }
+
+    /// The pointer is on the row, so it stays where it is (see `holds_row`).
+    pub(super) fn pointer_holds_row(&self) -> bool {
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut pt) };
+        let (x, y, w, h) = self.cat_box;
+        let over_her = pt.x >= x && pt.x < x + w && pt.y >= y && pt.y < y + h;
+        holds_row(self.pointer_near_menu(), self.menu_hit(pt.x, pt.y).is_some(), over_her)
     }
 
     pub(super) fn menu_hit(&self, x: i32, y: i32) -> Option<usize> {
