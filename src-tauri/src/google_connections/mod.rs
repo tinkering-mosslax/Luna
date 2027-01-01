@@ -1,6 +1,7 @@
 //! Who may read or change what, in which connected account, and the exact address for each. No
-//! network and no tokens here: accounts/ signs in and asks. Mail is in use (inbox.rs); labels,
-//! filters, tasks and files are tested only.
+//! network and no tokens here: accounts/ signs in and asks. Mail (inbox.rs) and calendars (agenda.rs) are in
+//! use; labels, filters, tasks and files are tested only.
+pub(crate) mod agenda;
 mod drive;
 mod gmail;
 pub(crate) mod inbox;
@@ -16,6 +17,7 @@ use tauri::Url;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Service {
     Mail,
+    Calendar,
     Tasks,
     Drive,
 }
@@ -27,6 +29,8 @@ enum Scope {
     GmailModify,
     GmailFilters,
     GmailSend,
+    CalendarList,
+    CalendarEvents,
     TasksRead,
     TasksWrite,
     DriveFile,
@@ -45,6 +49,8 @@ impl Scope {
             | Self::GmailModify
             | Self::GmailFilters
             | Self::GmailSend
+            | Self::CalendarList
+            | Self::CalendarEvents
             | Self::TasksRead
             | Self::TasksWrite
             | Self::DriveFile => Provider::Google,
@@ -66,6 +72,7 @@ impl Scope {
             | Self::MicrosoftMailRead
             | Self::MicrosoftMailWrite
             | Self::MicrosoftMailSend => Service::Mail,
+            Self::CalendarList | Self::CalendarEvents => Service::Calendar,
             Self::TasksRead | Self::TasksWrite => Service::Tasks,
             Self::DriveFile => Service::Drive,
             Self::MicrosoftTasksRead => Service::Tasks,
@@ -78,6 +85,8 @@ impl Scope {
             Self::GmailModify => "https://www.googleapis.com/auth/gmail.modify",
             Self::GmailFilters => "https://www.googleapis.com/auth/gmail.settings.basic",
             Self::GmailSend => "https://www.googleapis.com/auth/gmail.send",
+            Self::CalendarList => "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+            Self::CalendarEvents => "https://www.googleapis.com/auth/calendar.events.owned.readonly",
             Self::TasksRead => "https://www.googleapis.com/auth/tasks.readonly",
             Self::TasksWrite => "https://www.googleapis.com/auth/tasks",
             Self::DriveFile => "https://www.googleapis.com/auth/drive.file",
@@ -93,6 +102,8 @@ impl Scope {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Capability {
     View,
+    /// For Luna, to let you choose. A widget on its own may only `View`.
+    Choose,
     Content,
     Modify,
     Filter,
@@ -113,6 +124,8 @@ enum Caller<'a> {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Resource {
     Inbox,
+    Calendars,
+    Calendar(String),
     TaskList(String),
     PickedFile(String),
 }
@@ -120,6 +133,7 @@ impl Resource {
     fn service(&self) -> Service {
         match self {
             Self::Inbox => Service::Mail,
+            Self::Calendars | Self::Calendar(_) => Service::Calendar,
             Self::TaskList(_) => Service::Tasks,
             Self::PickedFile(_) => Service::Drive,
         }
@@ -347,6 +361,9 @@ impl Broker {
 enum Request<'a> {
     // Common read requests. The trusted broker chooses the provider and resource.
     ReadInbox,
+    /// `page`: where an earlier answer left off.
+    ReadCalendars { page: Option<&'a str> },
+    ReadEvents { now: chrono::DateTime<chrono::Utc>, page: Option<&'a str> },
     ReadTasks,
     OpenMail(&'a str),
     /// `answers`: Outlook sends an answer by the email it answers. Gmail finds that in `letter`.
@@ -362,9 +379,34 @@ impl Request<'_> {
     fn route(self, provider: Provider, resource: &Resource) -> Option<Route> {
         use Provider::{Google, Microsoft};
         const GRAPH: &str = "https://graph.microsoft.com/v1.0/";
+        const CALENDAR: &str = "https://www.googleapis.com/calendar/v3/";
+        let next = |route: Route, page: Option<&str>| match page {
+            Some(page) => agenda::token(page).then(|| route.query("pageToken", page)),
+            None => Some(route),
+        };
         match (provider, self, resource) {
             (Google, Self::ReadInbox, Resource::Inbox) => {
                 gmail::Action::List(gmail::Inbox::Recent).route()
+            }
+            (Google, Self::ReadCalendars { page }, Resource::Calendars) => next(
+                Route::new(CALENDAR, &["users", "me", "calendarList"], Method::Get, Capability::Choose, &[Scope::CalendarList])?
+                    .query("minAccessRole", "owner")
+                    .query("maxResults", "100")
+                    .query("fields", "nextPageToken,items(id,summary,summaryOverride,accessRole,deleted)"),
+                page,
+            ),
+            (Google, Self::ReadEvents { now, page }, Resource::Calendar(id)) => {
+                let time = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                next(
+                    Route::new(CALENDAR, &["calendars", id, "events"], Method::Get, Capability::View, &[Scope::CalendarEvents])?
+                        .query("timeMin", &time(now))
+                        .query("timeMax", &time(now.checked_add_days(chrono::Days::new(agenda::DAYS))?))
+                        .query("singleEvents", "true")
+                        .query("orderBy", "startTime")
+                        .query("maxResults", &agenda::AT_ONCE.to_string())
+                        .query("fields", "nextPageToken,items(summary,start(date,dateTime),end(date,dateTime),status)"),
+                    page,
+                )
             }
             (Google, Self::ReadTasks, Resource::TaskList(id)) => tasks::Action::List {
                 include_completed: true,

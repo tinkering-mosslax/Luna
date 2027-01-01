@@ -5,19 +5,35 @@ use super::change::{Changes, Outcome};
 use super::permissions::{catalogue, Can, May};
 use super::{letter, mail, new_id, proof, provider::{Client, Endpoints}, vault::Vault, widgets, Claims, Provider, SignIn, Store};
 use crate::accounts::connection::State as Stage;
-use crate::google_connections::inbox::{Act, Mail, Readers};
+use crate::google_connections::{agenda::{Agenda, Calendar, Calendars}, inbox::{Act, Mail, Readers}};
 use crate::SharedAgent;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, WebviewWindow};
 
 type R<T> = Result<T, String>;
 /// Only where Luna can keep her agents away from what she shows.
 const OFFERED: bool = cfg!(all(windows, feature = "local-build"));
-/// Mail read this recently is shown again instead of asking for it again.
+/// Mail and events read this recently are shown again instead of asking for it again.
 const FRESH: Duration = Duration::from_secs(45);
+
+/// Report only elapsed time for an uncached read. No account or request data goes in the log.
+fn note_read(kind: &str, started: Instant, sign_in: Duration, list: Duration, details: Duration) {
+    let total = started.elapsed();
+    if total < Duration::from_millis(450) { return; }
+    let local = total.saturating_sub(sign_in + list + details);
+    crate::util::log(&format!("widget read timing: {kind} {} ms (sign-in {} ms, provider list {} ms, provider details {} ms, other Luna work {} ms)",
+        total.as_millis(), sign_in.as_millis(), list.as_millis(), details.as_millis(), local.as_millis()));
+}
+
+fn timed<T>(spent: &Mutex<Duration>, work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = work();
+    *lock(spent) += start.elapsed();
+    result
+}
 
 #[derive(Default)]
 pub(super) struct Accounts {
@@ -26,10 +42,15 @@ pub(super) struct Accounts {
     /// The one waiting for you in the browser.
     pending: Mutex<Option<Arc<SignIn>>>,
     pub(super) readers: Readers,
+    pub(super) calendars: Calendars,
     /// What became of the letters that went out, by their mark (see letter.rs).
     pub(super) sent: Mutex<Changes>,
     /// By connection. In memory only, and gone with the connection.
     read: Mutex<BTreeMap<String, (Instant, Vec<Mail>)>>,
+    /// The same, by connection and calendar.
+    agendas: Mutex<BTreeMap<(String, String), (Instant, Agenda)>>,
+    /// The calendars Luna last let you choose from, by connection.
+    choices: Mutex<BTreeMap<String, Vec<Calendar>>>,
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,22 +112,99 @@ impl Accounts {
         if !matches!(this.state(), Stage::Connected(_) | Stage::Refreshing { .. }) { return; }
         let Some(account) = this.account() else { return };
         self.readers.connected(this.provider, &account.id, this.may(), &widgets::readers_of(&this.id));
+        if this.provider == Provider::Google { self.calendars.connected(&account.id, this.may(), &widgets::calendars_of(&this.id)); }
+    }
+
+    /// Nothing read from this connection is kept.
+    fn forget(&self, connection: &str) {
+        lock(&self.read).remove(connection);
+        lock(&self.agendas).retain(|(id, _), _| id != connection);
+        lock(&self.choices).remove(connection);
+    }
+
+    /// Your calendars in one account, for Luna to let you choose one for `who`.
+    pub(super) fn calendars(&self, this: &SignIn, who: &str) -> R<Vec<Calendar>> {
+        let account = this.account().ok_or("That account isn't connected any more.")?;
+        let access = this.access()?;
+        let all = self.calendars.choices(&account.id, who, &|url: &tauri::Url| mail::get(this.provider, url, &access))?;
+        let mut choices = lock(&self.choices);
+        if self.find(&this.id).is_ok() { choices.insert(this.id.clone(), all.clone()); }
+        Ok(all)
+    }
+    /// One of those, by its id.
+    pub(super) fn choice(&self, connection: &str, id: &str) -> Option<Calendar> {
+        lock(&self.choices).get(connection)?.iter().find(|c| c.id == id).cloned()
+    }
+
+    /// What's coming up in the calendar you chose for `who`.
+    fn agenda(&self, this: &SignIn, who: &str, calendar: &str) -> R<Agenda> {
+        let started = Instant::now();
+        let account = this.account().ok_or("That account isn't connected any more.")?;
+        let place = (this.id.clone(), calendar.to_string());
+        let fresh = lock(&self.agendas).get(&place).filter(|(at, _)| at.elapsed() < FRESH).map(|(_, agenda)| agenda.clone());
+        if let Some(agenda) = fresh {
+            if self.calendars.may(&account.id, who, calendar) { return Ok(agenda); }
+        }
+        let sign_in = Mutex::new(Duration::ZERO);
+        let list = Mutex::new(Duration::ZERO);
+        let result = (|| {
+            let access = timed(&sign_in, || this.access())?;
+            let agenda = self.calendars.agenda(&account.id, who, calendar, chrono::Utc::now(), &|url: &tauri::Url| timed(&list, || mail::get(this.provider, url, &access)))?;
+            let mut agendas = lock(&self.agendas);
+            if self.find(&this.id).is_ok() { agendas.insert(place, (Instant::now(), agenda.clone())); }
+            Ok(agenda)
+        })();
+        note_read("calendar", started, *lock(&sign_in), *lock(&list), Duration::ZERO);
+        result
+    }
+
+    /// Several accounts side by side, each with its calendar: their events, and what went wrong.
+    pub(super) fn agenda_of(&self, some: &[(Arc<SignIn>, String)], who: &str) -> Value {
+        let answers: Vec<_> = std::thread::scope(|s| {
+            let asked: Vec<_> = some.iter().map(|(this, calendar)| s.spawn(move || self.agenda(this, who, calendar))).collect();
+            asked.into_iter().map(|a| a.join().unwrap_or_else(|_| Err("It couldn't be read.".into()))).collect()
+        });
+        let (mut events, mut problems, mut more) = (vec![], vec![], false);
+        for ((this, _), answer) in some.iter().zip(answers) {
+            match answer {
+                Ok(agenda) => {
+                    more |= agenda.more;
+                    events.extend(agenda.events.into_iter().map(|e| json!({ "account": this.id, "title": e.title, "start": e.start, "end": e.end, "allDay": e.all_day })));
+                }
+                Err(why) => problems.push(json!({ "account": this.id, "why": why })),
+            }
+        }
+        json!({ "events": events, "problems": problems, "more": more })
     }
 
     /// One account's latest mail, for `who`.
     pub(super) fn mail(&self, this: &SignIn, who: &str) -> R<Vec<Mail>> {
+        let started = Instant::now();
         let account = this.account().ok_or("That account isn't connected any more.")?;
         if !this.may().has(Can::MailSee) { return Err("Nobody may see these emails. You can allow it in Settings → Accounts.".into()); }
-        let fresh = lock(&self.read).get(&this.id).filter(|(at, _)| at.elapsed() < FRESH).map(|(_, mail)| mail.clone());
-        if let Some(mail) = fresh {
-            if self.readers.may(this.provider, &account.id, who) { return Ok(mail); }
+        let mut previous = Vec::new();
+        let saved = lock(&self.read).get(&this.id).cloned();
+        if let Some((at, mail)) = saved {
+            if self.readers.may(this.provider, &account.id, who) {
+                if at.elapsed() < FRESH { return Ok(mail); }
+                if this.provider == Provider::Google { previous = mail; }
+            }
         }
-        let access = this.access()?;
-        let mail = self.readers.read(this.provider, &account.id, who, &|url: &tauri::Url| mail::get(this.provider, url, &access))?;
-        let mut read = lock(&self.read);
-        // (disconnected in this very moment: nothing of it stays)
-        if self.find(&this.id).is_ok() { read.insert(this.id.clone(), (Instant::now(), mail.clone())); }
-        Ok(mail)
+        let sign_in = Mutex::new(Duration::ZERO);
+        let list = Mutex::new(Duration::ZERO);
+        let details = Mutex::new(Duration::ZERO);
+        let result = (|| {
+            let access = timed(&sign_in, || this.access())?;
+            let mail = self.readers.read(this.provider, &account.id, who, &previous,
+                &|url: &tauri::Url| timed(&list, || mail::get(this.provider, url, &access)),
+                &|urls: &[tauri::Url]| timed(&details, || mail::get_all(this.provider, urls, &access)))?;
+            let mut read = lock(&self.read);
+            // (disconnected in this very moment: nothing of it stays)
+            if self.find(&this.id).is_ok() { read.insert(this.id.clone(), (Instant::now(), mail.clone())); }
+            Ok(mail)
+        })();
+        note_read("mail", started, *lock(&sign_in), *lock(&list), *lock(&details));
+        result
     }
 
     /// One thing you did in the widget `who`.
@@ -223,6 +321,19 @@ pub(crate) fn stay_signed_in() {
     });
 }
 
+/// Her menu came out, so a widget may open next: the sign-ins widgets use are renewed if they're
+/// about to run out (once an hour at most). This reads no mail and no events.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn get_ready() {
+    if !OFFERED { return; }
+    std::thread::spawn(|| {
+        if !Vault::list().is_ok_and(|kept| !kept.is_empty()) { return; }
+        for this in accounts().all() {
+            if !widgets::of(&this.id).is_empty() { std::thread::spawn(move || this.renew()); }
+        }
+    });
+}
+
 pub(super) fn own(label: &str) -> R<()> {
     if label != "chat" { return Err("Only Luna's own bubble can do that.".into()); }
     if !OFFERED { return Err("This version of Luna can't connect accounts.".into()); }
@@ -265,7 +376,7 @@ pub(crate) async fn accounts_connect(window: WebviewWindow, provider: String, id
         *lock(&all.pending) = None;
         result?;
         if new { lock(&all.list).push(this.clone()); }
-        lock(&all.read).remove(&this.id);
+        all.forget(&this.id);
         all.admit(&this);
         Ok(this.id.clone())
     }).await
@@ -285,7 +396,7 @@ pub(crate) async fn accounts_permit(window: WebviewWindow, app: AppHandle, id: S
         let result = this.permit(may, open);
         if asks { *lock(&all.pending) = None; }
         // (also after a problem: whatever is off now counts)
-        lock(&all.read).remove(&this.id);
+        all.forget(&this.id);
         all.admit(&this);
         result?;
         if let Some(widget) = widget { widgets::allow(&app, &widget, &this.id)?; }
@@ -311,13 +422,16 @@ pub(crate) async fn accounts_disconnect(window: WebviewWindow, id: String) -> R<
         let all = accounts();
         let this = all.find(&id)?;
         // no reader first, then no sign-in
-        if let Some(account) = this.account() { all.readers.disconnected(this.provider, &account.id); }
+        if let Some(account) = this.account() {
+            all.readers.disconnected(this.provider, &account.id);
+            if this.provider == Provider::Google { all.calendars.disconnected(&account.id); }
+        }
         widgets::disconnected(&id)?;
         let told = this.disconnect();
-        lock(&all.read).remove(&id);
+        all.forget(&id);
         let told = told?;
         lock(&all.list).retain(|s| s.id != id);
-        lock(&all.read).remove(&id);
+        all.forget(&id);
         Ok(json!({ "told": told }))
     }).await
 }

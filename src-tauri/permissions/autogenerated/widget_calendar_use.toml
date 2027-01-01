@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-calendar-use"
+description = "Enables the widget_calendar_use command without any pre-configured scope."
+commands.allow = ["widget_calendar_use"]
+
+[[permission]]
+identifier = "deny-widget-calendar-use"
+description = "Denies the widget_calendar_use command without any pre-configured scope."
+commands.deny = ["widget_calendar_use"]

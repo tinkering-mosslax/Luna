@@ -7,13 +7,15 @@ use std::time::{Duration, Instant};
 const RETURNING: &str = "Luna is finishing your request. If this tab stays open, you can close it and return to Luna.";
 const DENIED: &str = "Access wasn't approved. You can close this tab and return to Luna.";
 const NOT_THIS: &str = "This isn't the sign-in Luna is waiting for.";
-// Remove the code from the address bar. Ask the browser to close only this tab;
-// system-browser launches often can't be closed by script, so the page stays useful.
+// Remove the code from the address bar, and close the tab if the browser lets a page do that.
+// It mostly doesn't (see tab.rs), so the page stays useful.
 const RETURN_SCRIPT: &str = "try { history.replaceState(null, '', '/'); } catch (_) {} window.close();";
 
 pub(super) struct Listener {
     listener: TcpListener,
     pub(super) address: String,
+    /// What the tab is called once you're done there: no other tab has this name.
+    title: String,
 }
 
 enum Answer {
@@ -29,7 +31,7 @@ impl Listener {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("Couldn't get ready to sign in: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        Ok(Self { listener, address: format!("http://{name}:{port}") })
+        Ok(Self { listener, address: format!("http://{name}:{port}"), title: format!("Return to Luna {}", &super::new_id()?[..12]) })
     }
 
     /// The code that came with `state`. Anything else is turned away and the wait goes on.
@@ -46,7 +48,9 @@ impl Listener {
                             reply(&mut stream, "400 Bad Request", NOT_THIS, None);
                             return Err("Sign-in was cancelled.".into());
                         }
-                        reply(&mut stream, "200 OK", RETURNING, Some(RETURN_SCRIPT));
+                        reply(&mut stream, "200 OK", RETURNING, Some((self.title.as_str(), RETURN_SCRIPT)));
+                        #[cfg(all(windows, not(test)))]
+                        super::tab::close_soon(self.title.clone());
                         return Ok(code);
                     }
                     Answer::Denied => {
@@ -94,11 +98,11 @@ fn answer(stream: &mut TcpStream, state: &str) -> Answer {
     }
 }
 
-fn reply(stream: &mut TcpStream, status: &str, text: &str, script: Option<&str>) {
+fn reply(stream: &mut TcpStream, status: &str, text: &str, done: Option<(&str, &str)>) {
     use base64::Engine;
-    let mut page = format!("<!doctype html><html lang=en><meta charset=utf-8><title>Return to Luna</title><p>{text}</p>");
-    let policy = match script {
-        Some(script) => {
+    let mut page = format!("<!doctype html><html lang=en><meta charset=utf-8><title>{}</title><p>{text}</p>", done.map_or("Return to Luna", |(title, _)| title));
+    let policy = match done {
+        Some((_, script)) => {
             page.push_str(&format!("<script>{script}</script>"));
             let hash = base64::engine::general_purpose::STANDARD.encode(super::sha256(script.as_bytes()));
             format!("default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'sha256-{hash}'")
@@ -128,9 +132,10 @@ mod tests {
                 result
             };
             let invalid = visit("state=wrong&code=unrelated");
-            assert!(invalid.starts_with("HTTP/1.1 400") && !invalid.contains("<script>"));
+            assert!(invalid.starts_with("HTTP/1.1 400") && !invalid.contains("<script>") && !invalid.contains(&listener.title));
             let accepted = visit("state=test-state&code=ordinary-test-code");
-            assert!(accepted.starts_with("HTTP/1.1 200") && accepted.contains(RETURN_SCRIPT));
+            assert!(accepted.starts_with("HTTP/1.1 200") && accepted.contains(RETURN_SCRIPT) && accepted.contains(&format!("<title>{}</title>", listener.title)));
+            assert_ne!(listener.title, Listener::new("127.0.0.1").unwrap().title);
             assert!(accepted.contains("Cache-Control: no-store") && accepted.contains("script-src 'sha256-"));
             assert!(accepted.contains("If this tab stays open") && !accepted.contains("ordinary-test-code"));
             assert_eq!(wait.join().unwrap().unwrap().0, "ordinary-test-code");

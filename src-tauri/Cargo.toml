@@ -42,6 +42,14 @@ fontdue = "0.9"
 [target.'cfg(windows)'.dependencies]
 # Reuse the versions already locked by Tauri/WebView2 for the Chat shortcut.
 webview2-com = "0.39.1"
+# (also locked already: closes the browser tab after signing in, see accounts/tab.rs)
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+] }
 windows-core = "0.62"
 fontdue = "0.9"
 winreg = "0.52"

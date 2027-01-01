@@ -7,10 +7,13 @@ use std::sync::Mutex;
 fn see() -> May { May::of(&[Can::MailSee]) }
 type Answer = Result<Option<Value>, String>;
 
+/// Several, as if each were asked for alone.
+fn each(get: &dyn Fn(&Url) -> Answer, urls: &[Url]) -> Result<Vec<Option<Value>>, String> { urls.iter().map(get).collect() }
+
 fn read_as(provider: Provider, get: impl Fn(&Url) -> Answer + Sync) -> Result<Vec<Mail>, String> {
     let readers = inbox::Readers::default();
     readers.connected(provider, "home", see(), &[("inbox".into(), see())]);
-    readers.read(provider, "home", "inbox", &get)
+    readers.read(provider, "home", "inbox", &[], &get, &|urls: &[Url]| each(&get, urls))
 }
 
 fn message(from: &str, subject: &str, at: &str) -> Value {
@@ -72,13 +75,13 @@ fn outlook_gives_the_same_three_things_in_one_request() {
 fn each_reader_is_allowed_and_stopped_alone() {
     let readers = inbox::Readers::default();
     let one = |url: &Url| -> Answer { Ok(Some(if url.path().ends_with("/messages") { json!({ "messages": [{ "id": "m" }] }) } else { message("a", "b", "1") })) };
-    let may = |subject: &str, who: &str| readers.read(Provider::Google, subject, who, &one).is_ok();
+    let may = |subject: &str, who: &str| readers.read(Provider::Google, subject, who, &[], &one, &|urls: &[Url]| each(&one, urls)).is_ok();
     readers.connected(Provider::Google, "home", see(), &[("luna".into(), see()), ("widget".into(), see())]);
     readers.connected(Provider::Google, "work", see(), &[("luna".into(), see())]);
     assert!(may("home", "luna") && may("home", "widget") && may("work", "luna"));
     assert!(!may("work", "widget") && !may("other", "luna"));
     // the same person's number at the other provider is someone else
-    assert!(readers.read(Provider::Microsoft, "home", "luna", &one).is_err());
+    assert!(readers.read(Provider::Microsoft, "home", "luna", &[], &one, &|urls: &[Url]| each(&one, urls)).is_err());
     readers.stop(Provider::Google, "home", "widget");
     assert!(readers.allow(Provider::Google, "work", "widget", see()) && !readers.allow(Provider::Google, "other", "widget", see()));
     assert!(!may("home", "widget") && may("home", "luna") && may("work", "widget"));
@@ -133,28 +136,41 @@ fn each_thing_needs_its_own_permission_for_the_account_and_for_the_widget() {
 }
 
 #[test]
-fn a_slow_gmail_header_does_not_hold_up_the_next_header() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let (next, started) = std::sync::mpsc::channel();
-    let started = Mutex::new(started);
-    let in_flight = AtomicUsize::new(0);
-    let mail = read_as(Provider::Google, |url| {
-        let id = url.path_segments().unwrap().next_back().unwrap();
-        if id == "messages" {
-            return Ok(Some(json!({ "messages": (0..12).map(|i| json!({ "id": format!("m{i}") })).collect::<Vec<_>>() })));
-        }
-        assert!(in_flight.fetch_add(1, Ordering::SeqCst) < 5, "never more than five headers in flight");
-        if id == "m0" {
-            started.lock().unwrap().recv_timeout(std::time::Duration::from_secs(3))
-                .map_err(|_| "The next header was blocked by m0.".to_string())?;
-        } else if id == "m5" {
-            next.send(()).unwrap();
-        }
-        in_flight.fetch_sub(1, Ordering::SeqCst);
-        Ok(Some(message("a", "b", "1")))
-    }).unwrap();
-    assert_eq!(mail.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
-        (0..12).map(|i| format!("m{i}")).collect::<Vec<_>>(), "ties still follow provider order");
+fn an_inbox_takes_two_requests_however_many_emails_it_has() {
+    let readers = inbox::Readers::default();
+    readers.connected(Provider::Google, "home", see(), &[("inbox".into(), see())]);
+    let asked = Mutex::new(vec![]);
+    let list = |url: &Url| -> Answer { asked.lock().unwrap().push(1); assert!(url.path().ends_with("/messages"));
+        Ok(Some(json!({ "messages": (0..30).map(|i| json!({ "id": format!("m{i}") })).collect::<Vec<_>>() }))) };
+    let all = |urls: &[Url]| { asked.lock().unwrap().push(urls.len()); Ok(urls.iter().map(|_| Some(message("a", "b", "1"))).collect()) };
+    let mail = readers.read(Provider::Google, "home", "inbox", &[], &list, &all).unwrap();
+    assert_eq!(mail.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), (0..25).map(|i| format!("m{i}")).collect::<Vec<_>>(), "ties still follow provider order");
+    assert_eq!(*asked.lock().unwrap(), [1, 25]);
+    // nothing in it: one is enough
+    let empty = |_: &Url| -> Answer { Ok(Some(json!({}))) };
+    assert!(readers.read(Provider::Google, "home", "inbox", &mail, &empty, &|_: &[Url]| panic!("asked")).unwrap().is_empty());
+
+    // The 25 known IDs come from a new inbox request, but need no headers.
+    let again = readers.read(Provider::Google, "home", "inbox", &mail, &list, &|_: &[Url]| panic!("asked for known mail")).unwrap();
+    assert_eq!(again, mail);
+    assert_eq!(*asked.lock().unwrap(), [1, 25, 1]);
+
+    // Membership and ties follow the current list, not the old one. Ask only for the newcomer.
+    let changed = |_: &Url| Ok(Some(json!({ "messages": [{ "id": "m2" }, { "id": "new" }, { "id": "m0" }] })));
+    let only_new = |urls: &[Url]| {
+        assert_eq!(urls.len(), 1);
+        assert!(urls[0].path().ends_with("/new"));
+        Ok(vec![Some(message("new", "new subject", "1"))])
+    };
+    let changed = readers.read(Provider::Google, "home", "inbox", &mail, &changed, &only_new).unwrap();
+    assert_eq!([&changed[0].id, &changed[1].id, &changed[2].id], ["m2", "new", "m0"]);
+    assert_eq!(changed[0], mail[2]);
+    assert_eq!(changed[2], mail[0]);
+
+    // A revoked widget can't get an old copy, even when no headers would be needed.
+    readers.stop(Provider::Google, "home", "inbox");
+    assert!(readers.read(Provider::Google, "home", "inbox", &mail,
+        &|_: &Url| panic!("asked after revocation"), &|_: &[Url]| panic!("asked after revocation")).is_err());
 }
 
 #[test]
@@ -167,7 +183,7 @@ fn disconnecting_while_an_inbox_is_read_hands_nothing_over() {
     for (at, again) in [("messages", false), ("m", false), ("m", true)] {
         let broker = Mutex::new(Broker::default());
         connect(&mut *broker.lock().unwrap());
-        let result = inbox::read(&broker, &home, &|url: &Url| {
+        let get = |url: &Url| -> Answer {
             let last = url.path_segments().unwrap().next_back().unwrap();
             if last == at {
                 let mut broker = broker.lock().unwrap();
@@ -175,12 +191,129 @@ fn disconnecting_while_an_inbox_is_read_hands_nothing_over() {
                 if again { connect(&mut *broker); }
             }
             Ok(Some(if last == "m" { message("a", "b", "1") } else { json!({ "messages": [{ "id": "m" }] }) }))
-        }, |_, _| panic!("mail after a disconnect"));
+        };
+        let result = inbox::read(&broker, &home, &[], &get, &|urls: &[Url]| each(&get, urls), |_, _| panic!("mail after a disconnect"));
         assert!(result.is_err());
     }
     // never allowed: Google isn't even asked
     let nobody = Mutex::new(Broker::default());
-    assert!(inbox::read(&nobody, &home, &|_: &Url| panic!("asked"), |_, _| panic!("given")).is_err());
+    assert!(inbox::read(&nobody, &home, &[], &|_: &Url| panic!("asked"), &|_: &[Url]| panic!("asked"), |_, _| panic!("given")).is_err());
+}
+
+fn events() -> May { May::of(&[Can::CalendarSee]) }
+fn now() -> chrono::DateTime<chrono::Utc> { chrono::DateTime::parse_from_rfc3339("2026-04-01T10:00:00Z").unwrap().to_utc() }
+fn chose(who: &str, calendar: Option<&str>) -> agenda::Part { (who.into(), events(), calendar.map(str::to_string)) }
+
+#[test]
+fn a_widget_sees_only_the_calendar_you_chose_and_never_the_list() {
+    let calendars = agenda::Calendars::default();
+    let asked = Mutex::new(vec![]);
+    let get = |url: &Url| -> Answer { asked.lock().unwrap().push(url.clone()); Ok(Some(json!({ "items": [] }))) };
+    let sees = |subject: &str, who: &str, calendar: &str| {
+        let could = calendars.may(subject, who, calendar);
+        assert_eq!(calendars.agenda(subject, who, calendar, now(), &get).is_ok(), could);
+        could
+    };
+    calendars.connected("home", events(), &[chose("a", Some("one@example.invalid")), chose("b", Some("two")), chose("c", None), ("mail".into(), see(), Some("one@example.invalid".into()))]);
+    assert!(sees("home", "a", "one@example.invalid") && sees("home", "b", "two"));
+    for (subject, who, calendar) in [("home", "a", "two"), ("home", "b", "one@example.invalid"), ("home", "c", "two"), ("home", "mail", "one@example.invalid"), ("work", "a", "one@example.invalid"), ("home", "a", "primary"), ("home", "a", "../one")] {
+        assert!(!sees(subject, who, calendar), "{who} {calendar}");
+    }
+    // the list is for Luna, for a widget that may see a calendar at all
+    assert!(calendars.choices("home", "c", &get).is_ok() && calendars.choices("home", "mail", &get).is_err());
+    let list = Key { account: Account { provider: Provider::Google, service: Service::Calendar, subject: "x".into() }, widget: "w".into(), resource: Resource::Calendars };
+    let mut broker = Broker::default();
+    assert!(broker.connect(list.account.clone(), &[Scope::CalendarList, Scope::CalendarEvents]) && broker.grant(list.clone(), &[Capability::Choose, Capability::View]));
+    assert!(broker.plan(&list, Caller::Widget("w"), Request::ReadCalendars { page: None }).is_none(), "a widget can't ask for it itself");
+    // choosing another one ends the first; taking access away ends both
+    calendars.allow("home", "a", events(), Some("two"));
+    assert!(sees("home", "a", "two") && !sees("home", "a", "one@example.invalid"));
+    calendars.stop("home", "a");
+    assert!(!sees("home", "a", "two") && sees("home", "b", "two") && calendars.choices("home", "a", &get).is_err());
+    for bad in ["primary", "", "a/b", "a?b", "a#b", "..", "https://example.invalid"] {
+        calendars.allow("home", "a", events(), Some(bad));
+        assert!(!sees("home", "a", bad), "{bad}");
+    }
+    // the account no longer allows it, or has gone
+    calendars.connected("home", see(), &[chose("b", Some("two"))]);
+    assert!(!sees("home", "b", "two"));
+    calendars.connected("home", events(), &[chose("b", Some("two"))]);
+    calendars.disconnected("home");
+    assert!(!sees("home", "b", "two"));
+
+    let asked = asked.into_inner().unwrap();
+    let query = |url: &Url| url.query_pairs().into_owned().collect::<std::collections::BTreeMap<_, _>>();
+    let first = asked.iter().find(|u| u.path().ends_with("/events")).unwrap();
+    assert_eq!((first.host_str(), first.path()), (Some("www.googleapis.com"), "/calendar/v3/calendars/one@example.invalid/events"));
+    let q = query(first);
+    assert_eq!((q["timeMin"].as_str(), q["timeMax"].as_str(), q["singleEvents"].as_str(), q["orderBy"].as_str()), ("2026-04-01T10:00:00Z", "2026-05-01T10:00:00Z", "true", "startTime"));
+    assert!(!q["fields"].contains("description") && !q["fields"].contains("attendees") && !q.contains_key("q"));
+    let list = asked.iter().find(|u| u.path().ends_with("/calendarList")).unwrap();
+    assert_eq!(query(list)["minAccessRole"], "owner");
+}
+
+#[test]
+fn a_calendar_list_has_only_your_own_by_name_over_several_answers() {
+    let calendars = agenda::Calendars::default();
+    calendars.connected("home", events(), &[chose("w", None)]);
+    let found = calendars.choices("home", "w", &|url: &Url| {
+        let page = url.query_pairs().find(|(k, _)| k == "pageToken").map(|(_, v)| v.into_owned());
+        Ok(Some(match page.as_deref() {
+            None => json!({ "nextPageToken": "a&fields=x", "items": [
+                { "id": "one@example.invalid", "summary": "Original", "summaryOverride": " Mine\n", "accessRole": "owner" },
+                { "id": "shared", "summary": "Shared", "accessRole": "writer" }, { "id": "gone", "accessRole": "owner", "deleted": true },
+                { "id": "primary", "accessRole": "owner" }, { "id": "a/b", "accessRole": "owner" }, { "accessRole": "owner" }] }),
+            Some("a&fields=x") => json!({ "items": [{ "id": "two", "summary": "\u{202e}", "accessRole": "owner" }] }),
+            other => panic!("{other:?}"),
+        }))
+    }).unwrap();
+    let one = |id: &str, title: &str| agenda::Calendar { id: id.into(), title: title.into() };
+    assert_eq!(found, [one("one@example.invalid", "Mine"), one("two", "Unnamed calendar")]);
+}
+
+#[test]
+fn events_come_as_titles_and_times_only_and_are_bounded() {
+    let calendars = agenda::Calendars::default();
+    calendars.connected("home", events(), &[chose("w", Some("c"))]);
+    let timed = |title: &str, a: &str, b: &str| json!({ "summary": title, "start": { "dateTime": a }, "end": { "dateTime": b },
+        "description": "FAKE_TEXT", "attendees": ["FAKE_TEXT"], "htmlLink": "FAKE_TEXT", "location": "FAKE_TEXT", "id": "FAKE_TEXT" });
+    let (a, b) = ("2026-04-02T10:00:00+02:00", "2026-04-02T11:00:00+02:00");
+    let got = calendars.agenda("home", "w", "c", now(), &|_: &Url| Ok(Some(json!({ "items": [
+        timed("Coffee\n", a, b), { "summary": "Trip", "start": { "date": "2026-04-03" }, "end": { "date": "2026-04-05" } }, timed("", a, a),
+        timed("Backwards", b, a), { "summary": "Mixed", "start": { "date": "2026-04-03" }, "end": { "dateTime": b } },
+        { "summary": "Off", "status": "cancelled", "start": { "dateTime": a }, "end": { "dateTime": b } }, { "summary": "No time" }, timed("Odd", "tomorrow", b)] })))).unwrap();
+    let event = |title: &str, start: &str, end: &str, all_day| agenda::Event { title: title.into(), start: start.into(), end: end.into(), all_day };
+    assert_eq!(got, agenda::Agenda { events: vec![event("Coffee", a, b, false), event("Trip", "2026-04-03", "2026-04-05", true), event("(No title)", a, a, false)], more: false });
+    assert!(!serde_json::to_string(&got.events).unwrap().contains("FAKE_TEXT"));
+
+    // Google goes on and on: Luna doesn't
+    let (asked, empty) = (Mutex::new(0), Mutex::new(0));
+    let many = calendars.agenda("home", "w", "c", now(), &|_: &Url| { *asked.lock().unwrap() += 1; Ok(Some(json!({ "nextPageToken": "x", "items": vec![timed("x", a, b); 60] }))) }).unwrap();
+    assert_eq!((many.events.len(), many.more, *asked.lock().unwrap()), (100, true, 2));
+    let none = calendars.agenda("home", "w", "c", now(), &|_: &Url| { *empty.lock().unwrap() += 1; Ok(Some(json!({ "nextPageToken": "x" }))) }).unwrap();
+    assert!(none.events.is_empty() && none.more && *empty.lock().unwrap() == 5);
+    assert!(calendars.agenda("home", "w", "c", now(), &|_: &Url| Ok(None)).unwrap_err().contains("isn't there any more"));
+}
+
+#[test]
+fn a_calendar_taken_away_while_google_answers_hands_nothing_over() {
+    for again in [false, true] {
+        for page in [0, 1] {
+            let calendars = agenda::Calendars::default();
+            calendars.connected("home", events(), &[chose("w", Some("c"))]);
+            let asked = Mutex::new(0);
+            let got = calendars.agenda("home", "w", "c", now(), &|_: &Url| {
+                let mut n = asked.lock().unwrap();
+                if *n == page {
+                    calendars.stop("home", "w");
+                    if again { calendars.allow("home", "w", events(), Some("c")); }
+                }
+                *n += 1;
+                Ok(Some(if *n == 1 { json!({ "nextPageToken": "x", "items": [] }) } else { json!({ "items": [] }) }))
+            });
+            assert!(got.is_err() && *asked.lock().unwrap() == page + 1, "{again} {page}");
+        }
+    }
 }
 
 fn key(service: Service, account: &str, widget: &str, resource: Resource) -> Key {

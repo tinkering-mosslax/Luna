@@ -129,6 +129,10 @@ The suite reports a pass only if the script exits successfully and ends with
   plain text, exact trusted confirmation, duplicate and unconfirmed sends, Trash,
   reopening changed widget code, and teardown before asking Luna to resume agents.
   It uses a stand-in native service, not real providers or Windows protection.
+- `calendar.js` drives the Google Calendar example the same way, in two time zones: default
+  deny, Luna's own calendar list, a busy agent, one calendar per account, the widget being
+  refused the list and the choice, reading that starts while the page still loads, and
+  teardown when closed while the list is on its way.
 - `approve.js` opens separate real browser pages with mocked Tauri commands. It checks
   that the approval waits for its final side, leaves the transcript alone, answers the
   pinned chat, keeps the original card choices, and cannot close a newly opened Reply.

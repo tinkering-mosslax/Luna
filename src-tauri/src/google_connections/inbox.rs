@@ -5,24 +5,22 @@ use super::{gmail, valid_segment, Account, Broker, Caller, Capability, Key, Prov
 use crate::accounts::permissions::{Can, May};
 use crate::util::plain_text;
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::Url;
 
 const MESSAGES: usize = 25;
-/// Gmail gives one message at a time: this many are asked for side by side.
-const TOGETHER: usize = 5;
 const STOPPED: &str = "This account can't be read here any more.";
 
 /// What each permission for mail is here: its right at the provider, and what may be asked with it.
 fn mail(provider: Provider, may: May) -> (Vec<Scope>, Vec<Capability>) {
     let google = provider == Provider::Google;
-    may.each().map(|p| match p.can {
+    may.each().filter_map(|p| Some(match p.can {
+        Can::CalendarSee => return None, // (see agenda.rs)
         Can::MailSee => (if google { Scope::GmailHeaders } else { Scope::MicrosoftMailBasic }, Capability::View),
         Can::MailOpen => (if google { Scope::GmailRead } else { Scope::MicrosoftMailRead }, Capability::Content),
         Can::MailSend => (if google { Scope::GmailSend } else { Scope::MicrosoftMailSend }, Capability::Send),
         Can::MailDelete => (if google { Scope::GmailModify } else { Scope::MicrosoftMailWrite }, Capability::Trash),
-    }).unzip()
+    })).unzip()
 }
 
 /// One thing you do in a widget. Emails go by the id they have in the list.
@@ -44,6 +42,8 @@ pub(crate) struct Mail {
 
 /// Asks the provider (None: that message is gone meanwhile).
 pub(crate) type Get<'a> = &'a (dyn Fn(&Url) -> Result<Option<Value>, String> + Sync);
+/// The same for several at once, answered in their order.
+pub(crate) type GetAll<'a> = &'a dyn Fn(&[Url]) -> Result<Vec<Option<Value>>, String>;
 
 /// Does what was clicked (with something to send: a change).
 pub(crate) type Do<'a> = &'a dyn Fn(&Url, Option<&Value>) -> Result<Option<Value>, String>;
@@ -101,9 +101,9 @@ impl Readers {
     }
     /// The latest messages, newest first. Nothing is locked while the provider answers, so you
     /// can disconnect at any moment: nothing read before that is handed over then.
-    pub(crate) fn read(&self, provider: Provider, subject: &str, who: &str, get: Get<'_>) -> Result<Vec<Mail>, String> {
+    pub(crate) fn read(&self, provider: Provider, subject: &str, who: &str, previous: &[Mail], get: Get<'_>, all: GetAll<'_>) -> Result<Vec<Mail>, String> {
         let mut got = vec![];
-        read(&self.0, &key(provider, subject, who), get, |_, mail| got = mail)?;
+        read(&self.0, &key(provider, subject, who), previous, get, all, |_, mail| got = mail)?;
         Ok(got)
     }
 }
@@ -116,7 +116,7 @@ fn key(provider: Provider, subject: &str, who: &str) -> Key {
     Key { account: account(provider, subject), widget: who.into(), resource: Resource::Inbox }
 }
 
-pub(super) fn read(broker: &Mutex<Broker>, key: &Key, get: Get<'_>, sink: impl FnOnce(Key, Vec<Mail>)) -> Result<(), String> {
+pub(super) fn read(broker: &Mutex<Broker>, key: &Key, previous: &[Mail], get: Get<'_>, all: GetAll<'_>, sink: impl FnOnce(Key, Vec<Mail>)) -> Result<(), String> {
     let lock = || broker.lock().unwrap_or_else(|e| e.into_inner());
     let ask = |request: Request<'_>| {
         let broker = lock();
@@ -129,45 +129,22 @@ pub(super) fn read(broker: &Mutex<Broker>, key: &Key, get: Get<'_>, sink: impl F
         Provider::Google => {
             let ids: Vec<&str> = found["messages"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str())
                 .filter(|id| valid_segment(id)).take(MESSAGES).collect();
-            let one = |id| -> Result<Option<Mail>, String> {
-                let one = {
-                    let broker = lock();
-                    if !broker.current(&list.0) { return Err(STOPPED.into()); }
-                    broker.plan(key, Caller::Widget(&key.widget), Request::Gmail(gmail::Action::Headers(id)))
-                        .and_then(|plan| broker.dispatch(plan)).ok_or_else(|| STOPPED.to_string())?
-                };
-                Ok(get(&one.0.route.url)?.as_ref().and_then(|m| gmail_message(id, m)))
-            };
-            // Keep the same parallel limit, but a fast request doesn't have to wait
-            // for the slowest request in its group before asking for the next header.
-            let next = AtomicUsize::new(0);
-            let stopped = AtomicBool::new(false);
-            let mut all = std::thread::scope(|s| {
-                let workers: Vec<_> = (0..ids.len().min(TOGETHER)).map(|_| {
-                    let (next, stopped, ids, one) = (&next, &stopped, &ids, &one);
-                    s.spawn(move || -> Result<Vec<(usize, Mail)>, String> {
-                        let mut found = Vec::new();
-                        while !stopped.load(Ordering::Relaxed) {
-                            let i = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(&id) = ids.get(i) else { break };
-                            match one(id) {
-                                Ok(Some(mail)) => found.push((i, mail)),
-                                Ok(None) => {}
-                                Err(e) => { stopped.store(true, Ordering::Relaxed); return Err(e); }
-                            }
-                        }
-                        Ok(found)
-                    })
-                }).collect();
-                let answers: Vec<_> = workers.into_iter().map(|w| {
-                    w.join().unwrap_or_else(|_| Err("Gmail couldn't be read.".into()))
-                }).collect();
-                let mut all = Vec::new();
-                for answer in answers { all.extend(answer?); }
-                Ok::<_, String>(all)
-            })?;
-            all.sort_unstable_by_key(|(index, _)| *index);
-            all.into_iter().map(|(_, mail)| mail).collect()
+            // The new inbox list decides membership and order. The headers and arrival time
+            // belong to a message ID, so only messages we haven't seen need another request.
+            let mut rows: Vec<_> = ids.iter().map(|id| previous.iter().find(|m| m.id == *id).cloned()).collect();
+            let missing: Vec<_> = rows.iter_mut().zip(ids).filter(|(row, _)| row.is_none()).collect();
+            let urls = missing.iter().map(|(_, id)| {
+                let broker = lock();
+                if !broker.current(&list.0) { return Err(STOPPED.into()); }
+                broker.plan(key, Caller::Widget(&key.widget), Request::Gmail(gmail::Action::Headers(id)))
+                    .and_then(|plan| broker.dispatch(plan)).map(|sent| sent.0.route.url).ok_or_else(|| STOPPED.to_string())
+            }).collect::<Result<Vec<_>, String>>()?;
+            // (Gmail gives one message at a time, and each takes a moment: all in one go)
+            let got = if urls.is_empty() { vec![] } else { all(&urls)? };
+            for ((row, id), message) in missing.into_iter().zip(&got) {
+                *row = message.as_ref().and_then(|message| gmail_message(id, message));
+            }
+            rows.into_iter().flatten().collect()
         }
     };
     mail.sort_by_key(|m| std::cmp::Reverse(m.at));

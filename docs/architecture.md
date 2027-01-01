@@ -803,15 +803,16 @@ nothing at first. A widget declares the service actions it needs; the catalogue 
 account's allowed actions and the user's choices for that widget instance and code.
 Sign-in, additional consent, permissions and send outcomes are separate state machines.
 Only Luna's own `chat` WebView invokes the native commands. The Mail widget renders the
-inbox, message and composer. Luna hosts the connection UI, authorizes provider calls
+inbox, message and composer. The Google Calendar widget renders events from the one calendar
+chosen in Luna's own list (`chooseCalendar` in `ui/chat.js`, `google_connections/agenda.rs`). Luna hosts the connection UI, authorizes provider calls
 and confirms the exact send or Trash request herself. She pauses her agents before a
 private response and clears the widget and any confirmation before resuming them.
 See [Accounts](accounts.md) for the rules and limits.
 
 The [Google connections scope](google-connections.md) describes the offline policies
 and request contracts for Calendar, Gmail, Tasks, and Drive. The [Calendar plan](calendar-integration.md)
-covers the separate connection, permission and sync state machines. Apart from email,
-these policies are not connected to the running app. None changes the existing widget
+covers the separate connection, permission and sync state machines. Apart from email and
+reading a chosen calendar, these policies are not connected to the running app. None changes the existing widget
 fetch capability.
 
 ## Verification boundaries

@@ -6340,23 +6340,78 @@
     const actions = actionRow(...w.access.accounts.map((a) => button(`${a.may.length ? "Manage" : "Use"} ${a.email}`, "btn", () => editWidgetAccess(w, a))),
       ...c.services.filter(canAdd).map((provider) => button(`Add ${PROVIDERS[provider]} Account`, w.access.accounts.length ? "btn" : "btn primary",
         () => connectAccount(provider, key, { back: forWidget(w, []).back }))));
-    if (manage) actions.append(button("Back to Widget", "btn", reopenAccountWidget));
+    if (manage) {
+      for (const a of w.access.accounts.filter(seesCalendar)) actions.append(button(`${a.calendar ? "Change" : "Choose"} Calendar for ${a.email}`, "btn", () => void chooseCalendar(w, a)));
+      actions.append(button("Back to Widget", "btn", reopenAccountWidget));
+    }
     actions.classList.add("stack");
     widgetBody.replaceChildren(say(manage ? "Account Access" : `Connect ${name}`, `${w.access.changed ? "This widget changed. Choose access again. " : ""}${c.why || "Choose an account to get started."}`), actions);
     retarget();
   }
 
+  // Opening the widget is asking for what it shows, so that starts at once, while its page loads.
+  // (Only when it can show one thing: with more, its page says what it wants first.)
+  function readAhead(w) {
+    const may = new Set(w.access.accounts.flatMap((a) => a.may));
+    const mail = [...may].some((id) => id.startsWith("mail.")), calendar = w.access.accounts.some((a) => seesCalendar(a) && a.calendar);
+    if (mail === calendar || !privateShowing(w)) return;
+    const op = mail ? "mail" : "calendar", answer = readFor(w, op);
+    answer.catch(() => {}); // (its page hears of it, if it gets to ask)
+    w.ahead = { op, answer };
+  }
+  const PRIVATE_READS = { mail: "widget_mail", calendar: "widget_calendar" };
+  const readFor = (w, op) => privateRead(PRIVATE_READS[op], { widget: askingWidget(w) }, () => privateShowing(w));
+
+  // A widget sees one calendar per account, and you choose it here: the list is Luna's, and the
+  // widget's page isn't there yet (or not any more).
+  const seesCalendar = (a) => a.may.includes("calendar.see");
+  async function chooseCalendar(w, a) {
+    leaveMail();
+    const back = button("Back", "btn", () => { leaveMail(); renderAccountWidget(w, true); });
+    const head = (words) => say("Choose a Calendar", words), page = el("div");
+    widgetBody.replaceChildren(page);
+    const draw = (...parts) => { page.replaceChildren(...parts); retarget(); };
+    const here = () => w === widget && page.isConnected && shown && !closing && widgetPrefs.hidden && !els.widget.hidden;
+    draw(head("Loading your calendars…"), actionRow(back));
+    back.focus({ preventScroll: true });
+    let list;
+    try { list = await privateRead("widget_calendars", { widget: askingWidget(w), id: a.id }, here); }
+    catch (e) {
+      if (here()) draw(head(String(e)), actionRow(back, button("Try Again", "btn primary", () => void chooseCalendar(w, a))));
+      return;
+    }
+    const group = el("div", "group");
+    for (const c of list) {
+      const b = button(c.title, "item item-action", async () => {
+        for (const other of group.children) other.disabled = true;
+        try {
+          await invoke("widget_calendar_use", { widget: askingWidget(w), id: a.id, calendar: c.id });
+          if (here()) await reopenAccountWidget();
+        } catch (e) {
+          showNote(String(e), 6000);
+          for (const other of group.children) other.disabled = false;
+        }
+      });
+      group.append(b);
+    }
+    const name = w.info.name || "This widget";
+    if (list.length) draw(head(`${name} sees titles and times in this one only. It can’t change anything.`), group, actionRow(back));
+    else draw(head(`${a.email} has no calendar of its own.`), actionRow(back));
+    group.firstChild?.focus({ preventScroll: true });
+  }
+
   const privateShowing = (w) => w === widget && w.info.private && w.frame?.isConnected && shown && !closing && widgetPrefs.hidden && !els.widget.hidden;
-  async function widgetMail(w) {
-    if (!privateShowing(w)) throw "Open the widget first.";
+  // Something private is about to be on screen, for as long as `showing`: agents pause meanwhile.
+  async function privateRead(command, args, showing) {
+    if (!showing()) throw "Open the widget first.";
     const before = privateOpen;
     privateOpen = true;
     try {
-      const got = await privateCall("widget_mail", { widget: askingWidget(w) });
-      if (!privateShowing(w) || !privateOpen) throw "The widget is put away.";
+      const got = await privateCall(command, args);
+      if (!showing() || !privateOpen) throw "The widget is put away.";
       return got;
     } catch (e) {
-      if (!before && privateShowing(w)) privateOpen = false;
+      if (!before && showing()) privateOpen = false;
       throw e;
     }
   }
@@ -7055,8 +7110,12 @@
         const a = w.access.accounts.find((a) => a.id === widgetSignInNext.id);
         widgetSignInNext = null;
         if (a) editWidgetAccess(w, a); else renderAccountWidget();
-      } else if (w.access.accounts.some((a) => a.may.length)) renderKind(w, false, panelChanging);
-      else renderAccountWidget();
+      } else if (w.access.accounts.some((a) => seesCalendar(a) && !a.calendar)) {
+        void chooseCalendar(w, w.access.accounts.find((a) => seesCalendar(a) && !a.calendar));
+      } else if (w.access.accounts.some((a) => a.may.length)) {
+        renderKind(w, false, panelChanging);
+        readAhead(w);
+      } else renderAccountWidget();
       sayAccountsNote();
     } else if (info.widget.kind === "kind" && info.connect && info.connect.way !== "site") {
       connectScreen(info);
@@ -7242,7 +7301,11 @@
     if (!w || !m || m.luna !== 1) return;
     if (w.info.private) {
       const reply = (p) => p.then((value) => tellKind(w, { re: m.id, value }), (err) => tellKind(w, { re: m.id, error: String(err) }));
-      if (m.op === "mail") return void reply(widgetMail(w));
+      if (Object.hasOwn(PRIVATE_READS, m.op)) {
+        const ahead = w.ahead;
+        w.ahead = null;
+        return void reply(ahead?.op === m.op ? ahead.answer : readFor(w, m.op));
+      }
       if (m.op === "mail-open" || m.op === "mail-action") {
         if (!privateShowing(w) || !privateOpen || !navigator.userActivation?.isActive) {
           return tellKind(w, { re: m.id, error: "Choose the email or action in the open widget first." });
