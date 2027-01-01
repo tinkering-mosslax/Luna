@@ -31,10 +31,10 @@ They are not a way into anyone's account: signing in still needs the person. The
 
 Choose **External**, not **Personal**, for a Luna registration that anyone besides the creator must use. Google returns `client_user_mismatch` when another account tries a Personal-mode client. A Personal project cannot be converted to External: use a separate project, not just a new client in the old project. See [Google's setup guide](https://support.google.com/cloud/answer/15544987).
 
-1. In [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com), choose or make an External project for Luna and enable the **Gmail API**.
+1. In [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com), choose or make an External project for Luna and enable the **Gmail API** and the [**Google Calendar API**](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com).
 2. Under [Branding](https://console.cloud.google.com/auth/branding), name the app and give a support address.
-3. Under [Audience](https://console.cloud.google.com/auth/audience), choose **External**, then **Publish app**, so the status is **In production**. For a project in **Testing**, Google applies its seven-day refresh-token expiry to Gmail access. The identity-only exception does not cover Gmail permissions.
-4. Under [Data Access](https://console.cloud.google.com/auth/scopes), add `openid`, `userinfo.email`, `gmail.metadata`, `gmail.readonly`, `gmail.send` and `gmail.modify`. Luna asks each person only for what they turn on. Without any Gmail right, there is no warning and no seven-day limit.
+3. Under [Audience](https://console.cloud.google.com/auth/audience), choose **External**, then **Publish app**, so the status is **In production**. For a project in **Testing**, Google applies its seven-day refresh-token expiry to Gmail access. The identity-only exception does not cover Gmail or Calendar permissions.
+4. Under [Data Access](https://console.cloud.google.com/auth/scopes), add `openid`, `userinfo.email`, `gmail.metadata`, `gmail.readonly`, `gmail.send`, `gmail.modify`, `calendar.events.owned.readonly` and `calendar.calendarlist.readonly`. Luna asks each person only for what they turn on. Without any Gmail or Calendar right, there is no warning and no seven-day limit.
 5. Under [Clients](https://console.cloud.google.com/auth/clients), create a **Desktop app** client and download its file.
 
 Until Google has [verified](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) Luna, people see a warning that the app isn't verified, and at most 100 people can connect over the project's lifetime.

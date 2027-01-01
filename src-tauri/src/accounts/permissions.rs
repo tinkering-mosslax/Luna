@@ -14,6 +14,7 @@ pub(crate) enum Can {
     MailOpen,
     MailSend,
     MailDelete,
+    CalendarSee,
 }
 
 pub(crate) struct Permission {
@@ -28,33 +29,43 @@ pub(crate) struct Permission {
     pub(crate) needs: Option<Can>,
     /// The rights that cover it, at each provider that has such a thing: the narrowest first.
     rights: &'static [(Provider, &'static [&'static str])],
+    /// Asked for as well, wherever it has one of those.
+    with: &'static [&'static str],
 }
 
 const GMAIL_LIST: &str = "https://www.googleapis.com/auth/gmail.metadata";
 const GMAIL_READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const GMAIL_CHANGE: &str = "https://www.googleapis.com/auth/gmail.modify";
+const CALENDAR_EVENTS: &str = "https://www.googleapis.com/auth/calendar.events.owned.readonly";
+/// (only their names, for you to choose one from)
+const CALENDAR_LIST: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 
 pub(crate) const ALL: &[Permission] = &[
     Permission {
         can: Can::MailSee, id: "mail.see", service: "Email", name: "See your inbox",
         words: "Who wrote, the subject and when", needs: None,
-        rights: &[(Provider::Google, &[GMAIL_LIST, GMAIL_READ, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadBasic", "Mail.Read", "Mail.ReadWrite"])],
+        rights: &[(Provider::Google, &[GMAIL_LIST, GMAIL_READ, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadBasic", "Mail.Read", "Mail.ReadWrite"])], with: &[],
     },
     Permission {
         can: Can::MailOpen, id: "mail.open", service: "Email", name: "Open emails",
         words: "Read the text of an email you click", needs: Some(Can::MailSee),
-        rights: &[(Provider::Google, &[GMAIL_READ, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.Read", "Mail.ReadWrite"])],
+        rights: &[(Provider::Google, &[GMAIL_READ, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.Read", "Mail.ReadWrite"])], with: &[],
     },
     Permission {
         can: Can::MailSend, id: "mail.send", service: "Email", name: "Send emails",
         words: "Luna shows you each one first", needs: None,
-        rights: &[(Provider::Google, &[GMAIL_SEND, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.Send"])],
+        rights: &[(Provider::Google, &[GMAIL_SEND, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.Send"])], with: &[],
     },
     Permission {
         can: Can::MailDelete, id: "mail.delete", service: "Email", name: "Delete emails",
         words: "To the trash. Luna asks you each time", needs: Some(Can::MailSee),
-        rights: &[(Provider::Google, &[GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadWrite"])],
+        rights: &[(Provider::Google, &[GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadWrite"])], with: &[],
+    },
+    Permission {
+        can: Can::CalendarSee, id: "calendar.see", service: "Calendar", name: "See your events",
+        words: "Titles and times in one calendar you choose", needs: None,
+        rights: &[(Provider::Google, &[CALENDAR_EVENTS])], with: &[CALENDAR_LIST],
     },
 ];
 
@@ -65,6 +76,9 @@ impl Permission {
             Some((_, rights)) => *rights,
             None => &[],
         }
+    }
+    fn covered(&self, provider: Provider, given: &[&str]) -> bool {
+        self.rights(provider).iter().any(|r| given.contains(r)) && self.with.iter().all(|r| given.contains(r))
     }
 }
 
@@ -102,25 +116,28 @@ impl May {
     /// beside its narrowest right, Gmail gives no emails at all.
     pub(crate) fn rights(self, provider: Provider) -> Vec<&'static str> {
         let mut ask: Vec<&'static str> = vec![];
-        for right in self.each().filter_map(|p| p.rights(provider).first()) {
-            if !ask.contains(right) { ask.push(*right); }
+        for p in self.each() {
+            let Some(first) = p.rights(provider).first() else { continue };
+            for right in std::iter::once(first).chain(p.with) {
+                if !ask.contains(right) { ask.push(*right); }
+            }
         }
         for right in ask.clone() {
             let others: Vec<_> = ask.iter().copied().filter(|r| *r != right).collect();
-            if self.each().all(|p| p.rights(provider).iter().any(|r| others.contains(r))) { ask = others; }
+            if self.each().all(|p| p.covered(provider, &others)) { ask = others; }
         }
         ask
     }
 
     /// Everything these rights could be used for.
     pub(crate) fn from_rights(provider: Provider, given: &[&str]) -> Self {
-        ALL.iter().filter(|p| p.rights(provider).iter().any(|r| given.contains(r))).fold(Self::default(), |may, p| may.and(p.can))
+        ALL.iter().filter(|p| p.covered(provider, given)).fold(Self::default(), |may, p| may.and(p.can))
     }
 }
 
 /// Is it a right Luna ever asks for?
 pub(crate) fn known(provider: Provider, right: &str) -> bool {
-    ALL.iter().any(|p| p.rights(provider).contains(&right))
+    ALL.iter().any(|p| { let theirs = p.rights(provider); theirs.contains(&right) || (!theirs.is_empty() && p.with.contains(&right)) })
 }
 
 /// For Settings: every switch there is, and where.
@@ -161,6 +178,13 @@ mod tests {
         assert_eq!(ask(&[MailOpen], Provider::Microsoft), ["Mail.Read"]);
         assert_eq!(ask(&[MailOpen, MailSend, MailDelete], Provider::Microsoft), ["Mail.Send", "Mail.ReadWrite"]);
         assert!(!May::from_rights(Provider::Microsoft, &["Mail.ReadWrite"]).has(MailSend));
+        // a calendar takes both of its rights; neither is any use for mail, nor the other way round
+        assert_eq!(ask(&[CalendarSee], Provider::Google), [CALENDAR_EVENTS, CALENDAR_LIST]);
+        assert_eq!(ask(&[MailSee, CalendarSee], Provider::Google), [GMAIL_LIST, CALENDAR_EVENTS, CALENDAR_LIST]);
+        assert!(May::from_rights(Provider::Google, &[CALENDAR_EVENTS]).none() && May::from_rights(Provider::Google, &[CALENDAR_LIST]).none());
+        assert!(!May::from_rights(Provider::Google, &[GMAIL_CHANGE]).has(CalendarSee));
+        assert!(known(Provider::Google, CALENDAR_LIST) && !known(Provider::Microsoft, CALENDAR_LIST));
+        assert!(ask(&[CalendarSee], Provider::Microsoft).is_empty());
     }
 
     #[test]

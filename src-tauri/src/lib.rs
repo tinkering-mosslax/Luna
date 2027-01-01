@@ -371,6 +371,7 @@ fn menu_action(app: &AppHandle, action: cat_native::MenuAction) {
             widget_menu::prewarm(app);
             warm_site_pages(app);
             preload_widget(app);
+            accounts::page::get_ready();
             let _ = app.emit_to("chat", "library-preload", ());
         }
         NewWidget => {
@@ -1383,6 +1384,9 @@ pub fn run() {
             accounts::page::accounts_permit,
             accounts::widgets::accounts_widget,
             accounts::widgets::accounts_widget_use,
+            accounts::widgets::widget_calendars,
+            accounts::widgets::widget_calendar_use,
+            accounts::widgets::widget_calendar,
             accounts::widgets::widget_mail,
             accounts::widgets::widget_mail_open,
             accounts::widgets::widget_mail_ask,
@@ -1473,7 +1477,7 @@ mod permission_tests {
             let other = [granted, remote, worker, approval, popup, authoring].iter().any(|scope| scope.contains(&perm));
             let (build_only, mine_only) = (chat_build.contains(&perm), accounts.contains(&perm));
             assert!(other || build_only || mine_only, "{c} isn't granted");
-            assert_eq!(c.contains("account") || c.starts_with("widget_mail"), mine_only, "{c}");
+            assert_eq!(c.contains("account") || c.starts_with("widget_mail") || c.starts_with("widget_calendar"), mine_only, "{c}");
             if mine_only { assert!(!other && !build_only, "{c} isn't exclusive to Luna's own bubble"); }
             assert_eq!(["chat_build_automation", "show_last_build"].contains(c), build_only);
             if build_only { assert!(!other, "{c} isn't exclusive to Main Chat"); }

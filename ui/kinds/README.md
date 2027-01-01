@@ -153,7 +153,9 @@ List the providers and exact permission IDs the widget will ask for. For example
 
 Luna shows the account and permission picker before it loads your page. A code update or
 Customize asks again. The [Mail widget example](../../examples/mail-widget/) also requests
-`mail.send` and `mail.delete`. Other service IDs will require a separate integration.
+`mail.send` and `mail.delete`. `calendar.see` (Google only) shows events from one calendar,
+which the person chooses in Luna's own list; see the [Google Calendar example](../../examples/google-calendar/).
+Other service IDs will require a separate integration.
 
 - `await luna.mail()` returns `{ accounts, mail, problems }`. Accounts are
   `{ id, email, service, can }`, where `can` lists the enabled IDs. The list is newest first:
@@ -167,6 +169,11 @@ Customize asks again. The [Mail widget example](../../examples/mail-widget/) als
   original message ID and Luna resolves the actual destination. The result is
   `{ state, why }`, with `applied`, `cancelled`, `failed` or `unknown`. On unknown send,
   keep the draft and tell the user to check Sent. Luna will require confirmation of that check.
+- `await luna.calendar()` returns `{ accounts, events, more, problems }` for the next 30 days.
+  Accounts are `{ id, email, service, calendar }`, where `calendar` is the chosen one's name.
+  Events are `{ account, title, start, end, allDay }`, in order within each account. Timed
+  events have ISO times with an offset. All-day events have dates (`2026-04-03`): read them as
+  local days, and `end` is the day after the last. `more` says Google has others. It's read-only.
 - Drafts and authoring previews have no live account access. Use an independent fake service in tests.
   Account widgets can't declare `network`, `site`, or `background`; their bridge only
   accepts account actions and basic rendering messages. See [Accounts](../../docs/accounts.md).

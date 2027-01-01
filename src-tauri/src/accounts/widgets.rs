@@ -15,7 +15,7 @@
 use super::change::{Outcome, State as Change};
 use super::permissions::{Can, May};
 use super::{letter, mail, new_id};
-use crate::google_connections::inbox::Act;
+use crate::google_connections::{agenda::{Calendar, Part}, inbox::Act};
 use super::{page::{accounts, lock, own, privately, work}, vault::Sealed};
 use crate::{kinds, SharedAgent};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,9 @@ pub(super) struct Grant {
     pub(super) code: String,
     pub(super) connection: String,
     pub(super) may: May,
+    /// The one it may see, once you chose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) calendar: Option<Calendar>,
 }
 
 impl Grant {
@@ -56,8 +59,11 @@ fn reader(kind: &str, target: &str, code: &str) -> String { format!("widget\n{ki
 /// `now`, with `who.may` for one account (nothing: it's not used). What was chosen for other code
 /// of the widget goes.
 pub(super) fn chosen(now: &[Grant], who: &Asking, connection: &str) -> Vec<Grant> {
+    // (the calendar you chose stays, for as long as it may see one)
+    let calendar = now.iter().find(|g| g.is(who) && g.code == who.code && g.connection == connection)
+        .and_then(|g| g.calendar.clone()).filter(|_| who.may.has(Can::CalendarSee));
     let mut next: Vec<Grant> = now.iter().filter(|g| !g.is(who) || (g.code == who.code && g.connection != connection)).cloned().collect();
-    if !who.may.none() { next.push(Grant { kind: who.kind.clone(), target: who.target.clone(), code: who.code.clone(), connection: connection.into(), may: who.may }); }
+    if !who.may.none() { next.push(Grant { kind: who.kind.clone(), target: who.target.clone(), code: who.code.clone(), connection: connection.into(), may: who.may, calendar }); }
     next
 }
 
@@ -87,6 +93,10 @@ pub(super) fn readers_of(connection: &str) -> Vec<(String, May)> {
     kept().iter().filter(|g| g.connection == connection).map(|g| (g.reader(), g.may)).collect()
 }
 
+pub(super) fn calendars_of(connection: &str) -> Vec<Part> {
+    kept().iter().filter(|g| g.connection == connection).map(|g| (g.reader(), g.may, g.calendar.as_ref().map(|c| c.id.clone()))).collect()
+}
+
 /// The widgets that use an account, to show beside it.
 pub(super) fn of(connection: &str) -> Vec<Value> {
     kept().iter().filter(|g| g.connection == connection).map(|g| json!({ "kind": g.kind, "target": g.target })).collect()
@@ -113,7 +123,10 @@ pub(crate) fn forget(gone: Vec<(String, String)>) {
 fn stop(g: &Grant) {
     let all = accounts();
     let Ok(this) = all.find(&g.connection) else { return };
-    if let Some(account) = this.account() { all.readers.stop(this.provider, &account.id, &g.reader()); }
+    if let Some(account) = this.account() {
+        all.readers.stop(this.provider, &account.id, &g.reader());
+        if this.provider == super::Provider::Google { all.calendars.stop(&account.id, &g.reader()); }
+    }
 }
 
 /// The widget as installed, if its bubble is on Luna and it asks for your accounts.
@@ -121,6 +134,16 @@ fn wanting(app: &AppHandle, kind: &str, target: &str) -> R<()> {
     crate::widget_host::kept_file(app, kind, target)?;
     let manifest = kinds::find(kind).ok_or("That widget isn't installed.")?;
     if kinds::uses_accounts(&manifest) { Ok(()) } else { Err("This widget doesn't ask for your accounts.".into()) }
+}
+
+/// A slow answer is noted in Luna's log: how long, and where it went. Nothing of what was read.
+fn noted<T>(what: &str, agent: &SharedAgent, read: impl FnOnce() -> R<T>) -> R<T> {
+    let started = std::time::Instant::now();
+    let mut paused = started;
+    let result = privately(agent, || { paused = std::time::Instant::now(); read() });
+    let (all, pausing) = (started.elapsed().as_millis(), (paused - started).as_millis());
+    if all >= 700 { crate::util::log(&format!("slow widget read: {what} took {all} ms (pausing agents {pausing} ms, sign-in and provider {} ms)", all - pausing.min(all))); }
+    result
 }
 
 fn asks(kind: &str) -> kinds::KindConnect { kinds::find(kind).and_then(|k| k.connect).unwrap_or_default() }
@@ -160,16 +183,25 @@ pub(super) fn allow(app: &AppHandle, who: &Asking, connection: &str) -> R<()> {
     let this = accounts().find(connection)?;
     let who = &Asking { may: part(app, who, this.provider)?, ..who.clone() };
     if !who.may.within(this.may()) { return Err("This account doesn't allow that yet.".into()); }
-    keep(|now| chosen(now, who, connection))?;
+    let kept = keep(|now| chosen(now, who, connection))?;
     if let Some(account) = this.account() {
-        accounts().readers.allow(this.provider, &account.id, &reader(&who.kind, &who.target, &who.code), who.may);
+        let reader = reader(&who.kind, &who.target, &who.code);
+        accounts().readers.allow(this.provider, &account.id, &reader, who.may);
+        if this.provider == super::Provider::Google {
+            let calendar = kept.iter().find(|g| g.is(who) && g.connection == connection).and_then(|g| g.calendar.as_ref());
+            accounts().calendars.allow(&account.id, &reader, who.may, calendar.map(|c| c.id.as_str()));
+        }
     }
     Ok(())
 }
 
+fn now(who: &Asking, this: &super::SignIn) -> Option<Grant> {
+    kept().into_iter().find(|g| g.is(who) && g.code == who.code && g.connection == this.id)
+}
+
 /// What a widget may do with an account now: its part, within what the account allows.
 fn now_may(who: &Asking, this: &super::SignIn) -> May {
-    kept().iter().find(|g| g.is(who) && g.code == who.code && g.connection == this.id).map(|g| g.may).unwrap_or_default().both(this.may())
+    now(who, this).map(|g| g.may).unwrap_or_default().both(this.may())
 }
 
 /// For Luna's page around a widget: what it asks for, and what you allow it with each account
@@ -182,7 +214,8 @@ pub(crate) async fn accounts_widget(window: WebviewWindow, app: AppHandle, kind:
         let asks = asks(&kind).services;
         let who = Asking { code: code(&kind)?, kind, target, may: May::default() };
         let list: Vec<_> = accounts().all().iter().filter(|s| asks.iter().any(|a| a == s.provider.id()))
-            .filter_map(|s| Some(json!({ "id": s.id, "provider": s.provider.id(), "email": s.account()?.email, "may": now_may(&who, s) }))).collect();
+            .filter_map(|s| Some(json!({ "id": s.id, "provider": s.provider.id(), "email": s.account()?.email, "may": now_may(&who, s),
+                "calendar": now(&who, s).and_then(|g| g.calendar).map(|c| c.title) }))).collect();
         // (chosen before, for other code: said, so asking again makes sense)
         let changed = kept().iter().any(|g| g.is(&who) && g.code != who.code);
         Ok(json!({ "code": who.code, "accounts": list, "changed": changed }))
@@ -197,7 +230,7 @@ pub(crate) async fn accounts_widget_use(window: WebviewWindow, app: AppHandle, w
         if !widget.may.none() { return allow(&app, &widget, &id); }
         wanting(&app, &widget.kind, &widget.target)?;
         same_code(&widget)?;
-        stop(&Grant { kind: widget.kind.clone(), target: widget.target.clone(), code: widget.code.clone(), connection: id.clone(), may: May::default() });
+        stop(&Grant { kind: widget.kind.clone(), target: widget.target.clone(), code: widget.code.clone(), connection: id.clone(), may: May::default(), calendar: None });
         keep(|now| chosen(now, &widget, &id)).map(|_| ())
     }).await
 }
@@ -211,12 +244,74 @@ pub(crate) async fn widget_mail(window: WebviewWindow, app: AppHandle, agent: St
         wanting(&app, &widget.kind, &widget.target)?;
         same_code(&widget)?;
         let all = accounts();
-        let mine: Vec<_> = all.all().into_iter().map(|s| (now_may(&widget, &s), s)).filter(|(may, _)| !may.none()).collect();
+        let mine: Vec<_> = all.all().into_iter().map(|s| (now_may(&widget, &s), s)).filter(|(may, _)| may.each().any(|p| p.can != Can::CalendarSee)).collect();
         if mine.is_empty() { return Err("Choose an account for this widget first.".into()); }
-        privately(&agent, || {
+        noted("mail", &agent, || {
             let seen: Vec<_> = mine.iter().filter(|(may, _)| may.has(Can::MailSee)).map(|(_, s)| s.clone()).collect();
             let mut answer = all.mail_of(&seen, &reader(&widget.kind, &widget.target, &widget.code));
             answer["accounts"] = mine.iter().filter_map(|(may, s)| Some(json!({ "id": s.id, "email": s.account()?.email, "service": s.provider.id(), "can": may }))).collect();
+            Ok(answer)
+        })
+    }).await
+}
+
+/// Your calendars in one account, for Luna's own list to choose one from. The widget never gets it.
+#[tauri::command]
+pub(crate) async fn widget_calendars(window: WebviewWindow, app: AppHandle, agent: State<'_, SharedAgent>, widget: Asking, id: String) -> R<Vec<Calendar>> {
+    own(window.label())?;
+    let agent = agent.inner().clone();
+    work(move || {
+        wanting(&app, &widget.kind, &widget.target)?;
+        same_code(&widget)?;
+        let this = accounts().find(&id)?;
+        if !now_may(&widget, &this).has(Can::CalendarSee) { return Err("This widget may not see your events with this account.".into()); }
+        privately(&agent, || accounts().calendars(&this, &reader(&widget.kind, &widget.target, &widget.code)))
+    }).await
+}
+
+/// The one a widget may see from now on, of those Luna just listed.
+#[tauri::command]
+pub(crate) async fn widget_calendar_use(window: WebviewWindow, app: AppHandle, widget: Asking, id: String, calendar: String) -> R<()> {
+    own(window.label())?;
+    work(move || {
+        wanting(&app, &widget.kind, &widget.target)?;
+        same_code(&widget)?;
+        let all = accounts();
+        let this = all.find(&id)?;
+        if !now_may(&widget, &this).has(Can::CalendarSee) { return Err("This widget may not see your events with this account.".into()); }
+        let calendar = all.choice(&id, &calendar).ok_or("Choose a calendar from the list again.")?;
+        let mut may = None;
+        keep(|now| now.iter().cloned().map(|mut g| {
+            if g.is(&widget) && g.code == widget.code && g.connection == id {
+                may = Some(g.may);
+                g.calendar = Some(calendar.clone());
+            }
+            g
+        }).collect())?;
+        // (its access was taken away in this very moment)
+        let may = may.ok_or("This widget may not see your events with this account.")?.both(this.may());
+        let account = this.account().ok_or("That account isn't connected any more.")?;
+        all.calendars.allow(&account.id, &reader(&widget.kind, &widget.target, &widget.code), may, Some(&calendar.id));
+        Ok(())
+    }).await
+}
+
+/// What's coming up in the calendar you chose in each account it may see.
+#[tauri::command]
+pub(crate) async fn widget_calendar(window: WebviewWindow, app: AppHandle, agent: State<'_, SharedAgent>, widget: Asking) -> R<Value> {
+    own(window.label())?;
+    let agent = agent.inner().clone();
+    work(move || {
+        wanting(&app, &widget.kind, &widget.target)?;
+        same_code(&widget)?;
+        let all = accounts();
+        let mine: Vec<_> = all.all().into_iter().filter(|s| now_may(&widget, s).has(Can::CalendarSee))
+            .filter_map(|s| { let calendar = now(&widget, &s)?.calendar?; Some((s, calendar)) }).collect();
+        if mine.is_empty() { return Err("Choose a calendar for this widget first.".into()); }
+        noted("calendar", &agent, || {
+            let some: Vec<_> = mine.iter().map(|(s, c)| (s.clone(), c.id.clone())).collect();
+            let mut answer = all.agenda_of(&some, &reader(&widget.kind, &widget.target, &widget.code));
+            answer["accounts"] = mine.iter().filter_map(|(s, c)| Some(json!({ "id": s.id, "email": s.account()?.email, "service": s.provider.id(), "calendar": c.title }))).collect();
             Ok(answer)
         })
     }).await

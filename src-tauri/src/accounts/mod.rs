@@ -14,6 +14,8 @@ pub(crate) mod page;
 pub(crate) mod permissions;
 mod proof;
 mod provider;
+#[cfg(all(windows, not(test)))]
+mod tab;
 #[cfg(test)]
 mod tests;
 mod vault;
@@ -30,6 +32,8 @@ use std::time::{Duration, Instant};
 const SIGN_IN_AGAIN: &str = "This sign-in has ended. Sign in again.";
 /// How long the browser page may stay unanswered.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// How long to wait for a renewal that's under way.
+const RENEWING: Duration = Duration::from_secs(20);
 
 /// Something that must never be shown, logged or saved as it is.
 #[derive(Clone, PartialEq, Eq)]
@@ -349,8 +353,15 @@ impl SignIn {
 
     /// What a read needs, renewed when it's about to run out. For Luna's own reads only.
     fn access(&self) -> Result<Secret, String> {
+        // (being renewed already, as when you point at Luna: that one will do)
+        let until = Instant::now() + RENEWING;
         let (attempt, saved) = {
             let mut g = self.lock();
+            while matches!(g.connection.state(), State::Refreshing { .. }) && Instant::now() < until {
+                drop(g);
+                std::thread::sleep(Duration::from_millis(20));
+                g = self.lock();
+            }
             if g.connection.ready_session().is_none() {
                 return Err(match g.connection.state() {
                     State::Refreshing { .. } => "This account is still being contacted. Try again in a moment.",

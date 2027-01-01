@@ -21,6 +21,9 @@
 //   await luna.mailOpen(account, id)  open a listed message, from a click
 //   await luna.mailSend(letter)       ask Luna to confirm a send: { account, to, subject, text, answers? }
 //   await luna.mailTrash(account, id) ask Luna to confirm moving an email to Trash
+//   await luna.calendar()      what's coming up in the Google calendar you chose for each account:
+//                              { accounts: [{ id, email, service, calendar }],
+//                              events: [{ account, title, start, end, allDay }], more, problems }
 //   luna.openLink(url)         open an http(s) page in your browser, from a click
 //   luna.open()                open the website or app this widget was made for, from a click
 //   luna.reportError(message)  note something that went wrong (Settings shows the last one)
@@ -228,6 +231,7 @@
         url: r.url, text: r.body, json: () => JSON.parse(r.body) });
     },
     mail: () => ask("mail"),
+    calendar: () => ask("calendar"),
     mailOpen: (account, id) => ask("mail-open", { account, id }),
     mailSend: ({ account, to, subject, text, answers }) => ask("mail-action", { do: "send", account, to, subject, text, answers }),
     mailTrash: (account, id) => ask("mail-action", { do: "delete", account, id }),

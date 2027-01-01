@@ -1,0 +1,15 @@
+{
+  "name": "Google Calendar",
+  "about": "See what’s coming up in a Google calendar you choose.",
+  "file": "Google Calendar.txt",
+  "version": 1,
+  "connect": {
+    "services": [
+      "google"
+    ],
+    "uses": [
+      "calendar.see"
+    ],
+    "why": "Choose an account, then the one calendar to show here."
+  }
+}
