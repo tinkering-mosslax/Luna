@@ -1657,6 +1657,29 @@ impl Agent {
         g.leave();
     }
 
+    /// Before something private is shown: end every quiet agent (its chat carries on with your next
+    /// message). One that's busy is left alone, and nothing private is shown.
+    pub(crate) fn rest_for_private_view(&self) -> Result<(), String> {
+        let mut g = lock(&self.inner);
+        if g.build_running.is_some() || g.chats.values().any(|c| c.busy || c.compacting || c.waiting_for_you() || !c.waiting.is_empty()) {
+            return Err("An agent is still working or waiting for you. Try again when it's done.".into());
+        }
+        let running: Vec<u64> = g.chats.iter().filter(|(_, c)| c.proc.is_some()).map(|(&id, _)| id).collect();
+        // Only these two can pick a conversation up again.
+        if let Some(c) = running.iter().map(|id| &g.chats[id]).find(|c| !matches!(proto_of(&g.cfg, &c.sel.agent), Proto::Pi | Proto::Claude)) {
+            return Err(format!("{} can't be paused. Remove its chat from Open chats, then try again.", g.cfg.spoken_name(&c.sel.agent)));
+        }
+        for id in running {
+            if g.enter(Some(id)) {
+                note_own_write(&mut g);
+                self.stop_proc(&mut g);
+                self.emit_status(&g);
+            }
+        }
+        g.leave();
+        Ok(())
+    }
+
     /// Run the fixed local build outside the agent, reporting back only to this transcript.
     #[cfg(all(windows, feature = "local-build"))]
     pub(crate) fn build_luna_from_chat(&self, chat: Option<u64>, request: &str) -> Result<bool, String> {
@@ -1838,6 +1861,11 @@ impl Agent {
         if crate::luna_build::active() {
             g.leave();
             return Err(crate::luna_build::CHAT_PAUSED.into());
+        }
+        #[cfg(all(windows, feature = "local-build"))]
+        if let Err(e) = crate::write_scope::check_private_view() {
+            g.leave();
+            return Err(e);
         }
         let result = self.send_here(&mut g, text, files);
         g.leave();
@@ -3048,6 +3076,31 @@ mod own_write_tests {
 #[cfg(test)]
 mod outbox_tests {
     use super::*;
+
+    #[test]
+    fn private_things_never_interrupt_an_agent_at_work() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let (generation, other) = {
+            let mut g = lock(&a.inner);
+            let other = g.next_chat;
+            let mut background = Chat::new(g.sel.clone());
+            background.busy = true;
+            g.chats.insert(other, background);
+            g.busy = true;
+            (g.generation, other)
+        };
+        assert!(a.rest_for_private_view().unwrap_err().contains("still working"));
+        lock(&a.inner).busy = false;
+        assert!(a.rest_for_private_view().is_err(), "nor beside work in another chat");
+        {
+            let mut g = lock(&a.inner);
+            assert!(g.chats[&other].busy);
+            assert_eq!(g.generation, generation);
+            g.chats.get_mut(&other).unwrap().busy = false;
+        }
+        assert!(a.rest_for_private_view().is_ok());
+    }
 
     #[test]
     fn completion_carries_its_chat_and_only_the_current_turns_teaser() {

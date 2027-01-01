@@ -18,4 +18,8 @@ Luna pauses tracked agent launches before running its fixed build recipe on a ch
 
 Your approval covers one exact recipe. When a new Luna version changes it, **Automatic builds** is off until you turn it on again.
 
+**Registration files:** Do not place real OAuth registration inputs in a worktree
+built this way; Git ignore rules do not exclude them from its saved source snapshot.
+For an isolated Google test, follow the [preview launch instructions](../src-tauri/registration/README.md#isolated-google-preview) instead.
+
 **Trust boundary:** This authorizes project code to run with your usual local WSL development permissions. Cargo's offline flag does not sandbox build scripts or tests. An agent does not receive a new shell command, a WSL grant, or a way to choose an arbitrary build path. This gate counts only tracked Luna agents, not other independently launched programs.

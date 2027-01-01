@@ -117,7 +117,7 @@ function draw() {
     out.push(`<text x="${f.x + 14}" y="${f.y + 21}" font-size="14" font-weight="700" fill="${INK}">${esc(b.title)}</text>`);
     b.lines.forEach((line, i) => out.push(`<text x="${f.x + 14}" y="${f.y + 21 + (i + 1) * LINE_H}" font-size="12" fill="${MUTED}">${esc(line)}</text>`));
   }
-  out.push(`<text x="30" y="804" font-size="12" fill="${MUTED}">Offline tests only: calendar/ and google_connections/ model Google Calendar, Gmail, Tasks and Drive; no live routes.</text>`);
+  out.push(`<text x="30" y="804" font-size="12" fill="${MUTED}">accounts/: Luna owns sign-in, per-widget grants, confirmations and provider calls; Mail owns the inbox and editor. Calendar, Tasks and Drive are offline designs.</text>`);
   out.push('</svg>');
   return out.join('\n') + '\n';
 }

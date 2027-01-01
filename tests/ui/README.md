@@ -123,6 +123,12 @@ The suite reports a pass only if the script exits successfully and ends with
   with their chat and that Settings does not report a transcript as read. It delays a Reply request to check that a newer showing can open the same
   target without waiting and that a late older showing is ignored. It simulates
   native open requests rather than clicking the Win32 pill.
+- `accounts.js` drives the Mail example through Luna's widget bridge in both themes:
+  identity-only sign-in before showing the permission picker, default-deny grants,
+  independent account choices, a synthetic Calendar permission,
+  plain text, exact trusted confirmation, duplicate and unconfirmed sends, Trash,
+  reopening changed widget code, and teardown before asking Luna to resume agents.
+  It uses a stand-in native service, not real providers or Windows protection.
 - `approve.js` opens separate real browser pages with mocked Tauri commands. It checks
   that the approval waits for its final side, leaves the transcript alone, answers the
   pinned chat, keeps the original card choices, and cannot close a newly opened Reply.
@@ -144,6 +150,7 @@ The suite reports a pass only if the script exits successfully and ends with
   centering, a shared centre (no sideways step) for dots, labels and previews in every
   changeover frame, pointer coverage and space for both labels during the native changeover;
   actual Windows hover, timing feel and announcement clicks still need a desktop check.
+- `widget-file-poll.js` verifies that a slow kept-file check doesn't overlap another check, that a changed file reaches the visible widget, and that fileless site and private widgets don't check or pre-read a file.
 - `site-widget.js` uses a synthetic package to exercise Luna's site-consent screen,
   scoped state and actions, optional header Account placement and routing, options,
   fit sizing, the full-page handoff, and installation for an existing migrated bubble.

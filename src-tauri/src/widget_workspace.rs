@@ -399,7 +399,7 @@ fn hashes(files: &Files) -> BTreeMap<String, String> {
 }
 
 /// Every page file in `dir` (not `bubble.json`), refusing what couldn't be installed.
-fn read_files(dir: &Path) -> Result<Files, String> {
+pub(crate) fn read_files(dir: &Path) -> Result<Files, String> {
     let mut files = Vec::new();
     let mut total = 0u64;
     let mut stack = vec![(dir.to_path_buf(), String::new())];

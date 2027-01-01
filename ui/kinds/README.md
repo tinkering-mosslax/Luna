@@ -77,7 +77,7 @@ When developing or packing a widget separately, you are adding or changing one b
   Luna's head (see [Messages over Luna's head](#messages-over-lunas-head)).
 - `preload` (optional): `true` to let Luna load the page out of sight before its bubble
   is chosen (when her bubble is first prepared and each time her menu comes out), so it
-  opens with its content drawn. Its file is read while the page loads. The page must call
+  opens with its content drawn. If it keeps a file, Luna reads it while the page loads. The page must call
   `luna.keepWarm` and `luna.ready()`. Opening is never delayed: an open before the page
   is ready shows it as it is. Leave it off unless the page is slow to fill.
 - `needsLuna` (optional): oldest stable Luna release you support, in `major.minor.patch` form.
@@ -95,6 +95,8 @@ When developing or packing a widget separately, you are adding or changing one b
   Luna never changes kinds on her own, and app updates never replace kind files.
 
 ## view.html
+
+Luna checks for external kept-file changes only while the widget is visible, without overlapping checks for the same view. These checks do not run for private account widgets or website widgets without a kept file.
 
 A normal web page, filling Luna's bubble (whatever size you've made it: lay it out in the
 window's height, with anything long scrolling inside). Before your page runs, Luna puts in
@@ -121,6 +123,7 @@ her kit:
 | `await luna.animate(name, text)` | Luna herself plays this kind's `animations/<name>` once, then says `text` (optional) beside her. `true` if the animation was found. See [Animations](#animations). |
 | `luna.desktopNotices` | `true` if Luna shows notices left for this bubble while it's closed (see [Notices while it's closed](#notices-while-its-closed)) |
 | `await luna.fetch(url)` | GET a text reply from an approved public HTTPS site while open. Returns `{ status, ok, contentType, url, text, json() }`. No credentials, custom ports, redirects, cookies, custom headers or request bodies. Max 4 MiB and 60 requests a minute per widget. Only while the bubble is open on screen. |
+| `await luna.mail()` | The latest emails in the accounts you chose for this widget (see [Accounts in widgets](#accounts-in-widgets)) |
 | `luna.openLink(url)` | Open an HTTP(S) article in the default browser directly from a click. |
 | `luna.open()` | Open the original website or app attached to this widget. Requires a click in the live page; does nothing in Preview. |
 | `luna.reportError(message)` | Show a short diagnostic on this bubble's Settings card. Don't include secrets or full URLs. |
@@ -140,6 +143,34 @@ pictures) in the page or in its folder; refer to files beside it by name (`pic.p
 Keep it like the rest of Luna: few words, no emojis, her colours only, and calm motion that
 means something.
 
+## Accounts in widgets
+
+List the providers and exact permission IDs the widget will ask for. For example, a read-only inbox:
+
+```json
+"connect": { "services": ["google", "microsoft"], "uses": ["mail.see", "mail.open"], "why": "Read recent emails here" }
+```
+
+Luna shows the account and permission picker before it loads your page. A code update or
+Customize asks again. The [Mail widget example](../../examples/mail-widget/) also requests
+`mail.send` and `mail.delete`. Other service IDs will require a separate integration.
+
+- `await luna.mail()` returns `{ accounts, mail, problems }`. Accounts are
+  `{ id, email, service, can }`, where `can` lists the enabled IDs. The list is newest first:
+  `{ account, id, from, subject, at }`. `account` refers to the account ID and `at` is epoch
+  milliseconds. Problems are `{ account, why }`.
+- `await luna.mailOpen(account, id)` requires an open grant and a click on a listed message.
+  It returns `{ text, files, to, subject }`. Use text nodes; never inject message data as HTML.
+- `await luna.mailSend({ account, to, subject, text, answers? })` and
+  `await luna.mailTrash(account, id)` ask Luna to show her own confirmation.
+  Call from the widget's button, not an automatic retry. For replies, `answers` is the
+  original message ID and Luna resolves the actual destination. The result is
+  `{ state, why }`, with `applied`, `cancelled`, `failed` or `unknown`. On unknown send,
+  keep the draft and tell the user to check Sent. Luna will require confirmation of that check.
+- Drafts and authoring previews have no live account access. Use an independent fake service in tests.
+  Account widgets can't declare `network`, `site`, or `background`; their bridge only
+  accepts account actions and basic rendering messages. See [Accounts](../../docs/accounts.md).
+
 ## Working with a website
 
 A package can declare `"site": { "home": "https://example.com/", "script": "bridge.js" }`.
@@ -151,6 +182,8 @@ site-specific script; Luna owns consent, the website window and message delivery
 The website signs the user in inside WebView2. Widgets using the same origin may
 share that website session, not each other's bridge or grant. This does not grant
 access to Google APIs or turn cookies into API credentials.
+An optional `"connect": { "why": "Play your music here" }` puts your own words (at most 90
+characters) on the widget's Connect page.
 
 After consent, Luna can warm a website window using its WebView2 profile. It injects the
 bridge only in the top-level page at the declared origin. The script defines

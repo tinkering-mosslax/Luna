@@ -796,10 +796,23 @@ on user action. There is no package file bridge for a launch card.
 On the desktop, only drawn geometry contributes to the native layered window and pointer
 handling. See [Motion](motion.md) for reply previews.
 
+**Accounts.** [`accounts/`](../src-tauri/src/accounts/) signs in to Google and Microsoft
+in your browser and keeps each sign-in where agents can't open it. An account allows
+nothing at first. A widget declares the service actions it needs; the catalogue in
+`permissions.rs` supplies the switches. Effective access is the intersection of the
+account's allowed actions and the user's choices for that widget instance and code.
+Sign-in, additional consent, permissions and send outcomes are separate state machines.
+Only Luna's own `chat` WebView invokes the native commands. The Mail widget renders the
+inbox, message and composer. Luna hosts the connection UI, authorizes provider calls
+and confirms the exact send or Trash request herself. She pauses her agents before a
+private response and clears the widget and any confirmation before resuming them.
+See [Accounts](accounts.md) for the rules and limits.
+
 The [Google connections scope](google-connections.md) describes the offline policies
 and request contracts for Calendar, Gmail, Tasks, and Drive. The [Calendar plan](calendar-integration.md)
-covers the separate connection, permission and sync state machines. These policies are not
-connected to the running app and do not change the existing widget fetch capability.
+covers the separate connection, permission and sync state machines. Apart from email,
+these policies are not connected to the running app. None changes the existing widget
+fetch capability.
 
 ## Verification boundaries
 

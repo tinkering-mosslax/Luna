@@ -507,6 +507,17 @@ fn a_save_is_whole_or_not_at_all_and_leaves_nothing_behind() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Someone else's words on one line: no line breaks, and nothing that makes them read
+/// differently from how they're written (such as right-to-left marks). At most `max` characters.
+pub(crate) fn plain_text(text: &str, max: usize) -> String {
+    let line: String = text.chars().take(max).map(|c| match c {
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
+        c if c.is_control() => ' ',
+        c => c,
+    }).collect();
+    line.trim().to_owned()
+}
+
 #[cfg(test)]
 mod geometry_tests {
     #[test]

@@ -42,6 +42,7 @@
     "allow-widget-info",
     "allow-widget-act",
     "allow-widget-page",
+    "allow-show-widget",
     "allow-widget-back",
     "allow-widget-launch",
     "allow-find-app",

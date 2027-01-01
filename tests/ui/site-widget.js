@@ -18,14 +18,17 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
   window.allowed = update;
   window.version = 1;
   const reconnect = new URL(location.href).searchParams.has('reconnect');
-  window.installed = !reconnect;
+  const fresh = new URL(location.href).searchParams.has('fresh');
+  window.installed = !reconnect && !fresh;
   const download = { id: 'tunes', name: 'Tunes', file: 'D:/Downloads/tunes.lunawidget',
     fingerprint: 'tunes@1', version: 1, caps: { site: 'tunes.example.com', network: [] } };
   window.saved = { shortcuts: [{ name: 'Tunes', kind: 'tunes', target: 'https://tunes.example.com/', features: {} }] };
+  if (fresh) window.saved.shortcuts = [];
   const info = () => ({ name: 'Tunes', target: 'https://tunes.example.com/', kindVersion: 1, fitContent: true,
     features: window.saved.shortcuts[0].features,
     options: [{ id: 'search', label: 'Search', on: window.saved.shortcuts[0].features?.options?.search ?? true }],
     site: { host: 'tunes.example.com', allowed: window.allowed },
+    connect: window.connect || { way: 'site', host: 'tunes.example.com', why: 'Play your <b>tunes</b> here' },
     ...(window.allowed ? { label: 'web-1', state: { title: 'First report', site: 'tunes.example.com' } } : {}),
     widget: { kind: 'kind', id: 'tunes', url: 'http://luna-kind.localhost/tunes/' } });
   window.__MOCK = { handle(c, a) {
@@ -42,9 +45,9 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
       return download.id;
     }
     if (c === 'grant_widget_site') {
-      if (!window.installed || a.id !== download.id || a.site !== download.caps.site) throw Error('Wrong site');
-      window.allowed = true;
-      return { ...window.saved, maxShortcuts: 1, widgetSites: { tunes: 'https://tunes.example.com' } };
+      if (!window.installed || a.id !== download.id || (a.site && a.site !== download.caps.site)) throw Error('Wrong site');
+      window.allowed = !!a.site;
+      return { ...window.saved, maxShortcuts: 1, widgetSites: window.allowed ? { tunes: 'https://tunes.example.com' } : {} };
     }
     if (c === 'widget_act') { (window.acts = window.acts || []).push(a); return null; }
     if (c === 'widget_sign_out') { window.signedOut = a.index; return null; }
@@ -79,13 +82,13 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
 
     // 1. Not allowed yet: no page, no site, just what it would do.
     await show('widget:0', 1);
-    await p.locator('#widget-body .widget-empty').getByText(/works with tunes\.example\.com, signed in as you/).waitFor();
+    await p.locator('#widget-body .widget-empty').getByText(/uses tunes\.example\.com, signed in as you\. It can see and do what you can there/).waitFor();
     assert.equal(await p.locator('.kind-frame').count(), 0, 'nothing of the widget runs before you allow its site');
     console.log('PASS a site widget shows nothing of the site until it is allowed');
 
     // 2. Allowed: its page gets the site's report, and only its own site's.
-    // Allow is right there, and the widget opens in place.
-    await p.locator('#widget-body').getByRole('button', { name: 'Allow', exact: true }).click();
+    // Connect is right there, and the widget opens in place.
+    await p.locator('#widget-body').getByRole('button', { name: 'Connect', exact: true }).click();
     const frame = p.frameLocator('.kind-frame');
     await frame.locator('#state').getByText('First report', { exact: true }).waitFor();
     assert.deepEqual(JSON.parse(await frame.locator('#options').textContent()), { search: true });
@@ -177,9 +180,51 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
     await up.getByRole('button', { name: 'Actions for Tunes', exact: true }).click();
     await up.getByRole('menuitem', { name: 'Details', exact: true }).click();
     const card = up.locator('#bubble-card .card-content:not([inert])');
-    await card.getByRole('button', { name: /^Stop using/ }).waitFor();
+    await card.getByText('Connected to tunes.example.com', { exact: true }).waitFor();
     assert.equal(await card.getByRole('button', { name: 'Allow', exact: true }).count(), 0, 'nothing left to allow');
     console.log('PASS one press updates a site widget and keeps it working with its site');
+
+    // Connect goes on to the website's own sign-in when it says you're signed out there, once.
+    const joined = await b.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' });
+    await serve(joined);
+    const count = (name) => joined.evaluate((n) => window.__calls.filter((c) => c[0] === n).length, name);
+    const says = (state) => joined.evaluate((s) => window.__emit('widget-state', { label: 'web-1', state: s }), state);
+    const connect = async () => {
+      await joined.goto(pathToFileURL(page).href);
+      await joined.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0', showing: 1 }));
+      await joined.locator('#widget-body strong').getByText('Play your <b>tunes</b> here', { exact: true }).waitFor();
+      await joined.locator('#widget-body').getByRole('button', { name: 'Connect', exact: true }).click();
+      await joined.frameLocator('.kind-frame').locator('#state').getByText('First report', { exact: true }).waitFor();
+    };
+    await connect();
+    assert.equal(await count('widget_page'), 0, 'nothing until the site says');
+    await says({ title: 'Guest', signIn: true });
+    await joined.waitForFunction(() => window.__calls.some((c) => c[0] === 'widget_page'));
+    assert.deepEqual(await joined.evaluate(() => window.acts), [{ index: 0, label: 'web-1', message: { action: 'signin' } }]);
+    await connect();
+    await says({ title: 'Mine', signIn: false });
+    await says({ title: 'Guest', signIn: true });
+    await joined.waitForTimeout(400);
+    assert.equal(await count('widget_page'), 0, 'already signed in: it never opens later by itself');
+    // Opening it another day, signed out, is not pressing Connect.
+    await joined.goto(pathToFileURL(page).href);
+    await joined.evaluate(() => { window.allowed = true; window.__emit('bubble-show', { mode: 'widget:0', showing: 1 }); });
+    await joined.frameLocator('.kind-frame').locator('#state').getByText('First report', { exact: true }).waitFor();
+    await says({ title: 'Guest', signIn: true });
+    await joined.waitForTimeout(400);
+    assert.equal(await count('widget_page'), 0);
+    // A way this Luna can't connect yet: says so, runs nothing, offers nothing.
+    for (const [connect, words] of [
+      [{ way: 'account', services: ['google', 'microsoft'], reads: 'mail', why: 'See your emails' }, 'needs your Google or Microsoft account to read your email'],
+      [{ way: 'key', host: 'api.example.com', why: '' }, 'needs a key from api.example.com'],
+      [{ way: 'unknown', why: '' }, 'in a way this version of Luna doesn’t know'],
+    ]) {
+      await joined.goto(pathToFileURL(page).href);
+      await joined.evaluate((c) => { window.connect = c; window.allowed = true; window.__emit('bubble-show', { mode: 'widget:0', showing: 1 }); }, connect);
+      await joined.locator('#widget-body .widget-empty').getByText(words, { exact: false }).waitFor();
+      assert.equal(await joined.locator('.kind-frame, #widget-body button').count(), 0);
+    }
+    console.log('PASS Connect opens the website sign-in once when needed, and other ways say they are not ready');
 
     // Its page goes on asking its site after the widget is put away, and is turned down. What it
     // says about that is for nobody: it isn't there when the widget opens again.
@@ -197,6 +242,58 @@ const boot = `window.__LUNA_MODE = 'chat'; window.__LUNA_ANCHOR = { side: 'above
     await away.waitForTimeout(200);
     assert.equal(await away.locator('.note-line.show').count(), 0, 'nor once it is put away');
     console.log('PASS a widget that is put away says nothing');
+
+    // Widget Settings: the website comes first, in the same words, with what you can do about it.
+    const own = await b.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' });
+    await serve(own);
+    await own.goto(pathToFileURL(page).href);
+    await own.evaluate(() => { window.allowed = true; window.__emit('bubble-show', { mode: 'widget:0', showing: 1 }); });
+    await own.frameLocator('.kind-frame').locator('#state').getByText('First report', { exact: true }).waitFor();
+    const report2 = (signIn) => own.evaluate((s) => window.__emit('widget-state', { label: 'web-1', state: { title: 'Now', signIn: s } }), signIn);
+    const prefs = own.locator('#widget-prefs'), row2 = prefs.locator('.account-row');
+    const openPrefs = async () => { await own.locator('#btn-widget-settings').click(); await row2.waitFor(); };
+    await report2(false);
+    await openPrefs();
+    assert.equal(await prefs.locator('.group-title').first().textContent(), 'Connection');
+    assert.match(await row2.innerText(), /^tunes\.example\.com\s+Signed in\s+Disconnect$/);
+    await own.locator('#btn-widget-back').click();
+    await own.waitForFunction(() => document.querySelector('#widget-prefs').hidden);
+    await report2(true);
+    await openPrefs();
+    assert.match(await row2.innerText(), /^tunes\.example\.com\s+Signed out\s+Sign In\s+Disconnect$/);
+    await row2.getByRole('button', { name: 'Disconnect' }).click();
+    await own.locator('#widget-body').getByRole('button', { name: 'Connect', exact: true }).waitFor();
+    assert.equal(await own.locator('.kind-frame').count(), 0, 'its page is gone at once');
+    assert.equal(await own.evaluate(() => window.allowed), false);
+    await openPrefs();
+    assert.match(await row2.innerText(), /Not connected\s+Connect…$/);
+    await row2.getByRole('button', { name: 'Connect…' }).click();
+    await own.locator('#widget-body').getByRole('button', { name: 'Connect', exact: true }).click();
+    await own.locator('.note-line.show').getByText('Connecting to tunes.example.com…').waitFor();
+    await own.frameLocator('.kind-frame').locator('#state').getByText('First report', { exact: true }).waitFor();
+    await report2(false);
+    await own.locator('.note-line.show').getByText('Connected. You’re signed in.').waitFor();
+    await report2(true);
+    await openPrefs();
+    await own.evaluate(() => { window.__calls.length = 0; });
+    await row2.getByRole('button', { name: 'Sign In' }).click();
+    await own.waitForFunction(() => window.__calls.some((c) => c[0] === 'widget_page'));
+    console.log('PASS Widget Settings says whether it is connected, and connects, signs in and disconnects');
+
+    // A new one: adding it connects nothing. It opens, and asks there.
+    const added = await b.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' });
+    await added.goto(pathToFileURL(page).href + '?fresh');
+    await added.evaluate(() => window.__emit('bubble-show', { mode: 'widget-draft' }));
+    await added.getByRole('button', { name: /^Widget Library/ }).click();
+    await added.locator('#library-downloads').getByRole('button', { name: 'Install…', exact: true }).click();
+    await added.getByText('Next, you connect it to tunes.example.com.').waitFor();
+    await added.getByRole('button', { name: 'Add', exact: true }).click();
+    await added.waitForFunction(() => window.__calls.some((c) => c[0] === 'show_widget'));
+    assert.deepEqual(await added.evaluate(() => [window.installed, window.allowed, window.__calls.find((c) => c[0] === 'show_widget')[1]]),
+      [true, false, { kind: 'tunes', target: 'https://tunes.example.com/' }]);
+    await added.evaluate(() => window.__emit('bubble-show', { mode: 'widget:0', showing: 1 }));
+    await added.locator('#widget-body').getByRole('button', { name: 'Connect', exact: true }).waitFor();
+    console.log('PASS a new widget opens on Connect, and nothing is connected before that');
 
     // Installing for a migrated bubble repairs it even when the menu has no free slot.
     const repair = await b.newPage({ viewport: { width: 680, height: 900 }, reducedMotion: 'reduce' });

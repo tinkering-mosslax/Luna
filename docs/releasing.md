@@ -148,6 +148,8 @@ an installer. Publishing is separate from merging; keep previous releases availa
    machine, `-j 1` runs one build job at a time; keep temporary build output on a
    drive with room. Use separate checkouts for the browser tests and the Windows build:
    browser tests briefly write fixture pages into `ui/`, which the build also reads.
+   Before building, put [Luna's registrations](../src-tauri/registration/README.md) in the
+   worktree. Then check that **Settings → Accounts** offers Google and Microsoft.
 4. Create a zip with these files at its root:
    - `Luna.exe` and `WebView2Loader.dll` from the same build output
    - `Install-Luna.ps1`, `Uninstall-Luna.ps1`, and `README.txt` from

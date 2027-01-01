@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-accounts-permit"
+description = "Enables the accounts_permit command without any pre-configured scope."
+commands.allow = ["accounts_permit"]
+
+[[permission]]
+identifier = "deny-accounts-permit"
+description = "Denies the accounts_permit command without any pre-configured scope."
+commands.deny = ["accounts_permit"]

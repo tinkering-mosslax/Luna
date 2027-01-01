@@ -1334,6 +1334,37 @@ input.toggle:checked, .group.radios input[type="radio"]:checked {
 #widget:not(.fills) .kind-frame.fit { flex: none; }
 #widget.fills .kind-frame.fit { height: auto !important; }
 .widget-empty strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 2px; }
+.account-row small { white-space: normal; }
+.account-row > .btn { flex: none; }
+.account-row { gap: 6px !important; }
+.account-row .bubble-name { min-width: 0; overflow-wrap: anywhere; }
+#accounts-page > .widget-empty { margin: 0; padding: 6px 10px 2px; }
+.account-actions { padding: 10px 10px 0; }
+.account-actions .btn:disabled { opacity: 0.45; cursor: default; }
+.account-review {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  width: 420px;
+  overflow: auto;
+  border: 1px solid var(--hair);
+  border-radius: 16px;
+  padding: 16px;
+  background: var(--list-solid);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.account-review::backdrop { background: rgb(0 0 0 / 50%); }
+.account-review h2 { margin: 0; font-size: var(--fs-read); }
+.account-review dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; }
+.account-review dt { font-weight: 600; }
+.account-review dd { margin: 0; white-space: pre-wrap; }
+.account-review-body { font: inherit; white-space: pre-wrap; user-select: text; }
+.account-review-check { display: flex; align-items: start; gap: 6px; }
+.account-review .account-actions { justify-content: end; padding-inline: 0; }
+.account-actions.stack { flex-direction: column; }
 .widget-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* a slider (Settings' speed): a thin track with Luna's square light as the handle */

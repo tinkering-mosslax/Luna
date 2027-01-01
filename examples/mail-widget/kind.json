@@ -1,0 +1,19 @@
+{
+  "name": "Mail",
+  "about": "See your inbox and write mail from accounts you choose.",
+  "file": "Mail.txt",
+  "version": 1,
+  "connect": {
+    "services": [
+      "google",
+      "microsoft"
+    ],
+    "uses": [
+      "mail.see",
+      "mail.open",
+      "mail.send",
+      "mail.delete"
+    ],
+    "why": "Choose which inboxes to see and whether you want to send or trash email."
+  }
+}

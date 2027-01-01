@@ -406,7 +406,8 @@ src-tauri/src/
   widget_net.rs          what a widget may fetch, from sites you allowed
   background.rs          widgets' background work, once you allow it
   pages.rs               lets pages out of sight rest and sleep
-  calendar/, google_connections/  Google rules and requests: tests only, not connected
+  accounts/              Google and Microsoft sign-ins, widget grants and confirmations (docs/accounts.md)
+  google_connections/    provider routes for email; its other services, and calendar/, are offline designs
   reminders.rs           times and repeats on your lists, and Luna minding them
   kind_animation.rs      a widget's own animations: reading, checking and placing them
   widget_notices.rs      notices a widget's own program leaves for its bubbles (opt-in)
@@ -456,6 +457,9 @@ Needs Rust. On Windows:
 cd src-tauri
 cargo build --release
 ```
+
+Signing in to Google and Microsoft needs [Luna's registrations](src-tauri/registration/README.md);
+a build without them leaves that out.
 
 The app is `src-tauri\target\release\luna.exe`; ship `WebView2Loader.dll` from the same
 folder next to it.

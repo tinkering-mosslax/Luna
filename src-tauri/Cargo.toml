@@ -16,7 +16,6 @@ default = ["local-build"]
 crash-drill = []
 # The opt-in local Windows builder; kept separate from Google preview code.
 local-build = [
-  "windows-sys/Win32_Security_Cryptography",
   "windows-sys/Win32_System_IO",
   "windows-sys/Win32_System_SystemServices",
 ]
@@ -51,6 +50,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_JobObjects",

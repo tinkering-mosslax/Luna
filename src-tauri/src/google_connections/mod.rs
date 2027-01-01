@@ -1,17 +1,21 @@
-//! Offline Google service contracts. No Tauri commands, network, tokens, or widget surfaces.
+//! Who may read or change what, in which connected account, and the exact address for each. No
+//! network and no tokens here: accounts/ signs in and asks. Mail is in use (inbox.rs); labels,
+//! filters, tasks and files are tested only.
 mod drive;
 mod gmail;
+pub(crate) mod inbox;
 mod tasks;
 #[cfg(test)]
 mod tests;
 
+use crate::accounts::Provider;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tauri::Url;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Service {
-    Gmail,
+    Mail,
     Tasks,
     Drive,
 }
@@ -22,18 +26,49 @@ enum Scope {
     GmailRead,
     GmailModify,
     GmailFilters,
+    GmailSend,
     TasksRead,
     TasksWrite,
     DriveFile,
+    MicrosoftMailBasic,
+    MicrosoftMailRead,
+    MicrosoftMailWrite,
+    MicrosoftMailSend,
+    MicrosoftTasksRead,
 }
 impl Scope {
+    fn provider(self) -> Provider {
+        match self {
+            // Every scope is named: a new one must say whose it is.
+            Self::GmailHeaders
+            | Self::GmailRead
+            | Self::GmailModify
+            | Self::GmailFilters
+            | Self::GmailSend
+            | Self::TasksRead
+            | Self::TasksWrite
+            | Self::DriveFile => Provider::Google,
+            Self::MicrosoftMailBasic
+            | Self::MicrosoftMailRead
+            | Self::MicrosoftMailWrite
+            | Self::MicrosoftMailSend
+            | Self::MicrosoftTasksRead => Provider::Microsoft,
+        }
+    }
     fn service(self) -> Service {
         match self {
-            Self::GmailHeaders | Self::GmailRead | Self::GmailModify | Self::GmailFilters => {
-                Service::Gmail
-            }
+            Self::GmailHeaders
+            | Self::GmailRead
+            | Self::GmailModify
+            | Self::GmailFilters
+            | Self::GmailSend
+            | Self::MicrosoftMailBasic
+            | Self::MicrosoftMailRead
+            | Self::MicrosoftMailWrite
+            | Self::MicrosoftMailSend => Service::Mail,
             Self::TasksRead | Self::TasksWrite => Service::Tasks,
             Self::DriveFile => Service::Drive,
+            Self::MicrosoftTasksRead => Service::Tasks,
         }
     }
     fn name(self) -> &'static str {
@@ -42,9 +77,15 @@ impl Scope {
             Self::GmailRead => "https://www.googleapis.com/auth/gmail.readonly",
             Self::GmailModify => "https://www.googleapis.com/auth/gmail.modify",
             Self::GmailFilters => "https://www.googleapis.com/auth/gmail.settings.basic",
+            Self::GmailSend => "https://www.googleapis.com/auth/gmail.send",
             Self::TasksRead => "https://www.googleapis.com/auth/tasks.readonly",
             Self::TasksWrite => "https://www.googleapis.com/auth/tasks",
             Self::DriveFile => "https://www.googleapis.com/auth/drive.file",
+            Self::MicrosoftMailBasic => "Mail.ReadBasic",
+            Self::MicrosoftMailRead => "Mail.Read",
+            Self::MicrosoftMailWrite => "Mail.ReadWrite",
+            Self::MicrosoftMailSend => "Mail.Send",
+            Self::MicrosoftTasksRead => "Tasks.Read",
         }
     }
 }
@@ -55,12 +96,16 @@ enum Capability {
     Content,
     Modify,
     Filter,
+    Send,
+    Trash,
 }
 #[derive(Clone, Copy)]
 enum Caller<'a> {
     /// Resolved by the trusted host, not by deserializing a widget's claimed identity.
     Widget(&'a str),
-    /// An exact action selected or confirmed in Luna (not a widget-controlled event).
+    /// You clicked in the widget: it may fetch what you let it open, but change nothing.
+    Clicked(&'a str),
+    /// You said yes to exactly this in Luna's own words (not a widget-controlled event).
     Confirmed(&'a str),
     Untrusted,
 }
@@ -74,7 +119,7 @@ enum Resource {
 impl Resource {
     fn service(&self) -> Service {
         match self {
-            Self::Inbox => Service::Gmail,
+            Self::Inbox => Service::Mail,
             Self::TaskList(_) => Service::Tasks,
             Self::PickedFile(_) => Service::Drive,
         }
@@ -83,8 +128,10 @@ impl Resource {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Account {
+    provider: Provider,
     service: Service,
-    // The live host must supply a verified provider account ID, not a widget string.
+    // The host supplies a verified stable identity (including its issuer/tenant
+    // namespace where needed), never an email address or a widget-supplied ID.
     subject: String,
 }
 
@@ -138,7 +185,7 @@ impl Route {
         self
     }
 }
-fn valid_segment(id: &str) -> bool {
+pub(crate) fn valid_segment(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 1024
         && id != "."
@@ -186,16 +233,18 @@ impl Broker {
         self.sequence = self
             .sequence
             .checked_add(1)
-            .expect("Google connection counter exhausted");
+            .expect("connection counter exhausted");
         self.sequence
     }
-    /// Called only with OAuth scopes and identity verified by the future native effect owner.
+    /// Called only with provider scopes and identity verified by the future native effect owner.
     fn connect(&mut self, account: Account, scopes: &[Scope]) -> bool {
         if account.subject.trim().is_empty()
             || scopes.is_empty()
             || scopes
                 .iter()
-                .any(|scope| scope.service() != account.service)
+                .any(|scope| {
+                    scope.provider() != account.provider || scope.service() != account.service
+                })
         {
             return false;
         }
@@ -241,13 +290,14 @@ impl Broker {
         self.grants.remove(key);
     }
     fn plan(&self, key: &Key, caller: Caller<'_>, request: Request<'_>) -> Option<Plan> {
-        let route = request.route(&key.resource)?;
+        let route = request.route(key.account.provider, &key.resource)?;
         let widget = match caller {
             Caller::Widget(widget)
                 if route.capability == Capability::View && route.method == Method::Get =>
             {
                 widget
             }
+            Caller::Clicked(widget) if route.method == Method::Get => widget,
             Caller::Confirmed(widget) => widget,
             _ => return None,
         };
@@ -282,22 +332,87 @@ impl Broker {
     fn dispatch(&self, plan: Plan) -> Option<Sent> {
         self.current(&plan).then_some(Sent(plan))
     }
-    fn may_deliver(&self, sent: Sent) -> bool {
-        self.current(&sent.0)
+    /// Deliver a projected reply only to the binding captured at dispatch, never to
+    /// the currently selected widget or account. The trusted sink must hand it off
+    /// synchronously here; deferring that handoff would need a fresh authorization check.
+    fn deliver<T>(&self, sent: Sent, reply: T, sink: impl FnOnce(Key, T)) -> bool {
+        if !self.current(&sent.0) {
+            return false;
+        }
+        sink(sent.0.key, reply);
+        true
     }
 }
 
 enum Request<'a> {
+    // Common read requests. The trusted broker chooses the provider and resource.
+    ReadInbox,
+    ReadTasks,
+    OpenMail(&'a str),
+    /// `answers`: Outlook sends an answer by the email it answers. Gmail finds that in `letter`.
+    SendMail { answers: Option<&'a str>, letter: &'a Value },
+    /// Never for good: both providers keep it in their bin for a while.
+    TrashMail(&'a str),
+    // Existing Google-specific contracts and offline write experiments.
     Gmail(gmail::Action<'a>),
     Tasks(tasks::Action<'a>),
     Drive(drive::Action<'a>),
 }
 impl Request<'_> {
-    fn route(self, resource: &Resource) -> Option<Route> {
-        match (self, resource) {
-            (Self::Gmail(action), Resource::Inbox) => action.route(),
-            (Self::Tasks(action), Resource::TaskList(id)) => action.route(id),
-            (Self::Drive(action), Resource::PickedFile(id)) => action.route(id),
+    fn route(self, provider: Provider, resource: &Resource) -> Option<Route> {
+        use Provider::{Google, Microsoft};
+        const GRAPH: &str = "https://graph.microsoft.com/v1.0/";
+        match (provider, self, resource) {
+            (Google, Self::ReadInbox, Resource::Inbox) => {
+                gmail::Action::List(gmail::Inbox::Recent).route()
+            }
+            (Google, Self::ReadTasks, Resource::TaskList(id)) => tasks::Action::List {
+                include_completed: true,
+            }
+            .route(id),
+            (Microsoft, Self::ReadInbox, Resource::Inbox) => Some(
+                Route::new(
+                    GRAPH,
+                    &["me", "mailFolders", "inbox", "messages"],
+                    Method::Get,
+                    Capability::View,
+                    &[Scope::MicrosoftMailBasic, Scope::MicrosoftMailRead, Scope::MicrosoftMailWrite],
+                )?
+                .query("$top", "25")
+                .query("$select", "id,subject,from,receivedDateTime")
+                .query("$orderby", "receivedDateTime desc"),
+            ),
+            (Microsoft, Self::ReadTasks, Resource::TaskList(id)) => Some(
+                Route::new(
+                    GRAPH,
+                    &["me", "todo", "lists", id, "tasks"],
+                    Method::Get,
+                    Capability::View,
+                    &[Scope::MicrosoftTasksRead],
+                )?
+                .query("$top", "50"),
+            ),
+            (Google, Self::OpenMail(id), Resource::Inbox) => gmail::Action::PlainBody(id).route(),
+            (Google, Self::SendMail { answers: None, letter }, Resource::Inbox) => gmail::Action::Send(letter).route(),
+            (Google, Self::TrashMail(id), Resource::Inbox) => gmail::Action::Trash(id).route(),
+            (Microsoft, Self::OpenMail(id), Resource::Inbox) => Some(
+                Route::new(GRAPH, &["me", "messages", id], Method::Get, Capability::Content, &[Scope::MicrosoftMailRead, Scope::MicrosoftMailWrite])?
+                    .query("$select", "subject,from,replyTo,body,hasAttachments"),
+            ),
+            (Microsoft, Self::SendMail { answers, letter }, Resource::Inbox) => {
+                let parts = match answers {
+                    Some(id) => vec!["me", "messages", id, "reply"],
+                    None => vec!["me", "sendMail"],
+                };
+                Some(Route::new(GRAPH, &parts, Method::Post, Capability::Send, &[Scope::MicrosoftMailSend])?.json(letter.clone()))
+            }
+            (Microsoft, Self::TrashMail(id), Resource::Inbox) => Some(
+                Route::new(GRAPH, &["me", "messages", id, "move"], Method::Post, Capability::Trash, &[Scope::MicrosoftMailWrite])?
+                    .json(serde_json::json!({ "destinationId": "deleteditems" })),
+            ),
+            (Google, Self::Gmail(action), Resource::Inbox) => action.route(),
+            (Google, Self::Tasks(action), Resource::TaskList(id)) => action.route(id),
+            (Google, Self::Drive(action), Resource::PickedFile(id)) => action.route(id),
             _ => None,
         }
     }

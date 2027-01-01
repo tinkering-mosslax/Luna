@@ -124,5 +124,5 @@
 <text x="964" y="691" font-size="14" font-weight="700" fill="#1c1c21">Documents\Luna</text>
 <text x="964" y="706" font-size="12" fill="#626269">each bubble's kept file</text>
 <text x="964" y="721" font-size="12" fill="#626269">(a checklist, notes, ...)</text>
-<text x="30" y="804" font-size="12" fill="#626269">Offline tests only: calendar/ and google_connections/ model Google Calendar, Gmail, Tasks and Drive; no live routes.</text>
+<text x="30" y="804" font-size="12" fill="#626269">accounts/: Luna owns sign-in, per-widget grants, confirmations and provider calls; Mail owns the inbox and editor. Calendar, Tasks and Drive are offline designs.</text>
 </svg>

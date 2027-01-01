@@ -106,7 +106,7 @@
   // Which showing of the bubble this is (Luna numbers each one): closing says which showing
   // it closes, so a close already on its way when you opened it again is let go.
   let showingNow = window.__LUNA_SHOWING ?? null;
-  const tuck = (command = "tuck_away", showing = showingNow) => invoke(command, { showing });
+  const tuck = (command = "tuck_away", showing = showingNow) => { leaveMail(); return invoke(command, { showing }); };
   let noteTimer = null;
   const itemByRow = new WeakMap();
 
@@ -2685,12 +2685,14 @@
     // a command may change what the agent offers (or what its settings are on)
     if (text.startsWith("/")) commands = null;
     try {
-      await invoke("send_message", { chat: chatId, text, files });
+      await privateTurn; // A recently closed private widget may still be clearing its view.
+      await invoke("send_message", { chat: sendChat, text, files });
     } catch (e) {
-      // A build pauses Main Chat without sending the draft. Restore it if the
+      // A build or a private view can pause Chat before sending. Restore this draft if the
       // user hasn't switched conversations or started a new draft meanwhile.
-      const duringBuild = String(e) === "Luna is reviewing or building an update. Chat replies resume when it finishes.";
-      if (duringBuild && !widgetChat && chatId === sendChat && !somethingToSend()) {
+      const paused = String(e) === "Luna is reviewing or building an update. Chat replies resume when it finishes." ||
+        /^(A widget is showing private things|Your Inbox is open)/.test(String(e));
+      if (paused && !widgetChat && chatId === sendChat && !somethingToSend()) {
         replaceComposer(text, draftFiles);
       } else if (widgetChat && !els.input.value) {
         replaceComposer(text, []);
@@ -3675,6 +3677,8 @@
     if (caps.preload) words.push("Loads ahead to open fast");
     if (caps.animations) words.push("Animations on Luna");
     if (caps.site) words.push(`Works with ${caps.site}, signed in as you`);
+    else if (caps.connect?.way === "account" && caps.connect.reads === "mail") words.push("Shows who emailed you, about what and when, from accounts you choose");
+    else if (caps.connect) words.push("Needs a connection this version of Luna can’t make yet");
     return words;
   }
   // The website a widget works with, allowed (its origin) or not yet.
@@ -3692,6 +3696,14 @@
   };
   // one that only asks to keep working (it contacts no sites)
   const notRunning = (k) => !!k?.caps?.background && !k.caps.network?.length && !(settings.widgetBackground || []).includes(k.id);
+  // Open a widget from another page of Luna's. `signIn`: and go on to its website's sign-in.
+  let signInNext = null;
+  function showWidget(sc, signIn = false) {
+    signInNext = signIn ? { kind: sc.kind, target: sc.target } : null;
+    invoke("show_widget", { kind: sc.kind, target: sc.target }).catch((e) => { signInNext = null; showNote(String(e), 5000); });
+  }
+  // Whether you're signed in, from what the website's page last said, in the same words everywhere.
+  const signInWords = (signedIn) => signedIn === true ? "Signed in" : signedIn === false ? "Signed out" : "Connected";
   async function allowSites(id, sites, background = false) {
     settings = await invoke("grant_widget", { id, sites, background });
   }
@@ -3954,18 +3966,16 @@
         try { await allowSites(k.id, []); refresh(); } catch (e) { showNote(`Couldn't stop it: ${e}`); }
       }));
     }
-    // A website it works with, signed in as you: asked for separately, and revocable.
-    if (k.caps.site && !siteAllowed(k)) {
-      const ask = el("p", "kind-allow");
-      ask.append(el("span", "", `Wants to work with ${k.caps.site}, signed in as you`));
-      ask.append(button("Allow", "btn tiny primary", async () => {
-        try { await allowSite(k.id, k.caps.site); refresh(); } catch (e) { showNote(`Couldn't allow it: ${e}`); }
+    // The website it works with (in Widget Settings it has a section of its own).
+    if (k.caps.site && !structured) {
+      const on = siteAllowed(k), line = el("p", "kind-allow");
+      line.append(el("span", "", `${on ? "Connected to" : "Not connected to"} ${k.caps.site}`));
+      if (on) line.append(button("Disconnect", "btn tiny", async () => {
+        try { await allowSite(k.id, null); refresh(); } catch (e) { showNote(`Couldn't disconnect it: ${e}`); }
       }));
-      parts.push(ask);
-    } else if (k.caps.site) {
-      acts.append(button(`Stop using ${k.caps.site}`, "btn tiny", async () => {
-        try { await allowSite(k.id, null); refresh(); } catch (e) { showNote(`Couldn't stop it: ${e}`); }
-      }));
+      // (its own page asks, saying what that means; an archived one has to be restored first)
+      else if (shortcuts.includes(sc)) line.append(button("Connect…", "btn tiny primary", () => showWidget(sc)));
+      parts.push(line);
     }
     const problem = el("p", "kind-error");
     problem.hidden = true;
@@ -4611,8 +4621,10 @@
           }
           // (the sites it asks for are allowed as you add it: the button said so)
           if (k && (sites.length || caps?.background)) await allowSites(k.id, sites, caps?.background === true);
-          if (k?.caps?.site && !siteAllowed(k)) await allowSite(k.id, k.caps.site);
+          // (a new widget asks for its website itself, with Connect, the first time it opens; one
+          // that had a bubble already goes on as it was)
           if (reconnect) {
+            if (k?.caps?.site && !siteAllowed(k)) await allowSite(k.id, k.caps.site);
             finishWidgetCreation();
             return;
           }
@@ -4640,7 +4652,7 @@
         if (!error.hidden && field.isConnected) field.focus();
       }
     };
-    const asks = sites.length || caps?.background || caps?.site;
+    const asks = sites.length || caps?.background || (reconnect && caps?.site);
     const add = button(what === "web" ? "Add website" : what === "app" ? "Add app"
       : reconnect ? asks ? "Allow and install" : "Install" : asks ? "Allow and add" : "Add", "btn primary", save);
     const customize = nickname && button("Customize", "btn", async () => {
@@ -4687,6 +4699,7 @@
       line.setAttribute("aria-label", `${k.name} can: ${capsWords(caps).join(", ")}`);
       parts.push(line);
     }
+    if (!reconnect && caps?.site) parts.push(el("p", "kind-caps", `Next, you connect it to ${caps.site}.`));
     parts.push(row, error);
     if (needs) {
       // made for a newer Luna: say so, and don't offer to add it
@@ -4755,6 +4768,7 @@
       const samePage = request === panelRequest && showing === form && toolsActive();
       finishWidgetCreation();
       if (samePage && !k) goBackToLuna();
+      else if (samePage && k.caps?.site && !siteAllowed(k)) showWidget(sc); // (to its Connect)
     });
   }
   async function loadKinds() {
@@ -5640,6 +5654,15 @@
       answer(p.prefs);
     }
     else if (m.op === "fetch") answer(Promise.reject("Network access is off in Preview."));
+    // Synthetic authoring data only. No calls into Accounts, even when Preview is for a live widget.
+    else if (m.op === "mail") {
+      const account = "preview", at = Date.now() - 12 * 60000;
+      answer({ accounts: [{ id: account, email: "you@example.invalid", service: "google", can: ["mail.see", "mail.open"] }],
+        problems: [], mail: [{ account, id: "sample", from: "Mia <mia@example.invalid>", subject: "Lunch on Friday?", at }] });
+    }
+    else if (m.op === "mail-open" && m.data?.account === "preview" && m.data?.id === "sample") {
+      answer({ text: "This is a sample message for Preview. No account was connected.", files: false, to: "", subject: "Re: Lunch on Friday?" });
+    }
     else if (m.op === "say") showNote(String(m.data).slice(0, 160), 3500);
     else if (m.op === "bubble") {
       if (m.data?.op === "set") showNote(`Over Luna’s head: ${String(m.data.message?.text ?? "").slice(0, 24)}`, 3500);
@@ -5958,7 +5981,8 @@
     $("pi-path-row").hidden = !p || (!!p.path && !settings.piPath);
   }
   function showVersionSection() {
-    const body = els.settings.querySelector(".sheet-body");
+    showAccounts(null); // (the version is on the main Settings page)
+    const body = $("settings-body");
     body.scrollTop = body.scrollHeight;
   }
   // `prefs`: the settings Luna sent with the opening (then nothing is waited for)
@@ -5969,12 +5993,19 @@
     if (request !== panelRequest) return;
     settings = prefs;
     showSettings();
+    // (you signed in, in your browser: back to where you did)
+    const next = toVersion ? null : accountsNext;
+    accountsNext = null;
+    if (next) await readyAccounts();
+    if (request !== panelRequest) return;
+    showAccounts(next);
     if (info) showVersion(info);
     else if (!toVersion) version.then((value) => {
       if (value && request === panelRequest) showVersion(value);
     });
     els.settings.hidden = false;
     retarget();
+    sayAccountsNote();
   }
   function refreshSettingsLibraryLink() {
     // At capacity the dotted + is gone, but archive, restore and delete still need a home.
@@ -5991,6 +6022,421 @@
     renderShortcuts(true);
     watchDownloads();
   }));
+  // ---------- Settings → Accounts ----------
+  // Everything you connected, in one place: your accounts at Google and Microsoft, and the
+  // websites widgets use. You connect in the widget that needs it, or here.
+  let accountsPage = null; // "list" or "account" (what widgets may do with one)
+  let managed = null;      // that account's id
+  let accounts = null;     // what Luna says about them ({ offered: false }: this Luna has none)
+  let connecting = null;   // { provider, key }: the sign-in waiting in your browser, and who asked
+  let accountsNext = null, accountsNote = ""; // the page Settings opens on next, and what it says
+  let widgetSignInNext = null; // choose access after identity-only sign-in, also when the browser took focus
+  const PROVIDERS = { google: "Google", microsoft: "Microsoft" };
+  const HERE = "settings"; // (who asked, when it isn't a widget)
+  // The services this Luna can sign in to (one built without a registration there can't).
+  const canAdd = (id) => !!accounts?.providers?.find((p) => p.id === id)?.ready;
+  // What you let Luna do with an account: nothing, until you turn it on. Luna says which things
+  // there are (accounts/permissions.rs), so a new one gets its switch here by itself.
+  const permissions = (provider) => (accounts?.permissions || []).filter((p) => p.providers.includes(provider));
+  const lets = (a, id) => !!a?.may?.includes(id);
+  const accountOf = (id) => accounts?.accounts?.find((a) => a.id === id);
+  const loadAccounts = async () => (accounts = await invoke("accounts_status").catch(() => accounts) || { offered: false });
+  // Each website you let widgets use, and those widgets (by id).
+  function connectedSites() {
+    const sites = new Map();
+    for (const [id, origin] of Object.entries(settings.widgetSites || {})) sites.set(origin, [...(sites.get(origin) || []), id]);
+    return sites;
+  }
+  function showAccounts(which) {
+    accountsPage = which || null;
+    $("accounts-page").hidden = !which;
+    $("settings-body").hidden = !!which;
+    $("settings-title").textContent = which === "list" ? "Accounts" : which === "account" ? "Permissions" : "Settings";
+    $("accounts-page").replaceChildren();
+    if (which === "list") renderAccounts();
+    if (which === "account") renderAccount();
+    $("accounts-page").scrollTop = 0;
+  }
+  // One line: a name, a few words under it, and its buttons.
+  function accountRow(name, words, ...actions) {
+    const row = el("div", "item account-row"), label = el("span", "bubble-name");
+    label.append(el("span", "", name), el("small", "", words));
+    row.append(label, ...actions);
+    return row;
+  }
+  const named = (b, label) => { b.setAttribute("aria-label", label); return b; };
+  const widgetName = (id) => { const b = bubbleOf(id); return b ? nameOf(b) : kindOf(id)?.name || id; };
+  const say = (title, words) => { const p = el("p", "widget-empty"); p.append(el("strong", "", title), words); return p; };
+  const actionRow = (...all) => { const row = el("div", "widget-actions account-actions"); row.append(...all); return row; };
+  const usesAccounts = (k) => k?.caps?.connect?.way === "account";
+
+  function renderAccounts(focus = "") {
+    const parts = [], connected = el("div", "group"), sites = connectedSites(), mine = accounts?.accounts || [];
+    if (connecting?.key === HERE) parts.push(...waitingFor(connecting.provider));
+    for (const a of mine) {
+      const users = (a.widgets || []).map((w) => shortcuts.concat(archivedShortcuts).find((sc) => sc.kind === w.kind && sc.target === w.target)).filter(Boolean).map(nameOf);
+      const email = a.email || "Unknown account";
+      const can = permissions(a.provider).filter((p) => lets(a, p.id)).map((p) => p.name);
+      const manage = named(button("Manage", a.signedIn && !can.length ? "btn tiny primary" : "btn tiny", () => { managed = a.id; openAccounts("account"); }), `Manage ${email}`);
+      manage.dataset.account = a.id;
+      connected.append(accountRow(email, `${PROVIDERS[a.provider]}${a.signedIn ? "" : " · Signed out"} · ${can.length ? can.join(", ") : "Nothing allowed yet"}${users.length ? ` · Used by ${users.join(", ")}` : ""}`,
+        ...(a.signedIn ? [] : [named(button("Sign In", "btn tiny primary", () => connectAccount(a.provider, HERE, { id: a.id })), `Sign in to ${email}`)]), manage));
+    }
+    for (const [origin, ids] of sites) {
+      const host = origin.replace(/^https:\/\//, "");
+      const said = ids.map((id) => kindOf(id)?.signedIn).filter((v) => typeof v === "boolean");
+      const signedIn = said.includes(false) ? false : said.length ? true : null;
+      const off = named(button("Disconnect", "btn tiny", async () => {
+        off.disabled = true;
+        try {
+          for (const id of ids) await allowSite(id, null);
+          showNote(`Disconnected from ${host}. You may still be signed in on the website itself.`, 6000);
+        } catch (e) { showNote(`Couldn't disconnect it: ${e}`); }
+        if (accountsPage === "list") renderAccounts("back");
+      }), `Disconnect ${host}`);
+      const opener = signedIn === false && shortcuts.find((sc) => ids.includes(sc.kind) && kindOf(sc.kind)?.signedIn === false);
+      connected.append(accountRow(host, `${signInWords(signedIn)} · Used by ${ids.map(widgetName).join(", ")}`,
+        ...(opener ? [named(button("Sign In", "btn tiny primary", () => showWidget(opener, true)), `Sign in to ${host}`)] : []), off));
+    }
+    if (connected.childElementCount) parts.push(el("p", "group-title", "Connected"), connected);
+    // Widgets that wait for you: each asks in its own page.
+    const used = new Set(mine.flatMap((a) => (a.widgets || []).map((w) => JSON.stringify([w.kind, w.target]))));
+    const waiting = shortcuts.filter((sc) => {
+      const k = kindOf(sc.kind);
+      return (k?.caps?.site && !siteAllowed(k)) || (accounts?.offered && usesAccounts(k) && k.caps.connect.services.some(canAdd) && !used.has(JSON.stringify([sc.kind, sc.target])));
+    });
+    if (waiting.length) {
+      const group = el("div", "group");
+      for (const sc of waiting) {
+        const caps = kindOf(sc.kind).caps;
+        group.append(accountRow(nameOf(sc), `Needs ${caps.site || `your ${caps.connect.services.filter(canAdd).map((s) => PROVIDERS[s]).join(" or ")} account`}`,
+          named(button("Connect…", "btn tiny primary", () => showWidget(sc)), `Connect ${nameOf(sc)}`)));
+      }
+      parts.push(el("p", "group-title", "Not Connected Yet"), group);
+    }
+    if (!connected.childElementCount && !connecting) parts.unshift(say("Nothing is connected", accounts?.offered && Object.keys(PROVIDERS).some(canAdd)
+      ? "Luna doesn’t need an account. Connect one here or from the widget that needs it."
+      : "Luna doesn’t need an account. Some widgets work with a website you sign in to. Open the widget and it asks you to connect. After that, you can see it here."));
+    const adds = accounts?.offered ? Object.entries(PROVIDERS).filter(([id]) => canAdd(id)) : [];
+    if (adds.length) {
+      const add = el("div", "group");
+      parts.push(el("p", "group-title", "Add an Account"));
+      if (!accounts.protected) parts.push(el("p", "group-note", "Luna can’t keep her agents away from your accounts on this computer, so she won’t connect any."));
+      else {
+        for (const [id, name] of adds) {
+          const b = button(`Add ${name} Account`, "item item-action", () => connectAccount(id, HERE));
+          b.dataset.account = `add:${id}`;
+          b.disabled = !!connecting;
+          add.append(b);
+        }
+        parts.push(add, el("p", "group-note", "For any other website, open the widget made for it and choose Connect."));
+      }
+    }
+    $("accounts-page").replaceChildren(...parts);
+    if (focus === "back") $("btn-settings-close").focus({ preventScroll: true });
+    else if (focus) $("accounts-page").querySelector(`[data-account="${focus}"]`)?.focus({ preventScroll: true });
+    retarget();
+  }
+
+  // One account: a switch for each thing Luna may do with it, under its service. Nothing changes
+  // until Save, so several are one visit to the browser.
+  function renderAccount() {
+    const a = accountOf(managed);
+    if (!a) return showAccounts("list");
+    if (connecting?.key === HERE) return void ($("accounts-page").replaceChildren(...waitingFor(connecting.provider, connecting.more)), retarget());
+    const email = a.email || "Unknown account", all = permissions(a.provider), on = new Set(a.may), boxes = new Map(), parts = [];
+    const problem = el("p", "group-note"), save = button("Save", "btn primary", () => permit(a, [...on], HERE));
+    const parent = (id) => all.find((p) => p.id === id)?.needs;
+    const draw = () => {
+      for (const [id, box] of boxes) box.checked = on.has(id);
+      const changed = all.some((p) => on.has(p.id) !== lets(a, p.id));
+      save.disabled = !changed || !!connecting;
+      problem.textContent = [...on].some((id) => !a.holds.includes(id)) ? `${PROVIDERS[a.provider]} asks you to confirm in your browser.` : "";
+    };
+    parts.push(say(email, a.signedIn ? "Widgets can only ask for what you turn on here. Choose what each widget may do in its own settings." : "Signed out. Sign in to change this."));
+    for (const service of new Set(all.map((p) => p.service))) {
+      const group = el("div", "group");
+      for (const p of all.filter((p) => p.service === service)) {
+        const row = el("label", "item account-row"), box = el("input", "toggle"), label = el("span", "bubble-name");
+        box.type = "checkbox";
+        box.disabled = !a.signedIn;
+        box.setAttribute("aria-label", p.name);
+        box.addEventListener("change", () => {
+          // (one that needs another brings it along; without that other one it goes too)
+          if (box.checked) for (let id = p.id; id; id = parent(id)) on.add(id);
+          else {
+            on.delete(p.id);
+            for (let left = -1; left !== on.size;) { left = on.size; for (const id of [...on]) if (parent(id) && !on.has(parent(id))) on.delete(id); }
+          }
+          draw();
+        });
+        boxes.set(p.id, box);
+        label.append(el("span", "", p.name), el("small", "", p.words));
+        row.append(label, box);
+        group.append(row);
+      }
+      parts.push(el("p", "group-title", service), group);
+    }
+    const off = named(button("Disconnect", "btn", async () => {
+      off.disabled = true;
+      try {
+        const { told } = await invoke("accounts_disconnect", { id: a.id });
+        showNote(told ? `Disconnected ${email}` : a.provider === "microsoft"
+          ? `Disconnected ${email}. Microsoft still lists Luna under your account’s app permissions; you can remove it there.`
+          : `Disconnected ${email}. Google couldn’t be told; you can remove Luna in your Google Account too.`, told ? 4000 : 9000);
+      } catch (e) { showNote(`Couldn't disconnect it: ${e}`, 6000); }
+      await loadAccounts();
+      if (accountsPage === "account") backFromSettings();
+    }), `Disconnect ${email}`);
+    parts.push(problem, actionRow(off, a.signedIn ? save : button("Sign In", "btn primary", () => connectAccount(a.provider, HERE, { id: a.id }))));
+    draw();
+    $("accounts-page").replaceChildren(...parts);
+    retarget();
+  }
+  // Allow exactly `may` (ids) for an account. Only something the provider hasn't given yet needs
+  // the browser.
+  async function permit(a, may, key, more = {}) {
+    if (may.some((id) => !a.holds.includes(id))) return connectAccount(a.provider, key, { ...more, id: a.id, may });
+    let problem = "";
+    try { await invoke("accounts_permit", { id: a.id, may, widget: more.widget || null }); } catch (e) { problem = String(e); }
+    await loadAccounts();
+    if (key === HERE) { if (accountsPage === "account") renderAccount(); } else if (accountWidgetKey() === key) await reopenAccountWidget();
+    showNote(problem || "Saved.", problem ? 9000 : 2500);
+  }
+
+  // While you sign in, in your own browser.
+  function waitingFor(provider, more = false) {
+    return [say(more ? `Confirm it with ${PROVIDERS[provider]} in your browser` : `Sign in to ${PROVIDERS[provider]} in your browser`, more ? "Nothing changes until you say yes there. Luna comes back by herself." : "Luna comes back by herself when you’re done. She never sees your password."),
+      actionRow(button("Cancel", "btn", () => void invoke("accounts_cancel").catch((e) => showNote(String(e)))))];
+  }
+  // Sign in to one more account, or (`id`) again to one. `key`: who asked, HERE or a widget's;
+  // `widget`: allow the account for it. `may`: not signing in, but allowing this.
+  async function connectAccount(provider, key, { id = null, may = null, widget: who = null, back = null } = {}) {
+    if (connecting) return showNote("Finish or cancel the other sign-in first.");
+    if (!accounts?.offered) await loadAccounts();
+    connecting = { provider, key, more: !!may };
+    const redraw = () => {
+      if (key !== HERE) return renderAccountWidget();
+      if (els.settings.hidden) return;
+      if (accountsPage === "list") renderAccounts();
+      if (accountsPage === "account") renderAccount();
+    };
+    redraw();
+    let problem = "";
+    let made = null;
+    try { made = may ? await invoke("accounts_permit", { id, may, widget: who }) : await invoke("accounts_connect", { provider, id }); } catch (e) { problem = String(e); }
+    connecting = null;
+    await loadAccounts();
+    // A new account can't do anything yet, so its switches are next.
+    const next = key === HERE && !problem && !id ? "account" : may && key === HERE ? "account" : "list";
+    if (next === "account") managed = id || made;
+    if (key !== HERE && !problem && !id && made) widgetSignInNext = { key, id: made };
+    const onScreen = shown && !closing && (key === HERE ? !els.settings.hidden : accountWidgetKey() === key && widgetPrefs.hidden);
+    if (problem === "Sign-in was cancelled.") return void (onScreen && redraw());
+    const note = problem || (may ? "Saved." : key === HERE && !id ? "Connected. No widgets have access yet." : "Connected.");
+    if (onScreen) {
+      // (you may have gone back to Settings meanwhile: Luna won't open it again over itself)
+      if (key !== HERE) await reopenAccountWidget(); else if (accountsPage && accountsPage === next) redraw(); else openAccounts(next);
+      return showNote(note, problem ? 9000 : 3500);
+    }
+    // You were in your browser: Luna comes back to where you started.
+    accountsNote = note;
+    if (back) back();
+    else {
+      accountsNext = next;
+      invoke("show_accounts").catch(() => { accountsNext = null; accountsNote = ""; });
+    }
+  }
+  function sayAccountsNote() {
+    if (accountsNote) showNote(accountsNote, /^(Connected|Saved)\./.test(accountsNote) ? 3500 : 9000);
+    accountsNote = "";
+  }
+
+  // ---------- Private widgets: Luna owns access and confirms writes ----------
+  let privateOpen = false, privateTurn = Promise.resolve(), mailReview = null;
+  const privateCall = (command, args) => {
+    const done = privateTurn.then(() => invoke(command, args));
+    privateTurn = done.catch(() => {});
+    return done;
+  };
+  function leaveMail() {
+    mailReview?.finish(false);
+    if (!privateOpen) return;
+    privateOpen = false;
+    if (widget?.info.private) {
+      widget.frame?.remove();
+      widget.frame = null;
+    }
+    const fading = pageMotion?.finished.catch(() => {});
+    privateTurn = privateTurn.then(() => fading).then(() => new Promise((r) => setTimeout(r, 100)));
+    privateCall("accounts_put_away").catch(() => showNote("Luna’s agents are still paused. Reopen Luna to clear the private view.", 6000));
+  }
+  const accountWidgetKey = (w = widget) => w?.info.private ? JSON.stringify([w.info.widget.id, w.info.target]) : null;
+  const askingWidget = (w, may = []) => ({ kind: w.info.widget.id, target: w.info.target, code: w.access.code, may });
+  async function reopenAccountWidget() {
+    const w = widget;
+    if (w?.info.private) await openWidget(w.index, false, panelRequest, { widget: w.info });
+  }
+  const forWidget = (w, may) => ({ widget: askingWidget(w, may), back: () => showWidget({ kind: w.info.widget.id, target: w.info.target }) });
+  function widgetGrantForm(w, account, back) {
+    const c = w.info.connect, all = permissions(account.provider).filter((p) => c.uses.includes(p.id)), on = new Set(account.may), boxes = new Map();
+    const form = el("div", "group");
+    const save = button("Save Access", "btn primary", async () => {
+      if (widget !== w || !shown || closing) return;
+      save.disabled = true;
+      const may = [...on], key = accountWidgetKey(w);
+      const a = accountOf(account.id);
+      try {
+        if (may.some((id) => !a?.may.includes(id))) {
+          const cap = [...new Set([...(a?.may || []), ...may])];
+          return await permit(a || { ...account, holds: [] }, cap, key, forWidget(w, may));
+        }
+        await invoke("accounts_widget_use", { widget: askingWidget(w, may), id: account.id });
+        await loadAccounts();
+        if (widget === w && shown && !closing) await reopenAccountWidget();
+      } catch (error) {
+        showNote(String(error), 6000);
+        save.disabled = false;
+      }
+    });
+    const parent = (id) => all.find((p) => p.id === id)?.needs;
+    const sync = () => {
+      for (const [id, box] of boxes) box.checked = on.has(id);
+      save.disabled = !on.size && !account.may.length;
+    };
+    for (const p of all) {
+      const box = el("input", "toggle"), row = el("label", "item account-row"), label = el("span", "bubble-name");
+      box.type = "checkbox";
+      box.setAttribute("aria-label", p.name);
+      label.append(el("span", "", p.name), el("small", "", p.words));
+      row.append(label, box);
+      boxes.set(p.id, box);
+      box.addEventListener("change", () => {
+        if (box.checked) for (let id = p.id; id; id = parent(id)) on.add(id);
+        else {
+          on.delete(p.id);
+          for (let count = -1; count !== on.size;) {
+            count = on.size;
+            for (const id of [...on]) if (parent(id) && !on.has(parent(id))) on.delete(id);
+          }
+        }
+        sync();
+      });
+      form.append(row);
+    }
+    sync();
+    widgetBody.replaceChildren(say(account.email, `Choose what ${w.info.name || "this widget"} may do with this account.`), form,
+      actionRow(button("Back", "btn", back), save));
+    boxes.values().next().value?.focus({ preventScroll: true });
+    retarget();
+  }
+  const editWidgetAccess = (w, a) => widgetGrantForm(w, a, () => renderAccountWidget(w, true));
+  function renderAccountWidget(w = widget, manage = false) {
+    if (!w?.info.private || !w.access || w.frame) return;
+    const key = accountWidgetKey(w), name = w.info.name || "This widget", c = w.info.connect;
+    if (connecting?.key === key) return void (widgetBody.replaceChildren(...waitingFor(connecting.provider, connecting.more)), retarget());
+    if (w.access.error) return void (widgetBody.replaceChildren(say(`${name} can’t connect`, w.access.error)), retarget());
+    if (!w.access.accounts.length && !c.services.some(canAdd)) return void (widgetBody.replaceChildren(say(`${name} can’t connect`, `This Luna was built without ${c.services.map((s) => PROVIDERS[s]).join(" or ")} sign-in.`)), retarget());
+    const actions = actionRow(...w.access.accounts.map((a) => button(`${a.may.length ? "Manage" : "Use"} ${a.email}`, "btn", () => editWidgetAccess(w, a))),
+      ...c.services.filter(canAdd).map((provider) => button(`Add ${PROVIDERS[provider]} Account`, w.access.accounts.length ? "btn" : "btn primary",
+        () => connectAccount(provider, key, { back: forWidget(w, []).back }))));
+    if (manage) actions.append(button("Back to Widget", "btn", reopenAccountWidget));
+    actions.classList.add("stack");
+    widgetBody.replaceChildren(say(manage ? "Account Access" : `Connect ${name}`, `${w.access.changed ? "This widget changed. Choose access again. " : ""}${c.why || "Choose an account to get started."}`), actions);
+    retarget();
+  }
+
+  const privateShowing = (w) => w === widget && w.info.private && w.frame?.isConnected && shown && !closing && widgetPrefs.hidden && !els.widget.hidden;
+  async function widgetMail(w) {
+    if (!privateShowing(w)) throw "Open the widget first.";
+    const before = privateOpen;
+    privateOpen = true;
+    try {
+      const got = await privateCall("widget_mail", { widget: askingWidget(w) });
+      if (!privateShowing(w) || !privateOpen) throw "The widget is put away.";
+      return got;
+    } catch (e) {
+      if (!before && privateShowing(w)) privateOpen = false;
+      throw e;
+    }
+  }
+  function reviewMail(w, details) {
+    return new Promise((resolve) => {
+      const dialog = el("dialog", "account-review"), unsure = details.before === "unknown";
+      const send = details.do === "send";
+      const heading = el("h2", "", unsure ? "Check Sent first" : send ? "Send this email?" : "Move this email to Trash?");
+      heading.id = "mail-review-title";
+      dialog.setAttribute("aria-labelledby", heading.id);
+      const info = el("dl");
+      for (const [name, value] of [["Account", details.account], [send ? "To" : "From", send ? details.to : details.sender], ["Subject", details.subject || "(No subject)"]]) {
+        info.append(el("dt", "", name), el("dd", "", value || ""));
+      }
+      const cancel = button("Cancel", "btn", () => finish(false));
+      const yes = button(unsure ? "Try Sending Again" : send ? "Send Email" : "Move to Trash", "btn primary", () => finish(true));
+      const check = el("input");
+      check.type = "checkbox";
+      const checked = el("label", "account-review-check");
+      checked.append(check, " I checked Sent and didn’t find this email.");
+      yes.disabled = unsure;
+      check.addEventListener("change", () => { yes.disabled = !check.checked; });
+      function finish(approved) {
+        if (mailReview?.finish !== finish) return;
+        mailReview = null;
+        dialog.close();
+        dialog.remove();
+        resolve({ yes: approved && privateShowing(w), checkedSent: unsure && check.checked });
+      }
+      dialog.addEventListener("cancel", (e) => { e.preventDefault(); finish(false); });
+      const bounds = widgetBody.getBoundingClientRect();
+      dialog.style.left = `${bounds.left + bounds.width / 2}px`;
+      dialog.style.top = `${bounds.top + bounds.height / 2}px`;
+      dialog.style.maxWidth = `${Math.max(120, bounds.width - 16)}px`;
+      dialog.style.maxHeight = `${Math.max(120, bounds.height - 16)}px`;
+      els.widget.append(dialog);
+      dialog.append(heading, info);
+      if (send) dialog.append(el("pre", "account-review-body", details.text));
+      if (unsure) dialog.append(el("p", "", `${({ google: "Gmail", microsoft: "Outlook" })[details.service] || "The provider"} didn’t confirm the last send. It may have gone out.`), checked);
+      dialog.append(actionRow(cancel, yes));
+      mailReview = { finish };
+      dialog.showModal();
+      cancel.focus();
+    });
+  }
+  let preparingMail = false;
+  async function widgetMailAction(w, ask) {
+    if (mailReview || preparingMail) throw "Finish the open email confirmation first.";
+    preparingMail = true;
+    try {
+      const details = await privateCall("widget_mail_ask", { widget: askingWidget(w), ask });
+      const answer = privateShowing(w) && privateOpen ? await reviewMail(w, details) : { yes: false, checkedSent: false };
+      return await privateCall("widget_mail_answer", { token: details.token, ...answer });
+    } finally { preparingMail = false; }
+  }
+
+  function openAccounts(which) {
+    void pageTransition(() => {
+      if (els.settings.hidden) return;
+      showAccounts(which);
+      $("btn-settings-close").focus({ preventScroll: true });
+      retarget();
+    });
+  }
+  async function readyAccounts() {
+    [kindsHere] = await Promise.all([invoke("list_kinds").then((k) => k || kindsHere, () => kindsHere), loadAccounts()]); // (names, and who's signed in)
+    shortcuts = (settings.shortcuts || []).slice(0, maxShortcuts());
+    archivedShortcuts = settings.archivedShortcuts || [];
+  }
+  $("settings-accounts").addEventListener("click", async () => { await readyAccounts(); openAccounts("list"); });
+  function backFromSettings() {
+    if (!accountsPage) return goBackToLuna();
+    void pageTransition(() => {
+      const from = accountsPage;
+      showAccounts(from === "list" ? null : "list");
+      const back = `[data-account="${managed}"]`;
+      (from === "list" ? $("settings-accounts") : $("accounts-page").querySelector(back) || $("btn-settings-close")).focus({ preventScroll: true });
+      retarget();
+    });
+  }
   function backToSettingsFromLibrary() {
     void pageTransition(() => {
       if (!libraryFromSettings) return;
@@ -6015,15 +6461,16 @@
   }, true);
   document.addEventListener("pointerdown", () => byKeys(false), true);
   listen("bubble-show", () => byKeys(false));
-  $("btn-settings-close").addEventListener("click", () => goBackToLuna());
+  $("btn-settings-close").addEventListener("click", backFromSettings);
   // Esc is Back, everywhere: one step at a time toward Luna.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (mailReview) { e.preventDefault(); return mailReview.finish(false); }
     if (!els.draft.hidden) return newWidget.back();
     if (preview) return closePreview();
     if (widgetChat && !pickerOpen()) return void leaveWidgetChat({ freshNew: true });
     if (!els.widget.hidden) return widgetBack();
-    if (!els.settings.hidden) return goBackToLuna();
+    if (!els.settings.hidden) return backFromSettings();
     if (pickerOpen()) return backFromPicker();
     goBackToLuna();
   });
@@ -6456,10 +6903,60 @@
     for (const w of [widget, parked]) {
       if (w?.frame && w.info.label && w.info.label === p.label) {
         w.info.state = p.state || null;
+        continueConnecting(w);
         tellKind(w, { op: "site-state", data: w.info.state });
       }
     }
   });
+  // You pressed Connect: if the website says you're signed out there, its own sign-in opens
+  // by itself. Already signed in, or no answer in time, the widget just stays open.
+  const CONNECT_WAIT = 15000;
+  function beginConnecting(w) {
+    const started = w.connecting = performance.now();
+    showNote(`Connecting to ${w.info.site.host}…`, CONNECT_WAIT);
+    setTimeout(() => {
+      if (w.connecting !== started || w !== widget) return;
+      w.connecting = 0;
+      if (shown && !closing) showNote("Connected. If it asks you to sign in, choose Open Full Page above.", 8000);
+    }, CONNECT_WAIT);
+    continueConnecting(w);
+  }
+  // The website's own sign-in: its script goes there, Luna shows the page, and brings the
+  // widget back once that's done.
+  function startSignIn(w) {
+    const index = w.index, label = w.info.label;
+    if (!label) return;
+    invoke("widget_act", { index, label, message: { action: "signin" } }).then(() => {
+      if (w === widget && shown && !closing) openPage();
+    }).catch((e) => showNote(String(e), 5000));
+  }
+  function continueConnecting(w) {
+    const signedOut = w.info.state?.signIn;
+    if (!w.connecting || w !== widget || typeof signedOut !== "boolean") return;
+    w.connecting = 0;
+    if (!shown || closing || !widgetPrefs.hidden) return;
+    if (!signedOut) return showNote("Connected. You’re signed in.");
+    startSignIn(w);
+  }
+  const READS = { mail: "email", tasks: "tasks", calendar: "calendar", files: "files" };
+  // What a widget that isn't connected shows in place of its page: why, with what, and
+  // Connect. The words about access are always Luna's own.
+  function connectScreen(info, connect) {
+    const c = info.connect || { way: "site", host: info.site.host }, name = info.name || "This widget";
+    const words = el("p", "widget-empty");
+    words.append(el("strong", "", c.why || `Connect ${name}`));
+    words.append(c.way === "site" ? `${name} uses ${c.host}, signed in as you. It can see and do what you can there, so only connect widgets you trust. You can disconnect it in Widget Settings.`
+      : c.way === "account" ? `${name} needs your ${c.services.map((s) => PROVIDERS[s]).join(" or ")} account to read your ${READS[c.reads]}. This version of Luna can only connect email.`
+        : c.way === "key" ? `${name} needs a key from ${c.host}. This version of Luna can’t keep keys yet.`
+          : `${name} asks to connect in a way this version of Luna doesn’t know.`);
+    const parts = [words];
+    if (connect) {
+      const actions = el("div", "widget-actions");
+      actions.append(connect);
+      parts.push(actions);
+    }
+    widgetBody.replaceChildren(...parts);
+  }
   // The page's height, for a widget that fits its content (kind.json `fitContent`).
   function fitKind(w, height) {
     if (!w?.frame || !w.info.fitContent || !Number.isFinite(height)) return;
@@ -6476,6 +6973,7 @@
   let parked = null;
   const dropParked = () => { parked?.frame?.remove(); parked = null; };
   function closeWidget() {
+    if (widget?.info.private) leaveMail();
     widgetPrefs.hidden = true;
     widgetPrefs.inert = false;
     widgetPrefs.replaceChildren();
@@ -6530,22 +7028,38 @@
     if (info.widget.kind === "kind" && info.site && !info.site.allowed) {
       // A widget that works with a website does nothing there until you allow it.
       const w = widget;
-      const allow = button("Allow", "btn primary", async () => {
+      const allow = button("Connect", "btn primary", async () => {
         if (allow.disabled) return;
         allow.disabled = true;
-        const current = () => widget === w && request === panelRequest && !closing;
+        // (from now: a visit to Widget Settings and back is a newer request than its opening)
+        const request = panelRequest, current = () => widget === w && request === panelRequest && !closing;
         try {
           await allowSite(info.widget.id, info.site.host);
           const next = await invoke("widget_info", { index });
-          if (current()) await openWidget(index, false, request, { widget: next });
+          if (!current()) return;
+          await openWidget(index, false, request, { widget: next });
+          if (widget?.info.site?.allowed && request === panelRequest) beginConnecting(widget);
         } catch (e) {
           allow.disabled = false;
-          if (current()) showNote(`Couldn't allow it: ${e}`);
+          if (current()) showNote(`Couldn't connect it: ${e}`);
         }
       });
-      const actions = el("div", "widget-actions");
-      actions.append(allow);
-      widgetBody.replaceChildren(el("p", "widget-empty", `${info.name || "This widget"} works with ${info.site.host}, signed in as you.`), actions);
+      connectScreen(info, allow);
+    } else if (info.private) {
+      // (asked again at every opening: what you chose may have changed since)
+      const w = widget;
+      [w.access] = await Promise.all([invoke("accounts_widget", { kind: info.widget.id, target: info.target }).catch((e) => ({ error: String(e), accounts: [] })), loadAccounts()]);
+      if (widget !== w || request !== panelRequest) return;
+      if (behind) { /* (its Settings show: its page comes when you go back to it) */ }
+      else if (widgetSignInNext?.key === accountWidgetKey(w)) {
+        const a = w.access.accounts.find((a) => a.id === widgetSignInNext.id);
+        widgetSignInNext = null;
+        if (a) editWidgetAccess(w, a); else renderAccountWidget();
+      } else if (w.access.accounts.some((a) => a.may.length)) renderKind(w, false, panelChanging);
+      else renderAccountWidget();
+      sayAccountsNote();
+    } else if (info.widget.kind === "kind" && info.connect && info.connect.way !== "site") {
+      connectScreen(info);
     } else if (info.widget.kind === "kind") {
       if (reuse) {
         // (moving or re-adding a frame would reload it: clear around it instead)
@@ -6566,6 +7080,10 @@
     }
     renderWidgetAccount();
     snapHeight();
+    // (you chose Sign In in Accounts)
+    const next = signInNext;
+    signInNext = null;
+    if (next && next.kind === info.widget.id && next.target === info.target && info.site?.allowed) beginConnecting(widget);
   }
 
   function follow(ms, then, el) {
@@ -6626,7 +7144,7 @@
     if (kept) return;
     const request = panelRequest;
     const info = await invoke("widget_info", { index }).catch(() => null);
-    if (shown || request !== panelRequest || !info?.preload || info.widget.kind !== "kind" || !(info.kindVersion > 0)) return;
+    if (shown || request !== panelRequest || !info?.preload || info.private || info.widget.kind !== "kind" || !(info.kindVersion > 0)) return;
     closeWidget();
     dropParked();
     parked = { index, info, background: true };
@@ -6668,7 +7186,7 @@
   function loadKind(w) {
     w.frame.src = w.info.widget.url;
     // its file is read while the page loads, not after
-    if (w.info.preload) w.initialRead = invoke("widget_read", w.fileKey).catch(() => null);
+    if (w.info.preload && watchesWidgetFile(w)) w.initialRead = invoke("widget_read", w.fileKey).catch(() => null);
   }
   // `later`: its frame takes its place now (so it can be measured), its page loads with loadBehind.
   function renderKind(w = widget, background = false, later = false) {
@@ -6687,8 +7205,13 @@
     if (!background) pollKind(w);
     reportWidgetOpen();
   }
+  const watchesWidgetFile = (w) => !w.info.private && w.info.keepsFile !== false;
+  const showingWidgetFile = (w) => shown && !closing && widget === w && !w.paused && !els.widget.hidden && widgetPrefs.hidden && els.draft.hidden;
   function pollKind(w) {
-    widgetPoll = setInterval(() => shown && widget === w && !w.paused && keptChanged(w), 1000);
+    clearInterval(widgetPoll);
+    widgetPoll = watchesWidgetFile(w) ? setInterval(() => {
+      if (showingWidgetFile(w) && !w.filePollPending) void keptChanged(w);
+    }, 1000) : 0;
   }
   function pauseKind(w, whileEditing = false) {
     if (!w?.frame || w.paused || (!w.keepWarm && !whileEditing)) return;
@@ -6704,7 +7227,7 @@
     tellKind(w, { op: "kind-visible", visible: true });
     pollKind(w);
   }
-  const tellKind = (w, m) => w.frame.contentWindow && w.frame.contentWindow.postMessage({ luna: 1, ...m }, "*");
+  const tellKind = (w, m) => w.frame?.contentWindow && w.frame.contentWindow.postMessage({ luna: 1, ...m }, "*");
   // her colours and sizes as they are now, for the page to take on
   function kindLook() {
     const cs = getComputedStyle(document.documentElement), vars = {};
@@ -6717,6 +7240,24 @@
     if (preview && e.source === preview.frame.contentWindow) return previewMessage(m);
     const w = [widget, parked].find((x) => x?.frame && e.source === x.frame.contentWindow);
     if (!w || !m || m.luna !== 1) return;
+    if (w.info.private) {
+      const reply = (p) => p.then((value) => tellKind(w, { re: m.id, value }), (err) => tellKind(w, { re: m.id, error: String(err) }));
+      if (m.op === "mail") return void reply(widgetMail(w));
+      if (m.op === "mail-open" || m.op === "mail-action") {
+        if (!privateShowing(w) || !privateOpen || !navigator.userActivation?.isActive) {
+          return tellKind(w, { re: m.id, error: "Choose the email or action in the open widget first." });
+        }
+        if (m.op === "mail-action") return void reply(widgetMailAction(w, m.data));
+        const { account, id } = m.data || {};
+        return void reply(privateCall("widget_mail_open", { widget: askingWidget(w), account, id })
+          .then((value) => { if (!privateShowing(w) || !privateOpen) throw "The widget is put away."; return value; }));
+      }
+      // Explicit allowlist: unsanitized messages, file/network writes, and background work stay out.
+      if (!["hello", "ready", "fit"].includes(m.op)) {
+        if (m.id) tellKind(w, { re: m.id, error: "A widget with account access can’t save files or contact websites." });
+        return;
+      }
+    }
     // a paused page may still finish loading what it shows; it can't act or save
     const reading = ["hello", "keep-warm", "ready", "read", "error", "site-account"].includes(m.op) || (m.op === "preferences" && typeof m.data !== "string");
     if (w.paused && !reading) {
@@ -6797,13 +7338,18 @@
     else if (m.id && (m.op === "cache" || m.op === "notify")) tellKind(w, { re: m.id, error: "Only a widget's background page can do that." });
   });
   async function keptChanged(w) {
-    const stamp = await invoke("widget_stamp", w.fileKey).catch(() => w.stamp);
-    if (widget !== w || w.paused || stamp === w.stamp) return;
-    const k = await invoke("widget_read", w.fileKey).catch(() => null);
-    // (it may be the page's own save, landing meanwhile)
-    if (!k || widget !== w || w.paused || k.stamp === w.stamp) return;
-    w.stamp = k.stamp;
-    tellKind(w, { op: "changed", text: k.text });
+    w.filePollPending = true;
+    try {
+      const stamp = await invoke("widget_stamp", w.fileKey).catch(() => w.stamp);
+      if (!showingWidgetFile(w) || stamp === w.stamp) return;
+      const k = await invoke("widget_read", w.fileKey).catch(() => null);
+      // (it may be the page's own save, landing meanwhile)
+      if (!k || !showingWidgetFile(w) || k.stamp === w.stamp) return;
+      w.stamp = k.stamp;
+      tellKind(w, { op: "changed", text: k.text });
+    } finally {
+      w.filePollPending = false;
+    }
   }
 
   // a program or file: what it is, and Open
@@ -6849,6 +7395,12 @@
     if (widgetPrefs.inert) return;
     const w = widget, request = ++panelRequest;
     loadBehind(w);
+    if (w.info.private) {
+      // (its page was put away with its mail)
+      await pageTransition(() => openWidget(w.index, false, request));
+      if (request === panelRequest) $("btn-widget-settings").focus({ preventScroll: true });
+      return;
+    }
     await pageTransition(() => {
       if (widget !== w || request !== panelRequest || widgetPrefs.hidden) return;
       widgetPrefs.hidden = true;
@@ -6991,6 +7543,43 @@
     })];
   }
 
+  function accountChoices(w) {
+    if (!w.access || w.access.error) return [el("p", "group-note", w.access?.error || "Go back to the widget to connect it.")];
+    return [button("Manage Account Access…", "item item-action", async () => {
+      if (widget !== w) return;
+      const request = ++panelRequest;
+      await pageTransition(() => openWidget(w.index, false, request, { widget: w.info }, true));
+      if (request === panelRequest && widget?.info.private) renderAccountWidget(widget, true);
+    })];
+  }
+  // The website or account a widget needs: first in its Settings, where you'd look for it.
+  function connectionSection(w, sc, section) {
+    const host = w.info.site?.host, k = kindOf(sc.kind);
+    if (w.info.private) return section("Accounts", ...accountChoices(w));
+    if (!host || !k) return [];
+    const on = siteAllowed(k), signedOut = w.info.state?.signIn;
+    const acts = [];
+    if (!on) acts.push(button("Connect…", "btn tiny primary", widgetBack)); // (its own page asks)
+    else {
+      if (signedOut === true) acts.push(button("Sign In", "btn tiny primary", () => startSignIn(w)));
+      const off = button("Disconnect", "btn tiny", async () => {
+        off.disabled = true;
+        try {
+          await allowSite(k.id, null);
+          if (widget !== w || closing) return;
+          // Back to the widget, which offers to connect again
+          const request = panelRequest;
+          await pageTransition(() => openWidget(w.index, false, request));
+          showNote(`Disconnected from ${host}`);
+        } catch (e) {
+          off.disabled = false;
+          showNote(`Couldn't disconnect it: ${e}`);
+        }
+      });
+      acts.push(off);
+    }
+    return section("Connection", accountRow(host, on ? signInWords(typeof signedOut === "boolean" ? !signedOut : null) : "Not connected", ...acts));
+  }
   async function openWidgetPrefs(ready = null) {
     const w = widget;
     const kind = w?.info.widget.kind;
@@ -7064,7 +7653,7 @@
         status.id = "widget-chat-status";
         chats.append(status);
         chats.setAttribute("aria-describedby", "widget-chat-description widget-chat-status");
-        const parts = [...section("Customize", edit, chats)];
+        const parts = [...connectionSection(w, sc, section), ...section("Customize", edit, chats)];
         parts.push(...section("Options", ...widgetQuickControls(w, sc)));
         const details = [detail("Name", nameOf(sc))];
         if (sc.opens) details.push(detail("Opens", sc.opens));
@@ -7102,7 +7691,7 @@
       w.settingsBaseHeight = els.widget.offsetHeight;
       if (wasFilled) els.widget.classList.add("fills");
       pauseKind(w, true);
-      widgetBody.hidden = true;
+      widgetBody.hidden = true; if (w.info.private) leaveMail(); // (its page is made anew when you go back to it)
       widgetPrefs.hidden = false;
       widgetPrefs.scrollTop = 0;
       $("widget-title").textContent = "Widget Settings";
