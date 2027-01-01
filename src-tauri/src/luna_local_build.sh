@@ -111,15 +111,20 @@ step() {
 # Compile the exact reviewed bytes from a private, neutral path. Rust remapping
 # does not cover every embedded directory (for example CARGO_MANIFEST_DIR).
 # Logs and artifacts still belong to this update; the source copy is disposable.
-scratch=$(mktemp -d /tmp/luna-build.XXXXXXXX)
-step cp -a -- "$approved" "$scratch/source"
+# The path and the flags below stay the same from build to build: Cargo recompiles every
+# library when they change. The cache lock keeps another build out of this folder.
+scratch="/tmp/luna-build.$cache_key"
+rm -rf -- "$scratch"
+mkdir -m 700 -- "$scratch"
+# (new file times, so Cargo never takes changed source for what it built before)
+step cp -R --no-dereference --preserve=mode -- "$approved" "$scratch/source"
 cd -- "$scratch/source/src-tauri"
 unset RUSTFLAGS
 export CARGO_ENCODED_RUSTFLAGS
 CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s\037%s\037%s\037%s\037%s' \
     --remap-path-prefix "$scratch/source=/luna-build" \
     --remap-path-prefix "$HOME=/build" \
-    --remap-path-prefix "$job=/luna-verification")
+    --remap-path-prefix "$(dirname -- "$job")=/luna-verification")
 
 # Always compile the normal configuration. Don't forward development opt-ins
 # or accept feature flags from Chat.

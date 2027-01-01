@@ -248,6 +248,10 @@ struct State {
     was_beside: Option<bool>,
     /// The side the panel had when last known: it's still there while it closes.
     last_panel: Option<bool>,
+    /// Since when the panel has been closing, and whether its side is the row's again already
+    /// (see `TURN_BACK_AFTER`).
+    tuck_since: Option<Instant>,
+    panel_going: bool,
     /// Resting on "Review request" opens what's waiting: since when, and whether this visit of
     /// the pointer already opened it (closing it doesn't reopen it until you come back).
     ask_hover: Option<(Instant, bool)>,
@@ -880,7 +884,7 @@ impl State {
                     now < b.speech_at(self.reduced_motion) + Duration::from_millis(700) || now > b.until
                 })
                 || self.label.as_ref().map(|(_, t)| now - *t < Duration::from_millis(600)).unwrap_or(false)
-                || self.menu.as_ref().map(|m| now - m.since < Duration::from_millis(700) || m.closing.is_some() || !m.settled || self.pointer_near_menu()).unwrap_or(false))
+                || self.menu.as_ref().map(|m| now - m.since < Duration::from_millis(700) || m.turning.is_some() || m.closing.is_some() || !m.settled || self.pointer_near_menu()).unwrap_or(false))
     }
 
     /// Nothing is due yet. Look only at what can't wait for it: the pointer drawing a circle
@@ -1157,6 +1161,8 @@ unsafe fn create_window(sh: &Arc<Shared>, cb: &Arc<Handlers>, hinst: windows_sys
         panel_since: None,
         was_beside: None,
         last_panel: None,
+        tuck_since: None,
+        panel_going: false,
         ask_hover: None,
         ask_panel: None,
     };

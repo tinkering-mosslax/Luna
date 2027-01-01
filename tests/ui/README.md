@@ -114,6 +114,9 @@ The suite reports a pass only if the script exits successfully and ends with
 - `chat-tables.js` checks tables in saved and streaming replies, wrapping as the
   pane resizes, and local keyboard scrolling for wide tables. It also checks that ordinary
   pipes and fenced code stay text and HTML in cells is not executed.
+- `chat-stream.js` streams random Markdown in pieces and compares every step with the same
+  text drawn whole. It also checks that a long reply's finished paragraphs aren't read again.
+  `LUNA_STREAM_SEED` and `LUNA_STREAM_REPLIES` choose another run.
 - `reply.js` checks exact timed replies, single and multiple lingering replies, stale
   targets, and cold and prewarmed views. Reply and the desktop working dots dismiss
   open project and command menus. It also checks that drafts and attachments stay

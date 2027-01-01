@@ -47,7 +47,11 @@ parts that work like it change with it.
    If you close mid-entrance, the exit takes over at the current glass scale and opacity;
    text fades from its current opacity and is gone before the glass shrinks.
    When Back returns to the row, the host hides the panel first, then
-   lets the row appear on the side it will actually occupy.
+   lets the row appear on the side it will actually occupy. A row that was already out beside
+   the panel turns back to its usual side, unless the pointer is on one of its bubbles (resting
+   on Luna herself doesn't hold it). It sets off 0.1 s into the panel's sink, easing in and
+   out (0.38 s a bubble), so it comes round her as the last of the panel goes in. A turn always
+   finishes before another can begin.
    **What's over her head comes out of her and goes back into her** (`cat_native/presence.rs`): the
    working dots, **Reply**, **Review request**, a widget's message and her own words, all alike. It
    grows from a small drop at her head (a no-bounce spring, settled in 0.3 s) and sinks back in
@@ -227,7 +231,8 @@ typing dots, a reply, or a new line of a streaming reply joins the end of a conv
 you are following, or the composer shrinks after a long message, every row on screen
 moves by the same distance. So the change is applied at once and the whole transcript is
 drawn back where it was by one shared offset (`translate` on the rows near the view: FLIP; not an inherited CSS variable,
-which would restyle every word in the transcript each frame). A
+which would restyle every word in the transcript each frame). Only the part of a streaming
+reply after its last finished paragraph is read and drawn again (`updateReply`). A
 critically damped spring (ω 15/s) brings it to zero in about 0.3 s, without overshoot. A
 change mid-glide adds to the offset and keeps the spring's speed, so a send followed a
 few milliseconds later by the typing dots, or a reply wrapping onto new lines while it
