@@ -410,14 +410,20 @@ pub(crate) fn widget_info(app: AppHandle, index: usize) -> R<serde_json::Value> 
         v["preload"] = json!(kind.preload && !sc.features.as_ref().is_some_and(|features| features.disable_preload));
         // (whether Luna shows notices left for it while it's closed: Windows only)
         v["desktopNotices"] = json!(cfg!(windows) && kind.desktop_notices);
-    }
-    if let widgets::Widget::Kind { id, .. } = &widget {
-        let kind = kinds::find(id).ok_or_else(|| not_installed(id))?;
         let chosen = sc.features.as_ref().map(|f| &f.options);
         v["options"] = json!(kinds::options(&kind).into_iter().map(|o| json!({
             "id": o.id, "label": o.label, "on": chosen.and_then(|c| c.get(&o.id)).copied().unwrap_or(o.default),
         })).collect::<Vec<_>>());
         v["fitContent"] = json!(kind.fit_content);
+        v["connect"] = json!(kinds::connection(&kind));
+        let private = kinds::uses_accounts(&kind);
+        if private {
+            // (its page exists only while you look at it)
+            v["private"] = json!(true);
+            v["preload"] = json!(false);
+            v["canPreload"] = json!(false);
+        }
+        v["keepsFile"] = json!(!(private || kind.site.is_some() && kind.file.trim().is_empty()));
         // A widget that works with a website: whether you allowed it, and what its page
         // last reported (only once allowed: nothing of the site is open before).
         if let Some(origin) = kinds::site_home(&kind) {
@@ -459,6 +465,14 @@ pub(crate) fn widget_act(app: AppHandle, index: usize, label: String, message: s
     crate::pages::wake(&page);
     let origin = json!(plan.origin);
     page.eval(format!("location.origin === {origin} && window.__luna?.receive?.({text})")).map_err(|e| e.to_string())
+}
+
+/// Open one of your widgets from another of Luna's own pages, as choosing its bubble does.
+#[tauri::command]
+pub(crate) fn show_widget(app: AppHandle, kind: String, target: String) -> R<()> {
+    let index = lock(&app.state::<SharedAgent>().inner).cfg.shortcuts.iter()
+        .position(|s| s.kind == kind && s.target == target).ok_or("That bubble isn't on Luna.")?;
+    open_bubble(&app, &format!("widget:{index}"))
 }
 
 /// Show a site widget's whole page, by Luna, in place of the widget.
@@ -685,7 +699,10 @@ fn installed_kinds(app: &AppHandle) -> serde_json::Value {
         .map(|k| {
             let version = kind_package::installed_version(&k.id).unwrap_or(0);
             let caps = kinds::capabilities(&k, kinds::has_animations(&k.id));
-            json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id), "version": version, "caps": caps })
+            // Whether its website last said you're signed in there (null: it hasn't said).
+            let signed_in = cfg.shortcuts.iter().find(|s| s.kind == k.id).and_then(|s| site_plan(&cfg, s))
+                .and_then(|p| last_state(&p.label)).and_then(|s| s.get("signIn")?.as_bool()).map(|out| !out);
+            json!({ "id": k.id, "name": k.name, "about": k.about, "ext": kinds::extension(&k), "glyph": kind_glyph(&k.id), "version": version, "caps": caps, "signedIn": signed_in })
         })
         .collect();
     json!({ "kinds": kinds, "keepIn": kinds::keep_dir(), "folder": kinds::dir() })
@@ -826,9 +843,11 @@ pub(crate) fn forget_removed_bubbles(before: &Config, after: &Config) {
             kinds::forget_preferences(&root, kind, target);
         }
     }
-    for (kind, target) in widgets(&before_all).difference(&widgets(&after_all)) {
+    let gone: Vec<(String, String)> = widgets(&before_all).difference(&widgets(&after_all)).cloned().collect();
+    for (kind, target) in &gone {
         forget_error(kind, target);
     }
+    if !gone.is_empty() { crate::accounts::widgets::forget(gone); }
     crate::widget_workspace::forget_removed(before, after);
     let icons = |list: &[config::Shortcut]| list.iter().filter(|s| s.kind.is_empty())
         .filter_map(|s| match resolve_shortcut(s) { TargetKind::Web(url) => widgets::icon_path(&url), _ => None })
@@ -1067,7 +1086,7 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
 }
 
 /// Resolve the mounted kind's exact kept file; an index can move when another bubble is removed.
-fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf, bool)> {
+pub(crate) fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf, bool)> {
     let agent = app.state::<SharedAgent>();
     let g = lock(&agent.inner);
     if kind.is_empty() || !g.cfg.shortcuts.iter().any(|s| s.kind == kind && s.target == target) {
@@ -1079,6 +1098,13 @@ fn kept_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf
         return Err(why);
     }
     Ok((target.into(), manifest.reminders == "checklist"))
+}
+
+/// A widget that uses your accounts can't leave any of it where something else may read it: files
+/// and the log are open to agents, and what Luna says stays on the desktop after the widget closes.
+pub(crate) fn may_leave_things(kind: &str) -> R<()> {
+    if kinds::find(kind).is_some_and(|k| kinds::uses_accounts(&k)) { return Err("A widget that uses your accounts can't save anything or contact anyone by itself.".into()); }
+    Ok(())
 }
 
 fn widget_data_file(app: &AppHandle, kind: &str, target: &str) -> R<(std::path::PathBuf, bool)> {
@@ -1105,6 +1131,7 @@ pub(crate) fn widget_read(window: tauri::Window, app: AppHandle, kind: String, t
 #[tauri::command]
 pub(crate) fn widget_write(window: tauri::Window, app: AppHandle, kind: String, target: String, text: String) -> R<u64> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
+    may_leave_things(&kind)?;
     let (path, checklist) = widget_data_file(&app, &kind, &target)?;
     let stamp = kinds::keep(&path, &text)?;
     // Only checklist writes change reminders; the periodic scan is unchanged.
@@ -1119,6 +1146,7 @@ pub(crate) fn widget_write(window: tauri::Window, app: AppHandle, kind: String, 
 pub(crate) fn widget_preferences(window: tauri::Window, app: AppHandle, kind: String, target: String, text: Option<String>) -> R<String> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
     kept_file(&app, &kind, &target)?;
+    if text.is_some() { may_leave_things(&kind)?; }
     let agent = app.state::<SharedAgent>();
     let g = lock(&agent.inner);
     let sc = g.cfg.shortcuts.iter().find(|s| s.kind == kind && s.target == target).ok_or("That bubble was removed.")?;
@@ -1253,6 +1281,7 @@ pub(crate) fn note_error(app: &AppHandle, kind: &str, target: &str, message: &st
 pub(crate) fn widget_error(window: tauri::Window, app: AppHandle, kind: String, target: String, message: String) -> R<()> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
     kept_file(&app, &kind, &target)?;
+    let message = if may_leave_things(&kind).is_ok() { message } else { "Something went wrong in this widget's page.".into() };
     note_error(&app, &kind, &target, &message);
     Ok(())
 }
@@ -1281,6 +1310,7 @@ pub(crate) fn forget_error(kind: &str, target: &str) {
 #[tauri::command]
 pub(crate) fn widget_animate(app: AppHandle, kind: String, target: String, name: String, text: String) -> R<bool> {
     kept_file(&app, &kind, &target)?;
+    may_leave_things(&kind)?;
     let text: String = text.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
     #[cfg(windows)]
     {

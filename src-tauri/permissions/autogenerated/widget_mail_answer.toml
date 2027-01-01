@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-mail-answer"
+description = "Enables the widget_mail_answer command without any pre-configured scope."
+commands.allow = ["widget_mail_answer"]
+
+[[permission]]
+identifier = "deny-widget-mail-answer"
+description = "Denies the widget_mail_answer command without any pre-configured scope."
+commands.deny = ["widget_mail_answer"]

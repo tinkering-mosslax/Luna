@@ -48,9 +48,53 @@ pub(crate) fn with_quiet_build<T>(stop: impl FnOnce() -> Result<(), String>, act
     platform::with_quiet_build(stop, action)
 }
 
+/// Something only you may see is on screen, or about to be.
+static PRIVATE_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// (chat.js puts your message back in the box when it gets this)
+#[cfg(all(windows, feature = "local-build"))]
+pub(crate) fn check_private_view() -> Result<(), String> {
+    if PRIVATE_VIEW.load(std::sync::atomic::Ordering::SeqCst) { return Err("A widget is showing private things, so Luna's agents are paused. Close it and try again.".into()); }
+    Ok(())
+}
+pub(crate) fn private_view_open() -> bool { PRIVATE_VIEW.load(std::sync::atomic::Ordering::SeqCst) }
+/// Opening and closing it take turns.
+static PRIVATE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// End Luna's agents (`rest` asks her chats to) and let none start until `close_private_view`:
+/// an agent could read the screen. An error means nothing private may be shown.
+pub(crate) fn open_private_view(rest: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    #[cfg(all(windows, feature = "local-build"))]
+    {
+        use std::sync::atomic::Ordering::SeqCst;
+        guard_build_host()?;
+        let _turn = PRIVATE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if PRIVATE_VIEW.swap(true, SeqCst) { return Ok(()); }
+        let quiet = platform::seal_agents(rest);
+        if quiet.is_err() { PRIVATE_VIEW.store(false, SeqCst); }
+        quiet
+    }
+    #[cfg(not(all(windows, feature = "local-build")))]
+    {
+        let _ = rest;
+        Err("This Luna can't pause her agents, so she can't show private things.".into())
+    }
+}
+
+/// Call once nothing private is on screen any more.
+pub(crate) fn close_private_view() -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _turn = PRIVATE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    if !PRIVATE_VIEW.load(SeqCst) { return Ok(()); }
+    #[cfg(all(windows, feature = "local-build"))]
+    platform::release_agents()?;
+    PRIVATE_VIEW.store(false, SeqCst);
+    Ok(())
+}
+
 #[cfg(all(windows, feature = "local-build"))]
 pub(crate) fn check_agent_launch() -> Result<(), String> {
     if crate::luna_build::active() { return Err(LAUNCH_PAUSED.into()); }
+    check_private_view()?;
     platform::check_agent_launch()
 }
 
@@ -62,6 +106,16 @@ pub(crate) fn new_private_build_grant(path: &Path) -> std::io::Result<std::fs::F
     platform::new_private_build_grant(path)
 }
 
+/// Are agents kept out of this process? Ask before holding or reading a secret.
+pub(crate) fn guarded() -> bool {
+    #[cfg(all(windows, feature = "local-build"))]
+    return guard_build_host().is_ok();
+    #[cfg(not(all(windows, feature = "local-build")))]
+    false
+}
+#[cfg(all(windows, test, feature = "local-build"))]
+pub(crate) use platform::as_agent;
+
 /// The command that starts `program` for an agent, unable to change widget code or Luna's
 /// settings. `projects`: folders it works with, whose widget packages are protected too.
 pub fn command(program: &Path, projects: &[&str]) -> Command {
@@ -71,6 +125,7 @@ pub fn command(program: &Path, projects: &[&str]) -> Command {
     let own = std::env::current_exe().unwrap_or_default(); // (missing: it won't start)
     let mut cmd = Command::new(own);
     cmd.args(helper_args(&protected(projects), program));
+    cmd.env_remove("LUNA_TEST_GOOGLE_REGISTRATION");
     #[cfg(all(windows, feature = "local-build"))]
     platform::attach_build_gate(&mut cmd);
     cmd
@@ -206,7 +261,7 @@ mod platform {
     #[cfg(feature = "local-build")]
     mod build_gate;
     #[cfg(feature = "local-build")]
-    pub(super) use build_gate::{attach as attach_build_gate, check_agent_launch, with_quiet_build};
+    pub(super) use build_gate::{attach as attach_build_gate, check_agent_launch, release_agents, seal_agents, with_quiet_build};
 
     #[cfg(feature = "local-build")]
     pub(super) fn new_private_build_grant(path: &Path) -> std::io::Result<std::fs::File> {
@@ -226,6 +281,34 @@ mod platform {
     }
 
     const WRITES: u32 = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER;
+
+    /// Do something with what an agent's token may read.
+    #[cfg(all(test, feature = "local-build"))]
+    pub(crate) fn as_agent<T>(what: impl FnOnce() -> T) -> T {
+        unsafe {
+            let mine = own_token().unwrap();
+            let off = SID_AND_ATTRIBUTES { Sid: sid(NOT_AGENTS).unwrap(), Attributes: 0 };
+            let mut limited = null_mut();
+            let made = CreateRestrictedToken(mine.0, WRITE_RESTRICTED, 1, &off, 0, null(), 0, null(), &mut limited);
+            assert_ne!(made, 0, "{}", last("agent token"));
+            let limited = Handle(limited);
+            assert_ne!(ImpersonateLoggedOnUser(limited.0), 0, "{}", last("agent token"));
+            let got = what();
+            assert_ne!(RevertToSelf(), 0, "{}", last("agent token"));
+            got
+        }
+    }
+
+    fn agent_lifetime_job() -> Result<Handle, String> {
+        unsafe {
+            let job = Handle(CreateJobObjectW(null(), null()));
+            if job.0.is_null() { return Err(last("job")); }
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as _, size_of_val(&limits) as u32) == 0 { return Err(last("job")); }
+            Ok(job)
+        }
+    }
 
     // winnt.h's group attributes
     const GROUP_ENABLED: u32 = 0x4;
@@ -469,11 +552,7 @@ mod platform {
             let default = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
             if SetTokenInformation(limited.0, TokenDefaultDacl, &default as *const _ as _, size_of::<TOKEN_DEFAULT_DACL>() as u32) == 0 { return Err(last("default permissions")); }
 
-            let job = Handle(CreateJobObjectW(null(), null()));
-            if job.0.is_null() { return Err(last("job")); }
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as _, size_of_val(&limits) as u32) == 0 { return Err(last("job")); }
+            let job = agent_lifetime_job()?;
 
             #[cfg(feature = "local-build")]
             refuse_wsl(&job)?;
@@ -496,10 +575,13 @@ mod platform {
             let (process, thread) = (Handle(started.hProcess), Handle(started.hThread));
             // Enroll the suspended process before adding its nested lifetime job.
             #[cfg(feature = "local-build")]
-            if let Err(e) = build_gate::admit(process.0) {
-                TerminateProcess(process.0, 1);
-                return Err(e);
-            }
+            let host = match build_gate::admit(process.0) {
+                Ok(host) => host,
+                Err(e) => {
+                    TerminateProcess(process.0, 1);
+                    return Err(e);
+                }
+            };
             if AssignProcessToJobObject(job.0, process.0) == 0 {
                 let e = last("job");
                 TerminateProcess(process.0, 1);
@@ -508,6 +590,9 @@ mod platform {
             ResumeThread(thread.0);
             // Let go of the pipes: the agent closing its side must reach Luna.
             for h in [start.hStdInput, start.hStdOutput, start.hStdError] { CloseHandle(h); }
+            #[cfg(feature = "local-build")]
+            build_gate::wait_for_agent(&process, &host, &job);
+            #[cfg(not(feature = "local-build"))]
             WaitForSingleObject(process.0, INFINITE);
             let mut code = 1;
             GetExitCodeProcess(process.0, &mut code);

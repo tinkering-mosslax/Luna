@@ -1,10 +1,10 @@
 //! Offline Google Calendar policy core. Compiled only for tests until the trusted host,
 //! Windows credential vault and fixed Google endpoints are wired up and verified.
-mod connection;
 mod google;
 mod grant;
 mod sync;
 
+use crate::accounts::connection;
 use connection::{Connection, Consent, EffectResult, State};
 use grant::{Access, Caller, Grant};
 use sync::{Completion, Operation, Outcome, Request, Sync};

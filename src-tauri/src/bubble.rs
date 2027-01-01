@@ -798,6 +798,9 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
         .always_on_top(true)
         .visible(false)
         .focused(false)
+        .on_page_load(|_, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Finished { crate::accounts::page::page_gone(); }
+        })
         .additional_browser_args(BROWSER_ARGS);
     if let Some((x, y, _)) = place {
         // a first guess in logical pixels; corrected to exact physical pixels right below
@@ -823,6 +826,7 @@ fn build_bubble(app: &AppHandle, mode: &str, visible: bool, at: Option<u64>) -> 
             #[cfg(windows)]
             chat_native::set(0);
             PREWARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+            crate::accounts::page::page_gone();
             let agent = app2.state::<SharedAgent>();
             let mut g = lock(&agent.inner);
             let was_open = g.chat_open;

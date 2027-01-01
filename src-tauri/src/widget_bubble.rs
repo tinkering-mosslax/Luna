@@ -274,6 +274,7 @@ pub(crate) fn open(app: &AppHandle, serial: u64) {
 pub(crate) async fn widget_bubble(window: Window, app: AppHandle, kind: String, target: String, op: String,
     message: Option<Value>, id: Option<String>) -> Result<(), String> {
     crate::background::check_shared_access(&window, &app, &kind, &target)?;
+    crate::widget_host::may_leave_things(&kind)?;
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     if !cfg.shortcuts.iter().any(|s| s.kind == kind && s.target == target) { return Err("That bubble was removed.".into()); }
     if !may_speak(&cfg, &kind) {

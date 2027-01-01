@@ -15,6 +15,7 @@
 //! folder here (`ui/kinds/README.md` says how, for you and for an agent), or by adding a
 //! downloaded `.lunawidget` from **+ → Install Widget File…** (see kind_package.rs).
 
+use crate::accounts::permissions::May;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,8 @@ pub struct Kind {
     pub background: String,
     /// A website it works with, signed in as you (see `site_home`), once you allow it.
     pub site: Option<KindSite>,
+    /// What it needs you to connect, and why (see `connection`).
+    pub connect: Option<KindConnect>,
     /// On/off choices shown in its Widget Settings and given to its page (`luna.options`).
     pub options: Vec<KindOption>,
     /// Its bubble fits the height its page reports until you size it yourself.
@@ -69,6 +72,22 @@ pub struct KindSite {
     pub home: String,
     /// A script in the widget's folder, run in the site's pages.
     pub script: String,
+}
+
+/// What a widget needs connected before it's any use. It says what, never how: Luna works
+/// that out and does it, and the widget never holds the sign-in.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KindConnect {
+    /// What you get from connecting, in a few words ("See your latest emails here").
+    pub why: String,
+    /// The services it can use, any one of them: "google", "microsoft".
+    pub services: Vec<String>,
+    /// What it would like to do there ("mail.see"…: accounts/permissions.rs lists them all). You
+    /// choose which of these it may.
+    pub uses: Vec<String>,
+    /// A site (exact host name) that gives you a personal key to paste.
+    pub key: String,
 }
 
 /// One on/off choice a widget offers (`id`: letters, digits and dashes).
@@ -92,6 +111,46 @@ pub fn site_home(kind: &Kind) -> Option<String> {
     (url.scheme() == "https" && url.username().is_empty() && url.password().is_none() && url.port().is_none()
         && valid_host(&host) && safe_relative(site.script.trim()) && site.script.trim().ends_with(".js"))
         .then(|| format!("https://{host}"))
+}
+
+/// How a kind gets connected, worked out from its `kind.json`: `site` (you sign in on the
+/// website itself), `account` (Google, Microsoft) or `key` (one you paste). `unknown` is one
+/// this Luna can't read, or that names more than one way. None: it needs nothing.
+/// Naming one grants and reads nothing: you connect it yourself, in the widget.
+pub fn connection(kind: &Kind) -> Option<serde_json::Value> {
+    let c = kind.connect.clone().unwrap_or_default();
+    let why: String = c.why.split_whitespace().collect::<Vec<_>>().join(" ")
+        .chars().filter(|c| !c.is_control()).take(90).collect();
+    let mut ways = Vec::new();
+    if kind.site.is_some() {
+        ways.push(site_home(kind).map(|o| serde_json::json!({ "way": "site", "host": o.trim_start_matches("https://") })));
+    }
+    if !c.services.is_empty() || !c.uses.is_empty() {
+        let mut services = c.services.clone();
+        services.sort();
+        services.dedup();
+        let known = !services.is_empty() && services.iter().all(|s| matches!(s.as_str(), "google" | "microsoft"))
+            && !c.uses.is_empty() && c.uses.iter().all(|u| crate::accounts::permissions::ALL.iter().any(|p| p.id == u));
+        // (what it reads could leave Luna by a website, or while you aren't looking)
+        let alone = kind.network.is_empty() && kind.background.is_empty() && kind.site.is_none();
+        ways.push((known && alone).then(|| serde_json::json!({ "way": "account", "services": services, "uses": May::from(c.uses.clone()).sound() })));
+    }
+    if !c.key.is_empty() {
+        ways.push(valid_host(&c.key).then(|| serde_json::json!({ "way": "key", "host": c.key })));
+    }
+    if ways.is_empty() && kind.connect.is_none() { return None; }
+    let mut way = match ways.as_slice() {
+        [Some(way)] => way.clone(),
+        _ => serde_json::json!({ "way": "unknown" }),
+    };
+    way["why"] = why.into();
+    Some(way)
+}
+
+/// Does it work with accounts you choose (see accounts/widgets.rs)? Then it may do nothing that
+/// could carry what's in them out of Luna.
+pub fn uses_accounts(kind: &Kind) -> bool {
+    connection(kind).is_some_and(|c| c["way"] == "account")
 }
 
 /// The script a kind runs on its site, read from its own folder (capped in size).
@@ -182,6 +241,7 @@ pub fn capabilities(kind: &Kind, has_animations: bool) -> serde_json::Value {
         "animations": has_animations,
         "needsNewer": needs_newer(kind),
         "site": site_home(kind).map(|o| o.trim_start_matches("https://").to_string()),
+        "connect": connection(kind),
     })
 }
 
@@ -783,6 +843,40 @@ mod tests {
         let caps = capabilities(&sites, true);
         assert_eq!(caps["network"], serde_json::json!(["api.weather.com", "site.espn.com"]));
         assert_eq!(caps["animations"], true);
+    }
+
+    #[test]
+    fn luna_works_out_how_a_widget_is_connected() {
+        let read = |json: &str| connection(&serde_json::from_str::<Kind>(json).unwrap());
+        let way = |json: &str| read(json).map(|c| c["way"].as_str().unwrap().to_string());
+        assert_eq!(read(r#"{"name":"To-do"}"#), None);
+        let shop = r#""site":{"home":"https://Shop.example.com/orders","script":"bridge.js"}"#;
+        assert_eq!(read(&format!(r#"{{{shop},"connect":{{"why":" Track\n your parcels "}}}}"#)),
+            Some(serde_json::json!({ "way": "site", "host": "shop.example.com", "why": "Track your parcels" })));
+        assert_eq!(way(&format!("{{{shop}}}")).as_deref(), Some("site"), "an older widget needs no change");
+        assert_eq!(read(r#"{"connect":{"why":"Mail","services":["microsoft","google","google"],"uses":["mail.see"]}}"#),
+            Some(serde_json::json!({ "way": "account", "services": ["google", "microsoft"], "uses": ["mail.see"], "why": "Mail" })));
+        assert_eq!(way(r#"{"connect":{"key":"api.weather.com"}}"#).as_deref(), Some("key"));
+        for bad in [
+            r#"{"connect":{}}"#.to_string(),
+            r#"{"connect":{"services":["other"],"uses":["mail.see"]}}"#.into(),
+            r#"{"connect":{"services":["google"],"uses":["mail.see","mail.everything"]}}"#.into(),
+            r#"{"connect":{"services":["google"]}}"#.into(),
+            r#"{"connect":{"key":"https://api.weather.com/v1"}}"#.into(),
+            r#"{"site":{"home":"http://shop.example.com","script":"bridge.js"}}"#.into(),
+            format!(r#"{{{shop},"connect":{{"key":"api.weather.com"}}}}"#),
+            r#"{"connect":{"key":"api.weather.com","services":["google"],"uses":["mail.see"]}}"#.into(),
+            r#"{"connect":{"services":["google"],"uses":["mail.see"]},"network":["example.com"]}"#.into(),
+            r#"{"connect":{"services":["google"],"uses":["mail.see"]},"background":"work.html"}"#.into(),
+        ] {
+            assert_eq!(way(&bad).as_deref(), Some("unknown"), "{bad}");
+        }
+        let mail = |json: &str| uses_accounts(&serde_json::from_str::<Kind>(json).unwrap());
+        assert!(mail(r#"{"connect":{"services":["google"],"uses":["mail.see"]}}"#));
+        assert_eq!(read(r#"{"connect":{"services":["google"],"uses":["mail.open"]}}"#).unwrap()["uses"], serde_json::json!(["mail.see", "mail.open"]), "with what it needs");
+        assert!(!mail(r#"{"connect":{"services":["google"],"uses":["tasks.see"]}}"#) && !mail(&format!("{{{shop}}}")));
+        let long = Kind { connect: Some(KindConnect { why: "a".repeat(500), ..Default::default() }), ..Default::default() };
+        assert_eq!(connection(&long).unwrap()["why"].as_str().unwrap().len(), 90);
     }
 
     #[test]

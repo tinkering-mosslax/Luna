@@ -18,9 +18,10 @@ mod kind_animation;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod widget_notices;
 mod widget_net;
+mod accounts;
 #[cfg(test)]
 mod calendar;
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))] // (only mail is in use so far)
 mod google_connections;
 #[cfg(all(windows, feature = "local-build"))]
 mod luna_build;
@@ -1214,6 +1215,7 @@ pub fn run() {
             );
             #[cfg(all(windows, feature = "local-build"))]
             agent.watch_build_inputs();
+            accounts::page::stay_signed_in();
             app.manage(agent);
             {
                 let cfg = cfg.clone();
@@ -1371,6 +1373,20 @@ pub fn run() {
             widget_workspace::widget_draft_forget,
             widget_host::widget_act,
             widget_host::widget_page,
+            widget_host::show_widget,
+            accounts::page::accounts_status,
+            accounts::page::accounts_connect,
+            accounts::page::accounts_cancel,
+            accounts::page::accounts_disconnect,
+            accounts::page::show_accounts,
+            accounts::page::accounts_put_away,
+            accounts::page::accounts_permit,
+            accounts::widgets::accounts_widget,
+            accounts::widgets::accounts_widget_use,
+            accounts::widgets::widget_mail,
+            accounts::widgets::widget_mail_open,
+            accounts::widgets::widget_mail_ask,
+            accounts::widgets::widget_mail_answer,
             widget_host::widget_back,
             widget_host::widget_state,
             widget_host::widget_icon,
@@ -1446,6 +1462,8 @@ mod permission_tests {
         let popup = include_str!("../capabilities/widget-menu.json");
         let authoring = include_str!("../capabilities/widget-authoring.json");
         let chat_build = include_str!("../capabilities/chat-build.json");
+        let accounts = include_str!("../capabilities/accounts.json");
+        assert!(accounts.contains("\"windows\": [\"chat\"]") && !accounts.contains("remote"));
         assert!(chat_build.contains("\"windows\": [\"chat\"]") && !chat_build.contains("remote"));
         assert_eq!(chat_build.matches("\"allow-").count(), 2);
         assert!(authoring.contains("\"windows\": [\"chat\"]"), "widget authoring is Luna's bubble only");
@@ -1453,8 +1471,10 @@ mod permission_tests {
             assert!(build.contains(&format!("\"{c}\"")), "{c} is missing from build.rs");
             let perm = format!("\"allow-{}\"", c.replace('_', "-"));
             let other = [granted, remote, worker, approval, popup, authoring].iter().any(|scope| scope.contains(&perm));
-            let build_only = chat_build.contains(&perm);
-            assert!(other || build_only, "{c} isn't granted");
+            let (build_only, mine_only) = (chat_build.contains(&perm), accounts.contains(&perm));
+            assert!(other || build_only || mine_only, "{c} isn't granted");
+            assert_eq!(c.contains("account") || c.starts_with("widget_mail"), mine_only, "{c}");
+            if mine_only { assert!(!other && !build_only, "{c} isn't exclusive to Luna's own bubble"); }
             assert_eq!(["chat_build_automation", "show_last_build"].contains(c), build_only);
             if build_only { assert!(!other, "{c} isn't exclusive to Main Chat"); }
             if authoring.contains(&perm) {

@@ -31,7 +31,7 @@ const release = { version: '0.1.1', url: 'https://example.test/luna-release' };
     const fromNotice = () => p.evaluate(() => window.__emit('bubble-show', { mode: 'settings:update' }));
     async function checkVersion() {
       await p.waitForFunction(() => {
-        const body = document.querySelector('#settings .sheet-body');
+        const body = document.querySelector('#settings-body');
         const button = document.querySelector('#btn-update');
         const { top, bottom } = button.getBoundingClientRect();
         const viewport = body.getBoundingClientRect();
@@ -57,7 +57,7 @@ const release = { version: '0.1.1', url: 'https://example.test/luna-release' };
     await checkVersion();
     console.log('PASS update request from Chat opens Version');
 
-    await p.locator('#settings .sheet-body').evaluate((body) => { body.scrollTop = 0; });
+    await p.locator('#settings-body').evaluate((body) => { body.scrollTop = 0; });
     await fromNotice();
     await checkVersion();
     await p.locator('#btn-update').click();

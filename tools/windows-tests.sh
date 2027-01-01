@@ -5,7 +5,7 @@
 # Windows drive; it's removed afterwards. Tests marked `ignore` stay skipped here too.
 set -euo pipefail
 work=${1:?give a new folder on a Windows drive}
-tests=(luna_build:: luna_build_scope:: gate_rejects_new_admission an_update_goes_in_while_something_holds updating_skips_a_website_address damaged_settings_are_put_aside)
+tests=(luna_build:: luna_build_scope:: a_saved_sign_in_is_closed_to_agents a_local_google_registration_needs_an_explicit_isolated_launch gate_rejects_new_admission an_update_goes_in_while_something_holds updating_skips_a_website_address damaged_settings_are_put_aside)
 
 # cargo names the test program it built; Windows paths come with doubled backslashes
 exe=$(sed -n 's/.*"name":"luna_lib".*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)

@@ -1,5 +1,7 @@
 /src-tauri/target
 /dist
 /src-tauri/gen
+/src-tauri/registration/*
+!/src-tauri/registration/README.md
 __pycache__/
 __*.html

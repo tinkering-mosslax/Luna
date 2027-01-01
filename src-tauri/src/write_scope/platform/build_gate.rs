@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 
 const ENV: &str = "LUNA_BUILD_GATE";
+const HOST: &str = "LUNA_BUILD_HOST";
 use crate::write_scope::LAUNCH_PAUSED as CLOSED;
 
 fn gate_id() -> Result<String, String> {
@@ -163,23 +164,42 @@ pub(in crate::write_scope) fn check_agent_launch() -> Result<(), String> {
 pub(in crate::write_scope) fn attach(cmd: &mut std::process::Command) {
     // Even after an initialization failure, the helper sees an empty name and refuses to run.
     cmd.env(ENV, current().ok().map(|g| g.name.as_str()).unwrap_or_default());
+    cmd.env(HOST, std::process::id().to_string());
 }
 
-pub(super) fn admit(process: HANDLE) -> Result<(), String> {
+/// Track a suspended agent. Returns the Luna that started it, for `wait_for_agent`.
+pub(super) fn admit(process: HANDLE) -> Result<Handle, String> {
     let name = std::env::var(ENV).map_err(|_| "Luna's agent gate is missing.")?;
-    Gate::connect(name)?.admit(process)
+    let host = std::env::var(HOST).ok().and_then(|id| id.parse().ok()).ok_or("Luna's own process is unknown.")?;
+    // Opened before the gate: the gate goes when Luna does, so finding it afterwards means
+    // this is still Luna, not another program Windows has since given her number.
+    let host = handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, host) }, "find Luna's own process")?;
+    Gate::connect(name)?.admit(process)?;
+    Ok(host)
 }
 
-fn quiet_gate(stop_idle_chat: impl FnOnce() -> Result<(), String>) -> Result<&'static Gate, String> {
-    let gate = current()?;
+/// Wait for the agent to end, or end it and all it started once Luna is gone. After a crash,
+/// the next Luna has a new gate and couldn't count an agent that was left running.
+pub(super) fn wait_for_agent(agent: &Handle, host: &Handle, job: &Handle) {
+    let either = [agent.0, host.0];
+    if unsafe { WaitForMultipleObjects(2, either.as_ptr(), 0, INFINITE) } != WAIT_OBJECT_0 {
+        unsafe {
+            TerminateJobObject(job.0, 1);
+            WaitForSingleObject(agent.0, 5_000);
+        }
+    }
+}
+
+const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn prepare_quiet(gate: &Gate, timeout: std::time::Duration, stop_idle_chat: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     // Seal new launches before inspecting or stopping the requesting chat.
     gate.seal()?;
     if let Err(e) = stop_idle_chat() {
         gate.finish()?;
         return Err(e);
     }
-    gate.wait_until_quiet(std::time::Duration::from_secs(5))?;
-    Ok(gate)
+    gate.wait_until_quiet(timeout)
 }
 
 pub(in crate::write_scope) fn with_quiet_build<T>(stop_idle_chat: impl FnOnce() -> Result<(), String>, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -191,8 +211,34 @@ pub(in crate::write_scope) fn with_quiet_build<T>(stop_idle_chat: impl FnOnce() 
             if let Err(e) = self.0.finish() { crate::util::log(&format!("agent starts stay paused: {e}")); }
         }
     }
-    let _reopen = Reopen(quiet_gate(stop_idle_chat)?);
+    let gate = current()?;
+    prepare_quiet(gate, DRAIN_TIMEOUT, stop_idle_chat)?;
+    let _reopen = Reopen(gate);
     action()
+}
+
+/// No agent runs and none can start, from Ok until `release_agents`.
+pub(in crate::write_scope) fn seal_agents(rest: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    prepare_quiet(current()?, DRAIN_TIMEOUT, rest)
+}
+
+pub(in crate::write_scope) fn release_agents() -> Result<(), String> {
+    current()?.finish()
+}
+
+/// The whole of a private view, for the tests below: Luna's own opens and closes in two steps.
+#[cfg(test)]
+fn with_private_view(gate: &Gate, timeout: std::time::Duration,
+    stop_idle_chat: impl FnOnce() -> Result<(), String>, still_current: impl FnOnce() -> bool,
+    display_and_clear: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    prepare_quiet(gate, timeout, stop_idle_chat)?;
+    if !still_current() {
+        gate.finish()?;
+        return Err("Main Chat changed before the Inbox opened.".into());
+    }
+    // There is intentionally no drop guard to reopen after an unconfirmed close.
+    display_and_clear()?;
+    gate.finish()
 }
 
 #[cfg(test)]
@@ -207,4 +253,260 @@ fn gate_rejects_new_admission_while_sealed_and_reopens() {
     assert_eq!(gate.active().unwrap(), 0);
     gate.finish().unwrap();
     assert!(helper.is_open().unwrap());
+}
+
+#[cfg(test)]
+fn try_inbox(gate: &Gate, display_and_clear: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    with_private_view(gate, std::time::Duration::ZERO, || Ok(()), || true, display_and_clear)
+}
+
+/// The Gmail screens' own way in and out, on Luna's one real gate.
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_from_opening_an_inbox_until_it_is_closed() {
+    use crate::write_scope::{check_agent_launch, close_private_view, open_private_view};
+    assert_eq!(open_private_view(|| Err("busy".into())), Err("busy".into()));
+    check_agent_launch().unwrap();
+    open_private_view(|| Ok(())).unwrap();
+    assert!(check_agent_launch().unwrap_err().contains("private things"));
+    let late = suspended();
+    assert_eq!(current().unwrap().admit(std::os::windows::io::AsRawHandle::as_raw_handle(&late.0)).unwrap_err(), CLOSED);
+    open_private_view(|| panic!("already open")).unwrap();
+    assert!(crate::write_scope::with_quiet_build(|| Ok(()), || Ok(())).is_err(), "no build meanwhile");
+    assert!(!current().unwrap().is_open().unwrap(), "a refused build must not let agents back in");
+    close_private_view().unwrap();
+    close_private_view().unwrap();
+    check_agent_launch().unwrap();
+    // closing an inbox that isn't open leaves a build's pause alone
+    crate::write_scope::with_quiet_build(|| Ok(()), || { close_private_view()?; assert!(!current()?.is_open()?); Ok(()) }).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_while_checking_view_preconditions() {
+    use std::time::Duration;
+    let gate = Gate::create().unwrap();
+    let helper = Gate::connect(gate.name.clone()).unwrap();
+    let not_shown = || panic!("the private view must not open");
+    let outcome = with_private_view(&gate, Duration::ZERO, || {
+        assert!(!helper.is_open().unwrap());
+        Err("Chat is still working".into())
+    }, || panic!("a refusal stops preparation"), not_shown);
+    assert_eq!(outcome, Err("Chat is still working".into()));
+    assert!(helper.is_open().unwrap());
+
+    let outcome = with_private_view(&gate, Duration::ZERO, || Ok(()), || {
+        assert!(!helper.is_open().unwrap());
+        false
+    }, not_shown);
+    assert_eq!(outcome, Err("Main Chat changed before the Inbox opened.".into()));
+    assert!(helper.is_open().unwrap());
+}
+
+// Windows creates a real, countable process, but its thread never runs.
+#[cfg(test)]
+struct Suspended(std::process::Child);
+
+#[cfg(test)]
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(test)]
+fn suspended() -> Suspended {
+    use std::os::windows::process::CommandExt;
+    Suspended(std::process::Command::new(std::env::current_exe().unwrap())
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).spawn().unwrap())
+}
+
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_during_inbox() {
+    use std::os::windows::io::AsRawHandle;
+    let gate = Gate::create().unwrap();
+    let helper = Gate::connect(gate.name.clone()).unwrap();
+    let child = suspended();
+    helper.admit(child.0.as_raw_handle()).unwrap();
+    assert_eq!(gate.active().unwrap(), 1);
+    assert!(try_inbox(&gate, || panic!("must not show anything while an agent is tracked")).is_err());
+    assert!(helper.is_open().unwrap(), "a refusal before display can reopen admission");
+    drop(child);
+
+    let candidate = suspended();
+    try_inbox(&gate, || {
+        assert_eq!(gate.active().unwrap(), 0);
+        assert_eq!(helper.admit(candidate.0.as_raw_handle()).unwrap_err(), CLOSED);
+        assert_eq!(gate.active().unwrap(), 0, "the rejected process never joined the job");
+        Ok(()) // Test stand-in for confirmed teardown of the view.
+    }).unwrap();
+    helper.admit(candidate.0.as_raw_handle()).unwrap();
+    assert_eq!(gate.active().unwrap(), 1, "the same process is admitted after teardown");
+    drop(candidate);
+
+    assert_eq!(try_inbox(&gate, || Err("view did not confirm teardown".into())),
+        Err("view did not confirm teardown".into()));
+    assert_eq!(helper.admit(null_mut()).unwrap_err(), CLOSED);
+    assert!(try_inbox(&gate, || panic!("no second display without confirmed teardown")).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_after_view_unwinds() {
+    use std::os::windows::io::AsRawHandle;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let gate = Gate::create().unwrap();
+    let helper = Gate::connect(gate.name.clone()).unwrap();
+    let candidate = suspended();
+    let entered = std::cell::Cell::new(false);
+    let interrupted = catch_unwind(AssertUnwindSafe(|| try_inbox(&gate, || {
+        entered.set(true);
+        panic!("synthetic failure before confirming that the view closed");
+    })));
+    assert!(interrupted.is_err());
+    assert!(entered.get(), "the simulated failure occurred after entering the protected view");
+    assert!(!gate.is_open().unwrap());
+    assert_eq!(helper.admit(candidate.0.as_raw_handle()).unwrap_err(), CLOSED);
+    assert_eq!(gate.active().unwrap(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn agent_lifetime_job_owner_close_clears_tracked_process() {
+    use std::os::windows::io::AsRawHandle;
+    use std::time::Duration;
+    let gate = Gate::create().unwrap();
+    let child = suspended();
+    let process = child.0.as_raw_handle();
+    let job = agent_lifetime_job().unwrap();
+    // Same order as the real launcher: track the suspended process, then nest its
+    // lifetime job. The probe never executes, and the cleanup guard is a fallback.
+    gate.admit(process).unwrap();
+    assert_ne!(unsafe { AssignProcessToJobObject(job.0, process) }, 0, "{}", last("nest agent lifetime job"));
+    assert_eq!(gate.active().unwrap(), 1);
+    assert_eq!(unsafe { WaitForSingleObject(process, 0) }, WAIT_TIMEOUT);
+    gate.seal().unwrap();
+    drop(job);
+    assert_eq!(unsafe { WaitForSingleObject(process, 2_000) }, WAIT_OBJECT_0);
+    gate.wait_until_quiet(Duration::from_secs(1)).unwrap();
+    assert_eq!(gate.active().unwrap(), 0);
+    assert!(!gate.is_open().unwrap(), "process cleanup alone must not reopen admission");
+}
+
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_after_lock_owner_exits() {
+    let gate = Gate::create().unwrap();
+    let helper = Gate::connect(gate.name.clone()).unwrap();
+    std::thread::spawn(move || {
+        // Simulate an interrupted owner without crashing the app or test runner.
+        std::mem::forget(helper.lock().unwrap());
+    }).join().unwrap();
+    assert!(try_inbox(&gate, || panic!("must not display after an interrupted lock")).is_err());
+    assert!(!gate.is_open().unwrap());
+    assert_eq!(gate.admit(null_mut()).unwrap_err(), CLOSED);
+}
+
+/// The parts played by other processes in the crash tests below: this test program, started
+/// again. Never runs by itself.
+#[cfg(test)]
+#[test]
+#[ignore = "started by the crash tests"]
+fn crash_part() {
+    use std::os::windows::io::AsRawHandle;
+    match std::env::var("LUNA_CRASH_PART").as_deref() {
+        // Luna, with an agent running through her helper
+        Ok("luna-agent") => {
+            let mut helper = crash_command("helper");
+            attach(&mut helper);
+            helper.stderr(std::process::Stdio::null()); // (it outlives this test's end of the pipe, and says so)
+            let _helper = helper.spawn().unwrap();
+            loop { std::thread::park(); }
+        }
+        // Luna, with the Inbox open
+        Ok("luna-view") => {
+            let gate = current().unwrap();
+            let _ = with_private_view(gate, DRAIN_TIMEOUT, || Ok(()), || true, || {
+                println!("READY {} {}", gate.name, std::process::id());
+                loop { std::thread::park(); }
+            });
+        }
+        // The helper: as in `run`, with a suspended process for the agent
+        Ok("helper") => {
+            let agent = suspended();
+            let process = Handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, agent.0.id()) });
+            let job = agent_lifetime_job().unwrap();
+            let host = admit(agent.0.as_raw_handle()).unwrap();
+            assert_ne!(unsafe { AssignProcessToJobObject(job.0, agent.0.as_raw_handle()) }, 0);
+            println!("READY {} {}", std::env::var(ENV).unwrap(), agent.0.id());
+            wait_for_agent(&process, &host, &job);
+        }
+        _ => panic!("this only runs as part of a crash test"),
+    }
+}
+
+#[cfg(test)]
+fn crash_command(part: &str) -> std::process::Command {
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--ignored", "--exact", "--nocapture", &format!("{module}::crash_part")]).env("LUNA_CRASH_PART", part);
+    cmd
+}
+
+/// Start a stand-in Luna and wait until it's ready: Luna, her gate's name, and the process
+/// it reports, which ends with this test whatever happens.
+#[cfg(test)]
+fn crash_luna(part: &str) -> (Suspended, String, Watched) {
+    use std::io::BufRead;
+    let mut luna = Suspended(crash_command(part).stdout(std::process::Stdio::piped()).spawn().unwrap());
+    let out = std::io::BufReader::new(luna.0.stdout.take().unwrap());
+    let ready = out.lines().map_while(Result::ok).find_map(|l| Some(l.split_once("READY ")?.1.to_owned())).expect("the stand-in Luna started");
+    let (name, id) = ready.split_once(' ').unwrap();
+    let process = handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, id.trim().parse().unwrap()) }, "watch the process").unwrap();
+    (luna, name.to_owned(), Watched(process))
+}
+
+#[cfg(test)]
+struct Watched(Handle);
+#[cfg(test)]
+impl Drop for Watched {
+    fn drop(&mut self) { unsafe { TerminateProcess(self.0.0, 1); } }
+}
+
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_from_a_crashed_luna_and_her_agent_ends() {
+    let (mut luna, name, agent) = crash_luna("luna-agent");
+    assert_eq!(unsafe { WaitForSingleObject(agent.0.0, 300) }, WAIT_TIMEOUT, "it runs while Luna does");
+    let before = Gate::connect(name.clone()).expect("Luna's gate is there while she runs");
+    drop(before);
+    luna.0.kill().unwrap(); // at once, with no chance to tidy up
+    luna.0.wait().unwrap();
+    assert_eq!(unsafe { WaitForSingleObject(agent.0.0, 5_000) }, WAIT_OBJECT_0, "no agent outlives Luna");
+    // Luna, started again
+    let gate = Gate::create().unwrap();
+    assert_ne!(gate.name, name);
+    try_inbox(&gate, || Ok(())).unwrap();
+    assert!(Gate::connect(name).is_err(), "a late helper of the old Luna can't start an agent");
+}
+
+#[cfg(test)]
+#[test]
+fn gate_rejects_new_admission_after_luna_crashes_with_the_view_open() {
+    let (mut luna, name, _watched) = crash_luna("luna-view");
+    let helper = Gate::connect(name.clone()).unwrap();
+    assert!(!helper.is_open().unwrap());
+    luna.0.kill().unwrap();
+    luna.0.wait().unwrap();
+    // A helper already on its way still holds the old gate: it stays shut.
+    let late = suspended();
+    assert_eq!(helper.admit(std::os::windows::io::AsRawHandle::as_raw_handle(&late.0)).unwrap_err(), CLOSED);
+    drop(helper);
+    assert!(Gate::connect(name).is_err());
+    // Luna, started again: agents may start, and nothing is left from before.
+    let gate = Gate::create().unwrap();
+    assert!(gate.is_open().unwrap());
+    assert_eq!(gate.active().unwrap(), 0);
 }

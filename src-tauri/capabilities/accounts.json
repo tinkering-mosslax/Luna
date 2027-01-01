@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "accounts",
+  "description": "Only Luna's own bubble can connect accounts, or answer for a widget that uses them.",
+  "windows": ["chat"],
+  "permissions": [
+    "allow-accounts-status",
+    "allow-accounts-connect",
+    "allow-accounts-cancel",
+    "allow-accounts-disconnect",
+    "allow-show-accounts",
+    "allow-accounts-put-away",
+    "allow-accounts-permit",
+    "allow-accounts-widget",
+    "allow-accounts-widget-use",
+    "allow-widget-mail",
+    "allow-widget-mail-open",
+    "allow-widget-mail-ask",
+    "allow-widget-mail-answer"
+  ]
+}

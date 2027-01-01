@@ -16,8 +16,11 @@ pub(super) enum Inbox {
 pub(super) enum Action<'a> {
     List(Inbox),
     Headers(&'a str),
-    /// First slice: one explicitly selected message. No attachment endpoint.
+    /// One email you clicked, with the parts it's made of. Files in it aren't fetched.
     PlainBody(&'a str),
+    /// `raw`: a whole email, and the conversation it belongs to.
+    Send(&'a serde_json::Value),
+    Trash(&'a str),
     ApplyLabel {
         message: &'a str,
         label: &'a str,
@@ -68,7 +71,11 @@ impl Action<'_> {
                 &[Scope::GmailRead, Scope::GmailModify],
             )?
             .query("format", "full")
-            .query("fields", "id,payload(mimeType,body(data))"),
+            .query("fields", "id,threadId,payload(mimeType,filename,headers,body(data),parts)"),
+            Send(letter) => Route::new(ROOT, &["messages", "send"], Method::Post, Capability::Send, &[Scope::GmailSend, Scope::GmailModify])?
+                .json(letter.clone()),
+            Trash(message) => Route::new(ROOT, &["messages", message, "trash"], Method::Post, Capability::Trash, &[Scope::GmailModify])?
+                .json(json!({})),
             ApplyLabel {
                 message,
                 label,

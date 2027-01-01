@@ -46,6 +46,20 @@ const COMMANDS: &[&str] = &[
     "widget_draft_forget",
     "widget_act",
     "widget_page",
+    "show_widget",
+    "accounts_status",
+    "accounts_connect",
+    "accounts_cancel",
+    "accounts_disconnect",
+    "show_accounts",
+    "accounts_put_away",
+    "accounts_permit",
+    "accounts_widget",
+    "accounts_widget_use",
+    "widget_mail",
+    "widget_mail_open",
+    "widget_mail_ask",
+    "widget_mail_answer",
     "widget_back",
     "widget_state",
     "widget_icon",
@@ -83,7 +97,19 @@ const COMMANDS: &[&str] = &[
     "background_notify",
 ];
 
+/// Luna's registrations with Google and Microsoft, for signing in (see registration/README.md).
+/// Without them she builds all the same, and can't add accounts.
+fn registrations() {
+    println!("cargo:rerun-if-changed=registration");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("set by Cargo"));
+    for name in ["google.json", "microsoft.txt"] {
+        let text = std::fs::read(std::path::Path::new("registration").join(name)).unwrap_or_default();
+        std::fs::write(out.join(name), text).expect("failed to write a registration");
+    }
+}
+
 fn main() {
+    registrations();
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)))
         .expect("failed to run the Tauri build");
 }

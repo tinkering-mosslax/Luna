@@ -15,6 +15,12 @@
 //   luna.desktopNotices        Luna shows notices left for this bubble while it's closed
 //   await luna.fetch(url)      GET from an https site kind.json names (`network`) and you
 //                              allowed: { status, ok, contentType, url, text, json() }
+//   await luna.mail()          the latest emails in the accounts you chose for it (kind.json
+//                              `connect.uses`): { accounts: [{ id, email, service, can }],
+//                              mail: [{ account, id, from, subject, at }], problems }
+//   await luna.mailOpen(account, id)  open a listed message, from a click
+//   await luna.mailSend(letter)       ask Luna to confirm a send: { account, to, subject, text, answers? }
+//   await luna.mailTrash(account, id) ask Luna to confirm moving an email to Trash
 //   luna.openLink(url)         open an http(s) page in your browser, from a click
 //   luna.open()                open the website or app this widget was made for, from a click
 //   luna.reportError(message)  note something that went wrong (Settings shows the last one)
@@ -221,6 +227,10 @@
       return Object.freeze({ status: r.status, ok: r.status >= 200 && r.status < 300, contentType: r.contentType,
         url: r.url, text: r.body, json: () => JSON.parse(r.body) });
     },
+    mail: () => ask("mail"),
+    mailOpen: (account, id) => ask("mail-open", { account, id }),
+    mailSend: ({ account, to, subject, text, answers }) => ask("mail-action", { do: "send", account, to, subject, text, answers }),
+    mailTrash: (account, id) => ask("mail-action", { do: "delete", account, id }),
     openLink: (url) => post({ op: "open-link", data: String(url) }),
     open: () => post({ op: "open" }),
     reportError: (message) => reportError(String(message)),
