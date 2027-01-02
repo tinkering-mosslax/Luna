@@ -85,6 +85,8 @@ pub struct Snapshot {
     pub busy: bool,
     pub compacting: bool,
     pub building: bool,
+    /// See `build_wait_here`.
+    pub build_wait: Value,
     pub any_working: bool,
     pub working_elsewhere: bool,
     pub waiting_elsewhere: bool,
@@ -358,6 +360,7 @@ pub struct Inner {
     /// The transcript on screen, regardless of keyboard focus (for the working shortcut).
     pub transcript_chat: Option<u64>,
     build_running: Option<(u64, u64)>,
+    build_wait: Option<BuildWait>,
     /// When Luna's own agent last wrote to each conversation (ms), so a change she made
     /// herself is never mistaken for Orca's.
     own_writes: HashMap<String, u64>,
@@ -388,7 +391,55 @@ impl DerefMut for Inner {
     }
 }
 
+/// Why new code isn't being built yet.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(all(windows, feature = "local-build")), allow(dead_code))]
+enum BuildHold {
+    /// Nothing says which chat it belongs to.
+    NoChat,
+    /// Its chat isn't among the open ones.
+    Closed,
+    /// Another chat is working.
+    Working,
+    /// Its chat has a question or an approval for you.
+    NeedsYou(String),
+    /// Its chat has to be opened first.
+    Asleep(String),
+    /// It was tried just now and couldn't start.
+    Refused(String),
+}
+
+/// New code waiting to be built, and the folders (path keys) whose chats say so.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(all(windows, feature = "local-build")), allow(dead_code))]
+struct BuildWait {
+    update: String,
+    places: Vec<String>,
+    hold: BuildHold,
+}
+
 impl Inner {
+    /// What this chat says above its message box about a build that's waiting: `build` names the
+    /// update if it can be built right here. Null: nothing to say.
+    fn build_wait_here(&self, chat: &Chat) -> Value {
+        let Some(wait) = &self.build_wait else { return Value::Null };
+        // (its own work is on screen already)
+        if self.build_running.is_some() || chat.busy || !wait.places.contains(&crate::util::path_key(&chat.sel.worktree)) { return Value::Null; }
+        let (name, saved) = (&wait.update, !chat.sel.conversation.is_empty());
+        let text = match &wait.hold {
+            BuildHold::NoChat if saved => format!("New code in {name} is ready. Build it in this chat?"),
+            BuildHold::NoChat => format!("New code in {name} is ready to build. Open the chat it belongs in."),
+            BuildHold::Closed if saved => format!("New code in {name} is ready, but its chat is closed. Build it here instead?"),
+            BuildHold::Closed => format!("New code in {name} is ready, but its chat is closed. Open that chat again to build it."),
+            BuildHold::Working => format!("New code in {name} builds once the other chats finish."),
+            BuildHold::NeedsYou(title) => format!("New code in {name} builds once you answer in “{title}”."),
+            BuildHold::Asleep(title) => format!("Open “{title}” to build the new code in {name}."),
+            BuildHold::Refused(why) => format!("The build of {name} hasn't started; Luna keeps trying. {why}"),
+        };
+        let here = saved && matches!(wait.hold, BuildHold::NoChat | BuildHold::Closed) && !chat.waiting_for_you() && chat.waiting.is_empty();
+        json!({ "text": text, "build": here.then_some(name) })
+    }
+
     /// Work in this chat (false: it was closed).
     fn enter(&mut self, chat: Option<u64>) -> bool {
         let chat = chat.unwrap_or(self.shown);
@@ -463,18 +514,35 @@ impl Inner {
         self.build_running.is_some() || self.chats.values().any(|c| c.busy && !c.waiting_for_you())
     }
 
-    /// Prefer the selected project chat, then the newest eligible chat still on its list.
-    /// The panel's visibility is irrelevant. Never switch the user's selected chat.
+    /// The chat an update's automatic build goes to, or why it has to wait. A previously used
+    /// conversation owns its update's cards, even when another chat is shown. An unassigned update
+    /// can start only in a single open conversation for its exact worktree.
     #[cfg(any(all(windows, feature = "local-build"), test))]
-    fn automatic_build_chat(&self, in_scope: impl Fn(&str) -> bool) -> Option<u64> {
-        if self.any_working() { return None; }
-        self.chats.iter().filter(|&(id, c)| {
-            (*id == self.shown || c.listed) && in_scope(&c.sel.worktree)
+    fn build_chat(&self, root: &std::path::Path) -> Result<u64, BuildHold> {
+        if self.any_working() { return Err(BuildHold::Working); }
+        let root = crate::util::path_key(root.to_str().ok_or(BuildHold::NoChat)?);
+        let owner = self.cfg.build_chats.get(&root);
+        let mut chats = self.chats.iter().filter(|&(&id, c)| {
+            (id == self.shown || c.listed) && !c.sel.conversation.is_empty()
                 && !crate::widget_workspace::restricted_path(&c.sel.worktree)
-                && !c.busy && !c.compacting && !c.waiting_for_you() && c.waiting.is_empty()
-                // Don't start a saved ACP session solely to make a place for a build card.
-                && (!c.lazy || proto_of(&self.cfg, &c.sel.agent) != Proto::Acp)
-        }).max_by_key(|&(id, c)| (*id == self.shown, c.last_shown, *id)).map(|(&id, _)| id)
+                && owner.map_or_else(|| crate::util::path_key(&c.sel.worktree) == root, |sel| same_conversation(sel, &c.sel))
+        });
+        let (&id, c) = chats.next().ok_or(if owner.is_some() { BuildHold::Closed } else { BuildHold::NoChat })?;
+        if chats.next().is_some() { return Err(BuildHold::NoChat); }
+        if c.waiting_for_you() { return Err(BuildHold::NeedsYou(c.title())); }
+        if c.busy || c.compacting || !c.waiting.is_empty() { return Err(BuildHold::Working); }
+        // Don't start a saved ACP session solely to make a place for a build card.
+        if c.lazy && proto_of(&self.cfg, &c.sel.agent) == Proto::Acp { return Err(BuildHold::Asleep(c.title())); }
+        Ok(id)
+    }
+
+    #[cfg(any(all(windows, feature = "local-build"), test))]
+    fn remember_build_chat(&mut self, root: &std::path::Path) {
+        let Some(root) = root.to_str().map(crate::util::path_key) else { return };
+        let sel = self.sel.clone();
+        if sel.conversation.is_empty() || self.cfg.build_chats.get(&root).is_some_and(|old| same_conversation(old, &sel)) { return; }
+        self.cfg.build_chats.insert(root, sel);
+        self.save_chats();
     }
 
     fn building(&self, id: u64, chat: &Chat) -> bool {
@@ -634,6 +702,7 @@ impl Agent {
                 visible_chat: None,
                 transcript_chat: None,
                 build_running: None,
+                build_wait: None,
                 own_writes: HashMap::new(),
                 chats,
                 next_chat,
@@ -742,6 +811,7 @@ impl Agent {
             "busy": g.busy,
             "compacting": g.busy && g.compacting,
             "building": g.building(g.cur, g),
+            "buildWait": g.build_wait_here(g),
             "anyWorking": g.any_working(),
             "workingElsewhere": g.working_elsewhere(),
             "completedReply": completed_reply,
@@ -846,6 +916,16 @@ impl Agent {
         }
     }
 
+    /// Say why new code isn't being built, in the chat on screen (None: nothing waits).
+    #[cfg(any(all(windows, feature = "local-build"), test))]
+    fn say_build_waits(&self, wait: Option<BuildWait>) {
+        let mut g = lock(&self.inner);
+        if g.build_wait == wait { return; }
+        g.build_wait = wait;
+        g.leave();
+        self.emit_status(&g);
+    }
+
     /// Offer a build once new code has settled, whoever wrote it: this chat's agent, another
     /// program or you. It looks outside the chat lock and doesn't wait for the panel to open.
     #[cfg(all(windows, feature = "local-build"))]
@@ -857,6 +937,7 @@ impl Agent {
             let mut interrupted = runner::take_interrupted();
             let mut watches = std::collections::BTreeMap::<std::path::PathBuf, (ChangeWatch, CodeCache)>::new();
             while let Some(agent) = owner.upgrade() {
+                let mut waits = None; // (the first is said; the next takes its place)
                 if !runner::automatic_enabled() {
                     watches.clear();
                     runner::cancel_storage_recovery();
@@ -877,8 +958,9 @@ impl Agent {
                         }
                         let target = {
                             let mut g = lock(&agent.inner);
-                            g.automatic_build_chat(|selected| runner::is_worktree(&root, selected))
-                                .or_else(|| g.automatic_build_chat(runner::workspace_chat)).map(|id| {
+                            g.build_chat(&root).and_then(|id| {
+                                if runner::offer_scope(&root, &g.chats[&id].sel.worktree) { Ok(id) } else { Err(BuildHold::NoChat) }
+                            }).map(|id| {
                                 g.enter(Some(id));
                                 if g.lazy {
                                     // Don't switch chats or start an agent just to report a build.
@@ -891,13 +973,21 @@ impl Agent {
                                 (id, offer)
                             })
                         };
-                        if let Some((chat, offer)) = target {
-                            if matches!(agent.build_luna(Some(chat), None, Some(offer)), Ok(true)) {
-                                watch.handled(code);
+                        let hold = match target {
+                            Ok((chat, offer)) => {
+                                agent.say_build_waits(None);
+                                match agent.build_luna(Some(chat), None, Some(offer)) {
+                                    Ok(true) => { watch.handled(code); continue; }
+                                    Ok(false) => continue, // (something changed just then: looked at again next time)
+                                    Err(why) => BuildHold::Refused(why),
+                                }
                             }
-                        }
+                            Err(hold) => hold,
+                        };
+                        waits.get_or_insert_with(|| BuildWait { update: runner::update_name(&root), places: runner::chat_places(&root), hold });
                     }
                 }
+                agent.say_build_waits(waits);
                 drop(agent);
                 std::thread::sleep(Duration::from_secs(5));
             }
@@ -1682,12 +1772,12 @@ impl Agent {
 
     /// Run the fixed local build outside the agent, reporting back only to this transcript.
     #[cfg(all(windows, feature = "local-build"))]
-    pub(crate) fn build_luna_from_chat(&self, chat: Option<u64>, request: &str) -> Result<bool, String> {
-        self.build_luna(chat, Some(request), None)
+    pub(crate) fn build_luna_from_chat(&self, chat: Option<u64>, request: &str, name: Option<&str>) -> Result<bool, String> {
+        self.build_luna(chat, Some((request, name)), None)
     }
 
     #[cfg(all(windows, feature = "local-build"))]
-    fn build_luna(&self, chat: Option<u64>, request: Option<&str>, auto: Option<AutoBuildOffer>) -> Result<bool, String> {
+    fn build_luna(&self, chat: Option<u64>, request: Option<(&str, Option<&str>)>, auto: Option<AutoBuildOffer>) -> Result<bool, String> {
         let (chat, transcript, root) = {
             let g = lock(&self.inner);
             let id = chat.unwrap_or(g.shown);
@@ -1698,8 +1788,8 @@ impl Agent {
             }
             let root = match &auto {
                 Some(offer) => offer.root.clone(),
-                None => crate::luna_build::manual_target(&c.sel.worktree)
-                    .ok_or("Select the specific Luna update worktree in Chat before asking to build it.")?,
+                None => crate::luna_build::manual_target(&c.sel.worktree, request.and_then(|(_, name)| name))
+                    .ok_or("Select the update's worktree, or from the Luna workspace send Build and test this update: followed by its registered folder name.")?,
             };
             if auto.as_ref().is_some_and(|offer| {
                 g.any_working() || (!c.listed && g.shown != id) || c.busy || c.compacting
@@ -1726,7 +1816,7 @@ impl Agent {
             } else if g.busy || g.compacting || g.waiting_for_you() || !g.waiting.is_empty() {
                 Err("This chat is still working or waiting for you. No build started.".into())
             } else {
-                if let Some(request) = request { self.push(&mut g, "user", request.trim().into(), Value::Null); }
+                if let Some((request, _)) = request { self.push(&mut g, "user", request.trim().into(), Value::Null); }
                 if auto.is_none() {
                     g.listed = true;
                     let step = BuildStep::before("Preparing your build review", "Luna checks your saved project approval before running.");
@@ -1761,9 +1851,8 @@ impl Agent {
                 // A busy gate is a deferral, not a failed build. Don't post a card or
                 // consume the pending edit until the tracked agents have actually stopped.
                 let ready = g.transcript == transcript && stopped_chat.get() == Some((g.rev, g.generation))
-                    && (g.listed || g.shown == chat) && !g.any_working() && !g.compacting
-                    && crate::luna_build::offer_scope(&root, &g.sel.worktree)
-                    && !g.waiting_for_you() && g.waiting.is_empty();
+                    && g.build_chat(&root) == Ok(chat)
+                    && crate::luna_build::offer_scope(&root, &g.sel.worktree);
                 if ready {
                     g.listed = true;
                     let step = BuildStep::before("Copying the new code", "Chat replies resume when it finishes.");
@@ -1774,10 +1863,13 @@ impl Agent {
             }
             crate::luna_build::run(&root, auto.as_ref().map(|offer| offer.code), |step| {
                 let mut g = lock(&self.inner);
-                g.enter(Some(chat));
-                if auto.is_some() && step.started.is_some() && g.build_running.is_none() {
-                    let visible = g.transcript_chat.is_some();
-                    crate::util::log(&format!("automatic build started; transcript visible: {visible}"));
+                let same = g.enter(Some(chat)) && g.transcript == transcript;
+                if step.started.is_some() && g.build_running.is_none() {
+                    if same { g.remember_build_chat(&root); }
+                    if auto.is_some() {
+                        let visible = g.transcript_chat.is_some();
+                        crate::util::log(&format!("automatic build started; transcript visible: {visible}"));
+                    }
                 }
                 self.build_status(&mut g, &step, (chat, transcript), progress_row.get());
                 g.leave();
@@ -2971,6 +3063,7 @@ fn snapshot_without_items(g: &Inner) -> Snapshot {
         busy: g.busy,
         compacting: g.busy && g.compacting,
         building: g.building(g.cur, g),
+        build_wait: g.build_wait_here(g),
         any_working: g.any_working(),
         working_elsewhere: g.working_elsewhere(),
         waiting_elsewhere: g.approval_target().is_some(),
@@ -3494,6 +3587,87 @@ mod outbox_tests {
         restored.unlist_chat(pi_again.chat);
         restored.select_agent(claude);
         assert_eq!(restored.select_agent(pi).selection, second.selection, "do not resurrect a removed chat");
+    }
+
+    #[test]
+    fn a_waiting_build_says_why_in_the_chats_that_could_take_it() {
+        let _config = isolate_config();
+        let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = heard.clone();
+        let a = Agent::new(Box::new(move |_, v| if v["kind"] == "status" { sink.lock().unwrap().push(v["buildWait"].clone()) }), Config::default());
+        let home = Selection { agent: "pi".into(), worktree: "F:/Luna".into(), ..Default::default() };
+        let chat = a.select(Selection { conversation: "development".into(), ..home.clone() });
+        let wait = |hold| Some(BuildWait { update: "Google Tasks".into(), places: vec![crate::util::path_key("F:/Luna")], hold });
+        let last = || heard.lock().unwrap().last().unwrap().clone();
+
+        a.say_build_waits(wait(BuildHold::NoChat));
+        assert_eq!(last(), json!({ "text": "New code in Google Tasks is ready. Build it in this chat?", "build": "Google Tasks" }));
+        let told = heard.lock().unwrap().len();
+        a.say_build_waits(wait(BuildHold::NoChat));
+        assert_eq!(heard.lock().unwrap().len(), told, "said once, not every few seconds");
+        a.say_build_waits(wait(BuildHold::Closed));
+        assert_eq!(last()["build"], "Google Tasks", "a closed chat can be replaced with one press");
+        for hold in [BuildHold::Working, BuildHold::NeedsYou("Plan".into()), BuildHold::Asleep("Plan".into()), BuildHold::Refused("Busy.".into())] {
+            a.say_build_waits(wait(hold));
+            assert!(last()["text"].as_str().unwrap().contains("Google Tasks") && last()["build"].is_null(), "{}", last());
+        }
+
+        a.say_build_waits(wait(BuildHold::NoChat));
+        lock(&a.inner).busy = true;
+        assert!(a.snapshot().build_wait.is_null(), "nothing beside its own work");
+        lock(&a.inner).busy = false;
+        let blank = a.select(home.clone());
+        assert!(blank.build_wait["text"].is_string() && blank.build_wait["build"].is_null(), "a blank chat can't be remembered");
+        assert!(a.select(Selection { worktree: "F:/Other".into(), conversation: "other".into(), ..home }).build_wait.is_null(), "not in other projects");
+        a.show_chat(chat.chat).unwrap();
+        lock(&a.inner).build_running = Some((chat.chat, 0));
+        assert!(a.snapshot().build_wait.is_null(), "its card says the rest");
+        lock(&a.inner).build_running = None;
+        a.say_build_waits(None);
+        assert!(last().is_null());
+    }
+
+    #[test]
+    fn automatic_builds_follow_the_update_conversation_not_the_selected_project_chat() {
+        let _config = isolate_config();
+        let a = Agent::new(Box::new(|_, _| {}), Config::default());
+        let root = std::path::Path::new("F:/Luna/Development Files/Google Tasks/worktree");
+        let home = Selection { agent: "pi".into(), worktree: "F:/Luna".into(), ..Default::default() };
+        let development = a.select(Selection { conversation: "development".into(), ..home.clone() });
+        let unrelated = a.select(Selection { conversation: "minecraft".into(), ..home.clone() });
+        assert_eq!(lock(&a.inner).build_chat(root), Err(BuildHold::NoChat), "never guess from two chats in the workspace");
+        let exact = Selection { worktree: root.to_string_lossy().into(), ..home.clone() };
+        let one = a.select(Selection { conversation: "one".into(), ..exact.clone() });
+        assert_eq!(lock(&a.inner).build_chat(root), Ok(one.chat), "a single exact match can start");
+        let two = a.select(Selection { conversation: "two".into(), ..exact });
+        assert_eq!(lock(&a.inner).build_chat(root), Err(BuildHold::NoChat), "two exact matches need a manual choice");
+
+        a.show_chat(development.chat).unwrap();
+        {
+            let mut g = lock(&a.inner);
+            g.remember_build_chat(root);
+            assert_eq!(g.build_chat(root), Ok(development.chat));
+        }
+        a.show_chat(unrelated.chat).unwrap();
+        {
+            let mut g = lock(&a.inner);
+            assert_eq!(g.build_chat(root), Ok(development.chat), "switching chats does not redirect an update");
+            g.chats.get_mut(&unrelated.chat).unwrap().busy = true;
+            assert_eq!(g.build_chat(root), Err(BuildHold::Working), "wait for active chats, as before");
+            g.chats.get_mut(&unrelated.chat).unwrap().busy = false;
+        }
+
+        let restored = Agent::new(Box::new(|_, _| {}), config::load());
+        let g = lock(&restored.inner);
+        let target = g.build_chat(root).unwrap();
+        assert_eq!(g.chats[&target].sel.conversation, "development", "storage recovery and restart use the saved conversation");
+        drop(g);
+        a.unlist_chat(development.chat);
+        assert_eq!(lock(&a.inner).build_chat(root), Err(BuildHold::Closed), "a closed destination does not redirect even to an exact worktree");
+        a.show_chat(two.chat).unwrap();
+        let mut g = lock(&a.inner);
+        g.remember_build_chat(root);
+        assert_eq!(g.build_chat(root), Ok(two.chat), "another manual build can explicitly move the destination");
     }
 
     #[test]

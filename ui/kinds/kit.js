@@ -15,15 +15,28 @@
 //   luna.desktopNotices        Luna shows notices left for this bubble while it's closed
 //   await luna.fetch(url)      GET from an https site kind.json names (`network`) and you
 //                              allowed: { status, ok, contentType, url, text, json() }
-//   await luna.mail()          the latest emails in the accounts you chose for it (kind.json
-//                              `connect.uses`): { accounts: [{ id, email, service, can }],
-//                              mail: [{ account, id, from, subject, at }], problems }
-//   await luna.mailOpen(account, id)  open a listed message, from a click
-//   await luna.mailSend(letter)       ask Luna to confirm a send: { account, to, subject, text, answers? }
+//   await luna.mail(options)   the emails in the accounts you chose for it (kind.json `connect.uses`):
+//                              { accounts: [{ id, email, service, can }], mail: [{ account, id, from, to,
+//                              subject, at, unread, starred }], problems, more }. The newest in the inbox,
+//                              or by { folder, search, pages, account }
+//   await luna.mailFolders()   your own folders and labels: [{ account, email, folders: [{ id, name }] }]
+//   await luna.mailOpen(account, id)  open a listed message, from a click: { text, files, to, others, subject }
+//   await luna.mailMark({ account, id, as })  from a click: read, unread, star, unstar, archive, inbox,
+//                              spam, or move (with `to`: the id of one of your own folders)
+//   await luna.mailAttach()    let you pick files to send: [{ id, name, size }]
+//   await luna.mailSend(letter)       ask Luna to confirm a send: { account, to, cc, bcc, subject, text,
+//                              files: [id], and answers, answersAll or forwards: an email's id }
+//   await luna.mailSave({ account, id, file })  ask Luna to save an email's file (its place in `files`)
 //   await luna.mailTrash(account, id) ask Luna to confirm moving an email to Trash
-//   await luna.calendar()      what's coming up in the Google calendar you chose for each account:
-//                              { accounts: [{ id, email, service, calendar }],
-//                              events: [{ account, title, start, end, allDay }], more, problems }
+//   await luna.tasks()         tasks in the Google lists you chose: { accounts: [{ id, email, service, can,
+//                              lists: [{ id, title }] }], tasks: [{ account, list, id, title, notes, due,
+//                              completed, parent, position }], problems, more }
+//   await luna.calendar(options)  the next 30 days in the Google calendars you chose, or { from, to } (times
+//                              with their offset): { accounts: [{ id, email, service, can, calendars:
+//                              [{ id, title }] }], events: [{ account, calendar, id, title, start, end, allDay,
+//                              location, notes, repeats, yours, guests }], more, problems }
+//                              (change them with eventAdd, eventEdit, eventMove, eventDelete; tasks with
+//                              taskAdd, taskEdit, taskMove, taskDelete: see README.md)
 //   luna.openLink(url)         open an http(s) page in your browser, from a click
 //   luna.open()                open the website or app this widget was made for, from a click
 //   luna.reportError(message)  note something that went wrong (Settings shows the last one)
@@ -48,6 +61,27 @@
 (() => {
   const post = (m) => parent.postMessage({ luna: 1, ...m }, "*");
   let asked = 0;
+  // One read at a time. The frame owns this timer, so putting the widget away stops it.
+  function watchAccount(read, apply, ready = () => true) {
+    let stopped = false, timer, wait = 5000, opening = 6;
+    const schedule = (delay = wait) => { if (!stopped) timer = setTimeout(tick, delay); };
+    const tick = async () => {
+      // Luna's host checks whether this panel is actually open. The frame's browser visibility
+      // can differ from the host panel's, especially when you return to it from another app.
+      if (ready()) {
+        opening = 0;
+        try {
+          const got = await read({ visible: true });
+          if (!stopped && ready()) apply(got);
+          wait = got.problems?.length ? Math.min(wait * 2, 60000) : 5000;
+        } catch { wait = Math.min(wait * 2, 60000); }
+      }
+      if (opening > 0) { opening--; schedule(250); }
+      else schedule();
+    };
+    schedule(250);
+    return () => { stopped = true; clearTimeout(timer); };
+  }
   const waiting = new Map();
   const onChange = [];
   let warmVisibility, onTick, desktopNotices = false, version = "";
@@ -230,10 +264,30 @@
       return Object.freeze({ status: r.status, ok: r.status >= 200 && r.status < 300, contentType: r.contentType,
         url: r.url, text: r.body, json: () => JSON.parse(r.body) });
     },
-    mail: () => ask("mail"),
-    calendar: () => ask("calendar"),
+    mail: (options) => ask("mail", { ...options, refresh: options?.refresh === true, visible: options?.visible === true }),
+    calendar: (options) => ask("calendar", { ...options, refresh: options?.refresh === true, visible: options?.visible === true }),
+    tasks: (options) => ask("tasks", { refresh: options?.refresh === true, visible: options?.visible === true }),
+    // You clicked something that changes a task. Luna asks you herself before anything is deleted.
+    taskAdd: ({ account, list, parent, previous, ...fields }) => ask("task-change", { account, list, change: { do: "create", fields, parent, previous } }),
+    taskEdit: ({ account, list, id, ...fields }) => ask("task-change", { account, list, change: { do: "edit", task: id, fields } }),
+    taskMove: ({ account, list, id, parent, previous, to }) => ask("task-change", { account, list, change: { do: "move", task: id, parent, previous, to } }),
+    taskDelete: ({ account, list, id }) => ask("mail-action", { do: "tasks", account, list, change: { do: "delete", task: id } }),
+    taskListAdd: ({ account, title }) => ask("task-change", { account, list: "", change: { do: "create-list", title } }),
+    taskListRename: ({ account, list, title }) => ask("task-change", { account, list, change: { do: "rename-list", title } }),
+    taskListDelete: ({ account, list }) => ask("mail-action", { do: "tasks", account, list, change: { do: "delete-list" } }),
+    eventAdd: ({ account, calendar, ...fields }) => ask("event-change", { account, calendar, change: { do: "create", fields } }),
+    eventEdit: ({ account, calendar, id, all = false, ...fields }) => ask("event-change", { account, calendar, change: { do: "edit", event: id, all, fields } }),
+    eventMove: ({ account, calendar, id, to }) => ask("event-change", { account, calendar, change: { do: "move", event: id, to } }),
+    eventDelete: ({ account, calendar, id, all = false }) => ask("mail-action", { do: "events", account, calendar, change: { do: "delete", event: id, all } }),
+    watchAccount,
     mailOpen: (account, id) => ask("mail-open", { account, id }),
-    mailSend: ({ account, to, subject, text, answers }) => ask("mail-action", { do: "send", account, to, subject, text, answers }),
+    mailFolders: () => ask("mail-folders"),
+    mailMark: ({ account, id, as, to }) => ask("mail-mark", { account, id, mark: to === undefined ? { as } : { as, to: to.replace(/^id:/, "") } }),
+    mailAttach: () => ask("mail-attach"),
+    mailSave: ({ account, id, file }) => ask("mail-action", { do: "save", account, id, file }),
+    // `answers`, `answersAll` or `forwards`: the id of the email it's about
+    mailSend: ({ account, to, cc, bcc, subject, text, files, answers, answersAll, forwards }) => ask("mail-action", { do: "send", account, to, cc, bcc, subject, text, files,
+      about: answers ?? answersAll ?? forwards, how: forwards ? "forward" : answersAll ? "all" : "reply" }),
     mailTrash: (account, id) => ask("mail-action", { do: "delete", account, id }),
     openLink: (url) => post({ op: "open-link", data: String(url) }),
     open: () => post({ op: "open" }),

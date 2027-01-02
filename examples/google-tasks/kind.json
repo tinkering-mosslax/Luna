@@ -1,0 +1,17 @@
+{
+  "name": "Google Tasks",
+  "about": "See and change tasks in the Google lists you choose.",
+  "file": "Google Tasks.txt",
+  "version": 5,
+  "connect": {
+    "services": [
+      "google"
+    ],
+    "uses": [
+      "tasks.see",
+      "tasks.change",
+      "tasks.delete"
+    ],
+    "why": "Choose an account, then the task lists to show here."
+  }
+}

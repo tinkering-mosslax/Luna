@@ -29,8 +29,8 @@ const boxes = {
   worker: { col: 'screen', row: 3, title: 'Background pages', lines: ['hidden ui/worker.html: allowed', 'widgets\' pages in sealed iframes'] },
 
   lib: { col: 'host', row: 0, title: 'lib.rs + bubble.rs + approval.rs', lines: ['startup, settings and shortcuts;', 'places windows; routes Chat Find keys;', 'atomic widget revision activation'] },
-  agent: { col: 'host', row: 1, title: 'agent.rs + widget_edit.rs', lines: ['per-chat agents, approvals, Open chats;', 'tool-less widget editor; scoped agent jobs;', 'approved local builds; one low-disk retry'] },
-  host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'signed-in WebView2 with exact-origin grant;', 'background.rs: allowed pages, cache'] },
+  agent: { col: 'host', row: 1, title: 'agent.rs + widget_edit.rs', lines: ['per-chat agents, approvals, Open chats;', 'tool-less widget editor; scoped agent jobs;', 'approved builds routed to their own chat'] },
+  host: { col: 'host', row: 2, title: 'widget_host.rs + widget_net.rs', lines: ['file, preferences and HTTPS by bubble;', 'signed-in WebView2 with exact-origin grant;', 'background.rs: allowed pages; last_song.rs'] },
   kinds: { col: 'host', row: 3, title: 'kinds.rs + kind_animation.rs', lines: ['serves sealed widget pages;', 'serves cached review snapshots'] },
   package: { col: 'host', row: 4, title: 'kind_package.rs', lines: ['checks selected .lunawidget files;', 'stages installs and updates'] },
   reminders: { col: 'host', row: 5, title: 'reminders.rs + widget_notices.rs', lines: ['checklist times, to-do count; notices;', 'widget_bubble.rs: messages over Luna'] },
@@ -117,7 +117,7 @@ function draw() {
     out.push(`<text x="${f.x + 14}" y="${f.y + 21}" font-size="14" font-weight="700" fill="${INK}">${esc(b.title)}</text>`);
     b.lines.forEach((line, i) => out.push(`<text x="${f.x + 14}" y="${f.y + 21 + (i + 1) * LINE_H}" font-size="12" fill="${MUTED}">${esc(line)}</text>`));
   }
-  out.push(`<text x="30" y="804" font-size="12" fill="${MUTED}">accounts/: Luna owns sign-in, per-widget grants, confirmations and provider calls; Mail and Calendar widgets own their pages. Calendar edits, Tasks and Drive are offline designs.</text>`);
+  out.push(`<text x="30" y="804" font-size="12" fill="${MUTED}">accounts/: Luna owns sign-in, grants, confirmations, provider calls and opted-in background checks. Mail, Calendar and Tasks own their pages.</text>`);
   out.push('</svg>');
   return out.join('\n') + '\n';
 }

@@ -163,17 +163,20 @@ fn open_logged(app: &AppHandle, request: OpenRequest) {
     }
 }
 
+/// An agent works while the chat is away: it may ask something soon, so have the panel for that
+/// ready. Until then there's none: it's a page as large as the chat's.
 #[cfg(windows)]
-pub(crate) fn warm_at_startup(app: &AppHandle) {
-    if QUITTING.load(std::sync::atomic::Ordering::SeqCst)
-        || app.get_webview_window(LABEL).is_some() || active_id().is_some()
+pub(crate) fn warm_for_work(app: &AppHandle) {
+    let away = bubble::PREWARMED.load(std::sync::atomic::Ordering::SeqCst);
+    if !away || QUITTING.load(std::sync::atomic::Ordering::SeqCst) || app.get_webview_window(LABEL).is_some()
+        || active_id().is_some() || app.state::<SharedAgent>().working_chat().is_none() { return; }
     {
-        return;
+        let mut warmup = guard(&WARMUP);
+        if matches!(*warmup, Warmup::Loading(_) | Warmup::Recovering(_)) { return; }
+        *warmup = Warmup::Loading(None);
     }
-    *guard(&WARMUP) = Warmup::Loading(None);
     let handle = app.clone();
-    // Request creation from a worker, not inside the Chat renderer's ready event.
-    // Tauri marshals the actual Windows creation to its UI thread.
+    // (Tauri makes it on its UI thread)
     std::thread::spawn(move || {
         match build_window(&handle, "window.__LUNA_APPROVAL_WARM = true;".into(), DEFAULT_WIDTH) {
             Ok(w) => {
@@ -190,7 +193,7 @@ pub(crate) fn warm_at_startup(app: &AppHandle) {
                 });
             }
             Err(e) => {
-                util::log(&format!("Preparing Review request at startup: {e}"));
+                util::log(&format!("Preparing Review request: {e}"));
                 let ui = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     let queued = guard(&WARMUP).reset();
@@ -239,7 +242,7 @@ fn open(app: &AppHandle, request: OpenRequest) -> R<()> {
     let start = json!({ "id": id, "width": width, "snapshot": data });
     let existing = app.get_webview_window(LABEL);
     let source = if existing.is_none() { "first open" }
-        else if matches!(std::mem::take(&mut *guard(&WARMUP)), Warmup::Ready) { "ready at startup" }
+        else if matches!(std::mem::take(&mut *guard(&WARMUP)), Warmup::Ready) { "ready ahead" }
         else { "reused" };
     *guard(&PANEL) = Some(Panel { id, chat, hiding: false, pill_up, opened_at, source, trigger, layout: None, placed: None });
     update_presence(app, true);

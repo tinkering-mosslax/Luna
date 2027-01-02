@@ -56,6 +56,7 @@ pub(crate) fn sync_shortcuts(app: &AppHandle, cfg: &Config) {
             }
         }
     }
+    crate::last_song::keep_only(|label| active_sites.iter().any(|l| l == label));
     crate::widget_bubble::sync(app, cfg);
     #[cfg(windows)]
     if let Some(n) = native_cat(app) {
@@ -224,6 +225,10 @@ pub(crate) struct SitePlan {
     pub origin: String,
     pub script: String,
 }
+impl SitePlan {
+    #[cfg(windows)]
+    pub(crate) fn label(&self) -> &str { &self.label }
+}
 
 /// A bubble's website plan: None unless its widget names a site, you allowed exactly that
 /// site for it, and its script is in its own folder.
@@ -250,6 +255,17 @@ pub(crate) fn site_plan(cfg: &Config, sc: &config::Shortcut) -> Option<SitePlan>
     let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let label = format!("web-{digest}");
     Some(SitePlan { label, url, origin, script })
+}
+
+pub(crate) fn is_youtube_music(origin: &str) -> bool {
+    origin == "https://music.youtube.com"
+}
+
+#[test]
+fn only_the_exact_music_origin_gets_the_early_startup_slot() {
+    assert!(is_youtube_music("https://music.youtube.com"));
+    assert!(!is_youtube_music("https://www.youtube.com"));
+    assert!(!is_youtube_music("https://music.youtube.com.example.invalid"));
 }
 
 fn site_matches(input: &str, origin: &str) -> bool {
@@ -280,9 +296,32 @@ fn site_by_label(app: &AppHandle, label: &str) -> Option<(usize, SitePlan)> {
         .filter(|p| p.label == label).map(|p| (k, p)))
 }
 
-/// What a site's page last said (on its own site).
+/// What a site's page last said (on its own site). YouTube Music's last song, until it says something.
 fn last_state(label: &str) -> Option<serde_json::Value> {
     WIDGET_STATE.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(label).cloned()))
+        .or_else(|| crate::last_song::before(label))
+}
+
+/// What a site's widget shows now: kept for its next opening, and told if it's open.
+fn show_state(app: &AppHandle, label: &str, state: &serde_json::Value) {
+    if let Ok(mut m) = WIDGET_STATE.lock() {
+        m.get_or_insert_with(Default::default).insert(label.to_owned(), state.clone());
+    }
+    let _ = app.emit_to("chat", "widget-state", json!({ "label": label, "state": state }));
+}
+
+/// The kept song doesn't stand for a website that never brings it back.
+fn song_has_to_come_back(app: &AppHandle, label: &str) {
+    let (app, label) = (app.clone(), label.to_owned());
+    std::thread::spawn(move || {
+        std::thread::sleep(crate::last_song::COMES_BACK + Duration::from_millis(200));
+        if let Some(state) = crate::last_song::give_up(&label) { show_state(&app, &label, &state); }
+    });
+}
+
+/// The site's page last said that it plays something (also while it waits for the next bit).
+pub(crate) fn says_it_plays(label: &str) -> bool {
+    last_state(label).is_some_and(|s| s["media"]["playing"] == true)
 }
 
 fn stop_watching_sign_in(label: &str) {
@@ -291,9 +330,14 @@ fn stop_watching_sign_in(label: &str) {
 
 /// The window a site widget's page runs in, made (hidden) the first time it's needed and
 /// kept while Luna runs, so music keeps playing while the widget is tucked away.
+/// Never call it on the main thread, and so not from a plain command: Windows can't make a page
+/// while it's answering another one, and all of Luna's pages would stop there for good.
 pub(crate) fn web_window(app: &AppHandle, plan: &SitePlan, name: &str) -> Result<tauri::Window, String> {
     let url = plan.url.as_str();
     let label = plan.label.clone();
+    // (one at a time: her menu may be making the same one)
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(w) = app.get_window(&label) {
         return Ok(w);
     }
@@ -307,6 +351,7 @@ pub(crate) fn web_window(app: &AppHandle, plan: &SitePlan, name: &str) -> Result
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
+        .focused(false)
         .build()
         .map_err(|e| e.to_string())?;
     let theme = lock(&app.state::<SharedAgent>().inner).cfg.theme.clone();
@@ -314,6 +359,7 @@ pub(crate) fn web_window(app: &AppHandle, plan: &SitePlan, name: &str) -> Result
     let children = win.add_child(
         WebviewBuilder::new(format!("{label}-bar"), WebviewUrl::App("widgetbar.html".into()))
             .initialization_script(&bar)
+            .focused(false) // (made out of sight: see `no_page_takes_the_keyboard_by_being_made`)
             .additional_browser_args(BROWSER_ARGS),
         tauri::LogicalPosition::new(0.0, 0.0),
         tauri::LogicalSize::new(PAGE_W, PAGE_BAR),
@@ -321,17 +367,25 @@ pub(crate) fn web_window(app: &AppHandle, plan: &SitePlan, name: &str) -> Result
     .and_then(|_| win.add_child(
         WebviewBuilder::new(label.clone(), WebviewUrl::External(page))
             .initialization_script(widgets::site_init(&label, &plan.origin, &plan.script))
+            .focused(false)
             .additional_browser_args(BROWSER_ARGS),
         tauri::LogicalPosition::new(0.0, PAGE_BAR),
         tauri::LogicalSize::new(PAGE_W, PAGE_H - PAGE_BAR),
     ));
     // A partial window must not be reused as a working site on the next open.
-    if let Err(e) = children {
-        if let Err(cleanup) = win.destroy() {
-            crate::util::log(&format!("Couldn't remove the incomplete site window: {cleanup}"));
+    let page = match children {
+        Ok(page) => page,
+        Err(e) => {
+            if let Err(cleanup) = win.destroy() {
+                crate::util::log(&format!("Couldn't remove the incomplete site window: {cleanup}"));
+            }
+            return Err(e.to_string());
         }
-        return Err(e.to_string());
-    }
+    };
+    #[cfg(windows)]
+    site_page_escape(&page, app, &label);
+    #[cfg(not(windows))]
+    let _ = page;
     // softly rounded, with only a shadow like her other panels: no coloured outline
     // (Windows draws one in your accent colour around the window you're using)
     #[cfg(windows)]
@@ -460,11 +514,64 @@ pub(crate) fn widget_act(app: AppHandle, index: usize, label: String, message: s
     if message.get("action").and_then(|a| a.as_str()) == Some("signin") {
         watch_sign_in(&app, label);
     }
-    let win = web_window(&app, &plan, &sc.name)?;
-    let Some(page) = win.get_webview(label) else { return Ok(()) };
-    crate::pages::wake(&page);
-    let origin = json!(plan.origin);
-    page.eval(format!("location.origin === {origin} && window.__luna?.receive?.({text})")).map_err(|e| e.to_string())
+    // (Play on the song kept from last time: it starts once the website has it)
+    if let Some(play @ ("play" | "pause")) = message.get("action").and_then(|a| a.as_str()) {
+        if is_youtube_music(&plan.origin) && crate::last_song::press(label, play == "play") {
+            if let Some(state) = crate::last_song::before(label) { show_state(&app, label, &state); }
+            if play == "play" { song_has_to_come_back(&app, label); }
+        }
+    }
+    let script = format!("location.origin === {} && window.__luna?.receive?.({text})", json!(plan.origin));
+    let tell = move |win: &tauri::Window, label: &str| -> R<()> {
+        let Some(page) = win.get_webview(label) else { return Ok(()) };
+        crate::pages::wake(&page);
+        page.eval(script).map_err(|e| e.to_string())
+    };
+    // (there already, as nearly always: told at once, so what you do arrives in order)
+    if let Some(win) = app.get_window(label) { return tell(&win, label); }
+    // (just connected, or its widget changed)
+    std::thread::spawn(move || {
+        if let Err(e) = web_window(&app, &plan, &sc.name).and_then(|win| tell(&win, &plan.label)) {
+            crate::util::log(&format!("A widget's website couldn't be opened: {e}"));
+        }
+    });
+    Ok(())
+}
+
+/// A new window or page takes the keyboard unless told not to, even one you can't see. The panel
+/// you had just opened would lose it, and close as if you had gone elsewhere.
+#[cfg(test)]
+#[test]
+fn no_page_takes_the_keyboard_by_being_made() {
+    let mut found = 0;
+    for source in [include_str!("widget_host.rs"), include_str!("bubble.rs"), include_str!("approval.rs"),
+        include_str!("widget_menu.rs"), include_str!("background.rs")] {
+        for name in ["WindowBuilder::new(", "WebviewBuilder::new("] {
+            for (at, _) in source.match_indices(name).filter(|(at, _)| !source[..*at].ends_with('"')) {
+                let rest = &source[at..];
+                let made = &rest[..[".build()", "LogicalPosition"].iter().filter_map(|end| rest.find(end)).min().unwrap()];
+                assert!(made.contains(".focused(false)"), "{}", made.lines().next().unwrap());
+                found += 1;
+            }
+        }
+    }
+    assert_eq!(found, 7, "her five windows, and a website's bar and page");
+}
+
+/// Nothing that runs on the main thread makes a website's window (see `web_window`).
+#[cfg(test)]
+#[test]
+fn a_websites_window_is_never_made_on_the_main_thread() {
+    let source = include_str!("widget_host.rs").replace("\r\n", "\n");
+    let mut found = 0;
+    for part in source.split("\n#[tauri::command").skip(1) {
+        let body = part.split("\n}\n").next().unwrap_or("");
+        let Some(at) = body.find("web_window(") else { continue };
+        found += 1;
+        let own_thread = part.starts_with("(async)") || body.contains("async fn ") || body[..at].contains("std::thread::spawn(");
+        assert!(own_thread, "{}", body.lines().nth(1).unwrap_or(""));
+    }
+    assert_eq!(found, 3, "widget_act, widget_page and widget_sign_out");
 }
 
 /// Open one of your widgets from another of Luna's own pages, as choosing its bubble does.
@@ -476,7 +583,7 @@ pub(crate) fn show_widget(app: AppHandle, kind: String, target: String) -> R<()>
 }
 
 /// Show a site widget's whole page, by Luna, in place of the widget.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn widget_page(app: AppHandle, index: usize, label: String) -> R<()> {
     let (sc, plan) = current_site_bubble(&app, index, &label)?;
     let win = web_window(&app, &plan, &sc.name)?;
@@ -519,15 +626,53 @@ pub(crate) fn page_put_away(app: &AppHandle, page: &tauri::Window) {
     sync_cat_chat_open(app, false);
 }
 
-/// Back, from a site's page (its bar): the page tucks away and the widget comes back.
-#[tauri::command]
+/// The toolbar's key listener cannot see keys in the separate site view. Handle Escape
+/// on its controller, including on a sign-in origin, without injecting code there.
+#[cfg(windows)]
+fn site_page_escape(page: &tauri::Webview, app: &AppHandle, label: &str) {
+    use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    }};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+
+    let (app, label) = (app.clone(), label.to_owned());
+    let _ = page.with_webview(move |webview| {
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut key = 0;
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            unsafe {
+                args.VirtualKey(&mut key)?;
+                args.KeyEventKind(&mut kind)?;
+                if key != u32::from(VK_ESCAPE) || kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                    return Ok(());
+                }
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                args.PhysicalKeyStatus(&mut status)?;
+                args.SetHandled(true)?;
+                if !status.WasKeyDown.as_bool() {
+                    let (app, label) = (app.clone(), label.clone());
+                    // WebView2 is still dispatching the key. No window or COM calls here.
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = widget_back(app, label);
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let _ = unsafe { webview.controller().add_AcceleratorKeyPressed(&handler, &mut 0) };
+    });
+}
+
+/// Back and Escape share the same return path, including cancellation before navigation.
+#[tauri::command(async)]
 pub(crate) fn widget_back(app: AppHandle, label: String) -> R<()> {
+    stop_watching_sign_in(&label);
     if let Some(w) = app.get_window(&label) {
         let _ = w.hide();
         page_put_away(&app, &w);
     }
-    // you came back without finishing: stop waiting for it
-    stop_watching_sign_in(&label);
     match site_by_label(&app, &label) {
         Some((k, plan)) => {
             bring_page_home(&app, &plan);
@@ -537,8 +682,7 @@ pub(crate) fn widget_back(app: AppHandle, label: String) -> R<()> {
     }
 }
 
-/// Sign-ins under way: the site's page label, and how many reports in a row (from its own
-/// site) haven't offered "Sign in" any more.
+/// Sign-ins under way: the site's page label and consecutive signed-in reports.
 static SIGNING_IN: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
 /// You pressed Sign in: watch for it to finish (the page asks itself once a second; it
@@ -564,11 +708,10 @@ fn watch_sign_in(app: &AppHandle, label: &str) {
     });
 }
 
-/// One report from a site being signed in to: true once it's gone three in a row without
-/// offering "Sign in" (and then it's no longer being watched).
-fn sign_in_tick(watching: &mut Vec<(String, u32)>, label: &str, signed_out: bool) -> bool {
+/// Unknown or signed-out reports break the streak. A canceled attempt is not watched.
+fn sign_in_tick(watching: &mut Vec<(String, u32)>, label: &str, signed_out: Option<bool>) -> bool {
     let Some(entry) = watching.iter_mut().find(|(l, _)| l == label) else { return false };
-    entry.1 = if signed_out { 0 } else { entry.1 + 1 };
+    entry.1 = if signed_out == Some(false) { entry.1 + 1 } else { 0 };
     let done = entry.1 >= 3;
     if done {
         watching.retain(|(l, _)| l != label);
@@ -576,17 +719,15 @@ fn sign_in_tick(watching: &mut Vec<(String, u32)>, label: &str, signed_out: bool
     done
 }
 
-/// Back on its own site, and three reports in a row without "Sign in": you're signed in.
-/// The page closes and the widget comes back, saying so.
-fn sign_in_progress(app: &AppHandle, label: &str, signed_out: bool) {
+/// Three signed-in reports from the site: its page tucks away and the widget comes back.
+fn sign_in_progress(app: &AppHandle, label: &str, signed_out: Option<bool>) {
     let done = sign_in_tick(&mut SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()), label, signed_out);
     if !done {
         return;
     }
-    if let Some(w) = app.get_window(label) {
-        let _ = w.hide();
-        page_put_away(app, &w);
-    }
+    let Some(w) = app.get_window(label).filter(|w| w.is_visible().unwrap_or(false)) else { return };
+    let _ = w.hide();
+    page_put_away(app, &w);
     if let Some((k, _)) = site_by_label(app, label) {
         let _ = open_bubble(app, &format!("widget:{k}:signed-in"));
     }
@@ -596,10 +737,18 @@ fn sign_in_progress(app: &AppHandle, label: &str, signed_out: bool) {
 /// of hers it should answer (with `luna.report`), whatever else it understands.
 const ASK_FOR_REPORT: &str = r#"window.__luna && window.__luna.receive({ "action": "report", "force": true })"#;
 
+/// Older Music widgets inferred sign-in from a missing button, even on a loading page.
+/// Treat that report as unknown everywhere, including the widget and the Accounts list.
+fn normalize_site_sign_in(origin: &str, state: &mut serde_json::Value) {
+    if is_youtube_music(origin) && state["signIn"] == false && state["signedIn"] != true {
+        state["signIn"] = serde_json::Value::Null;
+    }
+}
+
 /// A site's page reporting what it shows (from the widget's script: see `widgets::site_init`).
 /// Only a site page window may report, and only for itself, whatever label it names.
 #[tauri::command]
-pub(crate) fn widget_state(app: AppHandle, webview: tauri::Webview, label: String, state: serde_json::Value) {
+pub(crate) fn widget_state(app: AppHandle, webview: tauri::Webview, label: String, mut state: serde_json::Value) {
     if webview.label() != label || !label.starts_with("web-") {
         return;
     }
@@ -610,13 +759,16 @@ pub(crate) fn widget_state(app: AppHandle, webview: tauri::Webview, label: Strin
     if !webview.url().is_ok_and(|url| site_matches(url.as_str(), &plan.origin)) {
         return;
     }
-    if let Ok(mut m) = WIDGET_STATE.lock() {
-        m.get_or_insert_with(Default::default).insert(label.clone(), state.clone());
+    normalize_site_sign_in(&plan.origin, &mut state);
+    let signed_out = state["signIn"].as_bool();
+    if is_youtube_music(&plan.origin) {
+        let heard = crate::last_song::heard(&label, state);
+        if heard.first { song_has_to_come_back(&app, &label); }
+        if heard.play { let _ = webview.eval(r#"window.__luna?.receive?.({ "action": "play" })"#); }
+        state = heard.show;
     }
-    let _ = app.emit_to("chat", "widget-state", json!({ "label": label, "state": state }));
-    if let Some(signed_out) = state.get("signIn").and_then(|v| v.as_bool()) {
-        sign_in_progress(&app, &label, signed_out);
-    }
+    show_state(&app, &label, &state);
+    sign_in_progress(&app, &label, signed_out);
 }
 
 /// Sign out of this site's page without clearing the shared browser profile or deleting
@@ -637,6 +789,7 @@ pub(crate) async fn widget_sign_out(app: AppHandle, index: usize, label: String)
                 m.remove(&label);
             }
         }
+        crate::last_song::keep_only(|l| l != label);
         let _ = page.navigate(home.clone());
         // signed out? the site offers "Sign in" again within a few seconds
         for _ in 0..16 {
@@ -1056,6 +1209,8 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
         }
         // (installed or refused as changed: either way, look at the files afresh)
         *DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let replaces = kind_package::download_at(path.clone())
+            .and_then(|d| crate::accounts::widgets::before_update(&d.kind.id));
         let agent = app.state::<SharedAgent>();
         let mut g = lock(&agent.inner);
         let kept = g.cfg.shortcuts.iter().chain(&g.cfg.archived_shortcuts)
@@ -1078,6 +1233,9 @@ pub(crate) async fn install_download(app: AppHandle, file: String, fingerprint: 
         config::save(&g.cfg);
         let cfg = g.cfg.clone();
         drop(g);
+        if let Some(Err(e)) = replaces.map(|before| crate::accounts::widgets::updated(&k.id, &before)) {
+            crate::util::log(&format!("An updated widget's account access couldn't be kept: {e}"));
+        }
         sync_shortcuts(&app, &cfg);
         Ok(k.id)
     })
@@ -1343,21 +1501,29 @@ pub(crate) fn widget_launch(app: AppHandle, index: usize, scope: [String; 2]) {
 
 #[cfg(test)]
 mod sign_in_tests {
-    use super::sign_in_tick;
+    use super::{json, normalize_site_sign_in, sign_in_tick};
 
     #[test]
-    fn signed_in_only_after_the_site_stops_offering_sign_in_for_a_while() {
+    fn only_confirmed_music_reports_count_toward_sign_in() {
+        let site = "https://music.youtube.com";
+        let mut legacy = json!({ "signIn": false });
+        let mut guest = json!({ "signIn": true, "signedIn": false });
+        let mut confirmed = json!({ "signIn": false, "signedIn": true });
+        for report in [&mut legacy, &mut guest, &mut confirmed] {
+            normalize_site_sign_in(site, report);
+        }
+        assert!(legacy["signIn"].is_null());
+        assert_eq!(guest["signIn"], true);
+        assert_eq!(confirmed["signIn"], false);
         let mut w = vec![("web-1".to_string(), 0)];
-        // the page loads back on the site: not drawn yet, then "Sign in" still there
-        assert!(!sign_in_tick(&mut w, "web-1", false));
-        assert!(!sign_in_tick(&mut w, "web-1", true));
-        // three in a row without it: done, and no longer watched
-        assert!(!sign_in_tick(&mut w, "web-1", false));
-        assert!(!sign_in_tick(&mut w, "web-1", false));
-        assert!(sign_in_tick(&mut w, "web-1", false));
+        let report = |w: &mut _, value: &serde_json::Value| sign_in_tick(w, "web-1", value["signIn"].as_bool());
+        for value in [&confirmed, &confirmed, &legacy, &confirmed, &guest, &confirmed, &confirmed] {
+            assert!(!report(&mut w, value));
+        }
+        assert!(report(&mut w, &confirmed));
         assert!(w.is_empty());
-        // a page nobody's signing in to is ignored
-        assert!(!sign_in_tick(&mut w, "web-2", false));
+        // Back or Escape removes the watch before any reports from the returning page.
+        assert!(!report(&mut w, &confirmed));
     }
 }
 

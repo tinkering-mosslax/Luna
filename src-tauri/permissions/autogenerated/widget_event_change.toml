@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-event-change"
+description = "Enables the widget_event_change command without any pre-configured scope."
+commands.allow = ["widget_event_change"]
+
+[[permission]]
+identifier = "deny-widget-event-change"
+description = "Denies the widget_event_change command without any pre-configured scope."
+commands.deny = ["widget_event_change"]

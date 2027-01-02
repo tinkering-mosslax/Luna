@@ -223,22 +223,23 @@ impl State {
         // other side from the moment the panel is asked for until it begins to close, and
         // back over her once it's gone. Words wait for it to be gone. (It's put there, never drawn sliding from one side to the other.)
         let panel_out = self.panel_out(now);
-        let panel_side = self.panel_side(now);
-        self.was_beside = panel_side;
-        if panel_side.is_some() { self.last_panel = panel_side; }
+        let known_side = self.panel_side(now);
         self.tuck_since = self.shared.chat_tucking.load(Ordering::SeqCst).then(|| self.tuck_since.unwrap_or(now));
         self.panel_going = self.tuck_since.is_some_and(|t| now.saturating_duration_since(t) >= TURN_BACK_AFTER);
         let cat = (base_x as f64, base_y as f64, cw as f64, ch as f64);
         // Anchor to her resting position, not the animated head.
         let head_x = (base_x + cw / 2) as f64;
         let area = self.area;
-        let place = |sh: BubbleShape| panel_side.map_or(sh, |above| beside_panel(sh, cat, area, above));
         // its side of her, with the panel over her (true), under her, or none
         let spot = |panel: Option<bool>| {
             let sh = working_dots_shape(cat, head_x, area, dpi);
             let sh = panel.map_or(sh, |above| beside_panel(sh, cat, area, above));
             pill_claim((sh.x, sh.y, sh.w, sh.h), cat, dpi)
         };
+        let panel_side = known_side.or_else(|| self.side_it_keeps(|above| spot(Some(above)).0));
+        let place = |sh: BubbleShape| panel_side.map_or(sh, |above| beside_panel(sh, cat, area, above));
+        self.was_beside = panel_side;
+        if panel_side.is_some() { self.last_panel = panel_side; }
         // A closing panel leaves it alone if its place is the same with and without the panel.
         let stays = self.shared.chat_tucking.load(Ordering::SeqCst) && self.status_clicked.is_none()
             && self.presence.is((spot(None).0, None)) && self.last_panel.is_some_and(|p| spot(Some(p)).0 == spot(None).0);

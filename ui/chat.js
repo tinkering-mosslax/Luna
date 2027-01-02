@@ -81,7 +81,7 @@
   let conversations = [];
   let agents = [];
   let settings = {};
-  let busy = false, building = false;
+  let busy = false, building = false, buildWait = null;
   let compacting = false;
   let waiting = false;
   let currentUnread = false;
@@ -1654,8 +1654,32 @@
     else change();
   }
 
+  // New Luna code that waits to be built: why, above the message box, and a button if it can
+  // be built in this chat. That sends the same words you could type (see `luna_build_request`).
+  const buildBar = $("build-wait"), buildHere = buildBar.querySelector("button");
+  function renderBuildWait() {
+    const text = buildWait?.text || "", change = () => {
+      buildBar.hidden = !text;
+      if (text) buildBar.firstElementChild.textContent = text;
+      buildHere.hidden = !buildWait?.build;
+    };
+    if (buildBar.hidden === !text && (!text || buildBar.firstElementChild.textContent === text && buildHere.hidden === !buildWait.build)) return;
+    glideRows(change);
+    retarget();
+  }
+  buildHere.addEventListener("click", async () => {
+    if (!buildWait?.build || buildHere.disabled) return;
+    buildHere.disabled = true;
+    try {
+      await privateTurn;
+      // (answered once the build is over; its card says the rest)
+      await invoke("send_message", { chat: chatId, text: `Build and test this update: ${buildWait.build}`, files: [] });
+    } catch (e) { showNote(String(e), 6000); } finally { buildHere.disabled = false; }
+  });
+
   function renderStatus() {
     renderChatFooter();
+    renderBuildWait();
     for (const r of document.querySelectorAll('input[name="perm"]')) r.disabled = busy;
     // Only say something when there's something to know.
     let text = "";
@@ -2096,6 +2120,7 @@
     }
     busy = snap.busy;
     building = !!snap.building;
+    buildWait = snap.buildWait;
     compacting = !!snap.compacting;
     currentUnread = !!snap.unread;
     keptChats.delete(chatId); // (it's on screen now)
@@ -2851,6 +2876,7 @@
       const stopped = busy && !p.busy;
       busy = p.busy;
       building = !!p.building;
+      buildWait = p.buildWait;
       compacting = !!p.compacting;
       currentUnread = !!p.unread;
       renderLatest();
@@ -3398,7 +3424,7 @@
   // The browser's own right-click menu (Paste in the message box, say) is a window of its
   // own, outside the bubble: while it's open, losing the focus to it isn't leaving, and the
   // one click that chooses from it (or dismisses it) isn't a click outside.
-  let nativeMenuOpen = false;
+  let nativeMenuOpen = false, pickingFiles = false;
   document.addEventListener("contextmenu", (e) => {
     if (!e.defaultPrevented) nativeMenuOpen = true;
   });
@@ -3406,6 +3432,7 @@
   for (const ev of ["focus", "input", "keydown", "pointerdown"]) window.addEventListener(ev, menuDone, true);
   listen("bubble-close", (e) => {
     if (e.payload?.showing != null && e.payload.showing !== showingNow) return;
+    if (e.payload?.outside && pickingFiles) return;
     if (e.payload?.outside && nativeMenuOpen) return menuDone();
     closeBubble();
   });
@@ -3419,7 +3446,7 @@
     reportChatView();
     // A focus change while the window is tucked away, or during an earlier
     // showing, must not close a panel opened after that change.
-    if (!shown || closing || widgetPopupActive) return;
+    if (!shown || closing || widgetPopupActive || pickingFiles) return;
     const revision = popupRevision, request = panelRequest;
     setTimeout(() => {
       if (request === panelRequest && revision === popupRevision && !document.hasFocus() && !nativeMenuOpen && !approvalActive && !widgetPopupActive) closeBubble();
@@ -4027,7 +4054,7 @@
       if (asks.words.length) {
         const news = el("p", "kind-caps card-update-news", `New in this update: ${asks.words.join(" · ")}`);
         acts.before(news);
-      }
+      } else if (usesAccounts(kindOf(id))) acts.before(el("p", "kind-caps card-update-news", "This update keeps the account access you chose"));
       acts.prepend(update);
       if (animate && !reduced.matches) update.animate([{ opacity: 0 }, { opacity: 1 }],
         { duration: 200, easing: cssVar("--enter") });
@@ -4246,7 +4273,8 @@
       label.append(el("strong", "", `${file.name} update`));
       const words = archived ? ["Restore its bubble to update"]
         : asks.words.length ? asks.words.map((x) => `New: ${x}`)
-        : asks.site ? [`Works with ${file.caps.site}, signed in as you`] : ["Ready to install"];
+        : asks.site ? [`Works with ${file.caps.site}, signed in as you`]
+        : usesAccounts(kindOf(file.id)) ? ["Keeps the account access you chose"] : ["Ready to install"];
       label.append(...words.map((x) => el("small", "", x)));
       const update = button(asks.net || asks.site ? "Allow and update" : "Update", "btn tiny primary card-update", (e) => runUpdate(file, asks, e.currentTarget));
       update.setAttribute("aria-label", `${update.textContent} ${file.name}`);
@@ -6177,21 +6205,29 @@
       }
       parts.push(el("p", "group-title", service), group);
     }
-    const off = named(button("Disconnect", "btn", async () => {
+    const off = named(button("Remove From Luna", "btn", async () => {
       off.disabled = true;
-      try {
-        const { told } = await invoke("accounts_disconnect", { id: a.id });
-        showNote(told ? `Disconnected ${email}` : a.provider === "microsoft"
-          ? `Disconnected ${email}. Microsoft still lists Luna under your account’s app permissions; you can remove it there.`
-          : `Disconnected ${email}. Google couldn’t be told; you can remove Luna in your Google Account too.`, told ? 4000 : 9000);
-      } catch (e) { showNote(`Couldn't disconnect it: ${e}`, 6000); }
-      await loadAccounts();
+      await removeAccount(a);
       if (accountsPage === "account") backFromSettings();
-    }), `Disconnect ${email}`);
+    }), `Remove ${email} from Luna`);
     parts.push(problem, actionRow(off, a.signedIn ? save : button("Sign In", "btn primary", () => connectAccount(a.provider, HERE, { id: a.id }))));
     draw();
     $("accounts-page").replaceChildren(...parts);
     retarget();
+  }
+  // Out of Luna completely: its sign-in, and what every widget may do with it.
+  async function removeAccount({ id, email, provider }) {
+    const who = email || "Unknown account";
+    let words, ms = 9000;
+    try {
+      const { told } = await invoke("accounts_disconnect", { id });
+      words = `Removed ${who} from Luna.`;
+      if (told) ms = 4000;
+      else words += provider === "microsoft" ? " Microsoft still lists Luna under your account’s app permissions; you can remove it there."
+        : " Google couldn’t be told; you can remove Luna in your Google Account too.";
+    } catch (e) { words = `Couldn't remove it: ${e}`; }
+    await loadAccounts();
+    showNote(words, ms);
   }
   // Allow exactly `may` (ids) for an account. Only something the provider hasn't given yet needs
   // the browser.
@@ -6278,8 +6314,9 @@
     if (w?.info.private) await openWidget(w.index, false, panelRequest, { widget: w.info });
   }
   const forWidget = (w, may) => ({ widget: askingWidget(w, may), back: () => showWidget({ kind: w.info.widget.id, target: w.info.target }) });
-  function widgetGrantForm(w, account, back) {
-    const c = w.info.connect, all = permissions(account.provider).filter((p) => c.uses.includes(p.id)), on = new Set(account.may), boxes = new Map();
+  function widgetGrantForm(w, account, back, review = false) {
+    const c = w.info.connect, all = permissions(account.provider).filter((p) => c.uses.includes(p.id));
+    const on = new Set(review ? account.previousMay.filter((id) => all.some((p) => p.id === id)) : account.may), boxes = new Map();
     const form = el("div", "group");
     const save = button("Save Access", "btn primary", async () => {
       if (widget !== w || !shown || closing) return;
@@ -6325,13 +6362,49 @@
       form.append(row);
     }
     sync();
-    widgetBody.replaceChildren(say(account.email, `Choose what ${w.info.name || "this widget"} may do with this account.`), form,
-      actionRow(button("Back", "btn", back), save));
+    const name = w.info.name || "this widget";
+    const words = review ? `This widget changed. Keep using this account by reviewing what ${name} may do.` : `Choose what ${name} may do with this account.`;
+    widgetBody.replaceChildren(say(account.email, words), form,
+      actionRow(button(review ? "Use another account" : "Back", "btn", back), save));
     boxes.values().next().value?.focus({ preventScroll: true });
     retarget();
   }
-  const editWidgetAccess = (w, a) => widgetGrantForm(w, a, () => renderAccountWidget(w, true));
-  function renderAccountWidget(w = widget, manage = false) {
+  const editWidgetAccess = (w, a) => widgetGrantForm(w, a, () => accountBack(w), !a.may.length && !!a.previousMay?.length);
+  // Widget Settings is where a widget's accounts are; before it has one, its own page asks.
+  const accountBack = (w) => {
+    w.fromSettings = w.access?.accounts.some((a) => a.may.length);
+    return w.fromSettings ? openWidgetPrefs() : renderAccountWidget(w);
+  };
+  // One step further in, from Widget Settings: `draw` fills the widget's place, its page put away.
+  async function accountPage(w, draw) {
+    if (widget !== w || !w.info.private) return;
+    const request = ++panelRequest;
+    await pageTransition(async () => {
+      await openWidget(w.index, false, request, { widget: w.info }, true);
+      if (request !== panelRequest || !widget?.info.private) return;
+      widget.fromSettings = true; // (so Back at the top goes there, too)
+      await draw(widget);
+    });
+  }
+  // What the widget may do, in the words of its switches.
+  const mayWords = (a, may = a.may) => permissions(a.provider).filter((p) => may.includes(p.id)).map((p) => p.name).join(" · ");
+  // Its code isn't what you allowed (changed in a chat, say). Updating it from the Library is a yes of its own.
+  function renderChangedWidget(w, a) {
+    const name = w.info.name || "This widget";
+    const keep = button("Keep Access", "btn primary", async () => {
+      keep.disabled = true;
+      try {
+        await invoke("accounts_widget_use", { widget: askingWidget(w, a.previousMay), id: a.id });
+        await loadAccounts();
+        if (widget === w && shown && !closing) await reopenAccountWidget();
+      } catch (error) { showNote(String(error), 6000); keep.disabled = false; }
+    });
+    widgetBody.replaceChildren(say(`${name} changed`, `Let it go on using ${a.email}? ${mayWords(a, a.previousMay)}.`),
+      actionRow(button("Review…", "btn", () => editWidgetAccess(w, a)), keep));
+    keep.focus({ preventScroll: true });
+    retarget();
+  }
+  function renderAccountWidget(w = widget) {
     if (!w?.info.private || !w.access || w.frame) return;
     const key = accountWidgetKey(w), name = w.info.name || "This widget", c = w.info.connect;
     if (connecting?.key === key) return void (widgetBody.replaceChildren(...waitingFor(connecting.provider, connecting.more)), retarget());
@@ -6340,12 +6413,8 @@
     const actions = actionRow(...w.access.accounts.map((a) => button(`${a.may.length ? "Manage" : "Use"} ${a.email}`, "btn", () => editWidgetAccess(w, a))),
       ...c.services.filter(canAdd).map((provider) => button(`Add ${PROVIDERS[provider]} Account`, w.access.accounts.length ? "btn" : "btn primary",
         () => connectAccount(provider, key, { back: forWidget(w, []).back }))));
-    if (manage) {
-      for (const a of w.access.accounts.filter(seesCalendar)) actions.append(button(`${a.calendar ? "Change" : "Choose"} Calendar for ${a.email}`, "btn", () => void chooseCalendar(w, a)));
-      actions.append(button("Back to Widget", "btn", reopenAccountWidget));
-    }
     actions.classList.add("stack");
-    widgetBody.replaceChildren(say(manage ? "Account Access" : `Connect ${name}`, `${w.access.changed ? "This widget changed. Choose access again. " : ""}${c.why || "Choose an account to get started."}`), actions);
+    widgetBody.replaceChildren(say(`Connect ${name}`, `${w.access.changed ? "This widget changed. Choose access again. " : ""}${c.why || "Choose an account to get started."}`), actions);
     retarget();
   }
 
@@ -6353,51 +6422,89 @@
   // (Only when it can show one thing: with more, its page says what it wants first.)
   function readAhead(w) {
     const may = new Set(w.access.accounts.flatMap((a) => a.may));
-    const mail = [...may].some((id) => id.startsWith("mail.")), calendar = w.access.accounts.some((a) => seesCalendar(a) && a.calendar);
-    if (mail === calendar || !privateShowing(w)) return;
-    const op = mail ? "mail" : "calendar", answer = readFor(w, op);
+    const mail = [...may].some((id) => id.startsWith("mail.")), calendar = w.access.accounts.some((a) => seesCalendar(a) && a.calendars?.length);
+    const tasks = w.access.accounts.some((a) => seesTasks(a) && a.taskLists?.length);
+    const ops = [mail && "mail", calendar && "calendar", tasks && "tasks"].filter(Boolean);
+    if (ops.length !== 1 || !privateShowing(w)) return;
+    const [op] = ops, answer = readFor(w, op);
     answer.catch(() => {}); // (its page hears of it, if it gets to ask)
     w.ahead = { op, answer };
   }
-  const PRIVATE_READS = { mail: "widget_mail", calendar: "widget_calendar" };
-  const readFor = (w, op) => privateRead(PRIVATE_READS[op], { widget: askingWidget(w) }, () => privateShowing(w));
+  const PRIVATE_READS = { mail: "widget_mail", calendar: "widget_calendar", tasks: "widget_tasks" };
+  // What a page may ask to see of each, besides what's there at first.
+  const PRIVATE_VIEWS = { mail: ["folder", "search", "pages", "account"], calendar: ["from", "to"], tasks: [] };
+  const readFor = (w, op, refresh = false, visible = false, view = {}) => privateRead(PRIVATE_READS[op], { ...view, widget: askingWidget(w), refresh, visible }, () => privateShowing(w));
+  // What a page may do right after you click in it. Each is checked again where it's done.
+  const PRIVATE_ACTS = {
+    "mail-action": (w, data) => widgetMailAction(w, data),
+    "mail-open": (w, { account, id }) => privateCall("widget_mail_open", { widget: askingWidget(w), account, id })
+      .then((value) => { if (!privateShowing(w) || !privateOpen) throw "The widget is put away."; return value; }),
+    "mail-mark": (w, { account, id, mark }) => privateCall("widget_mail_mark", { widget: askingWidget(w), account, id, mark }),
+    "mail-attach": (w) => pickMailFiles(w),
+    "task-change": (w, { account, list, change }) => privateCall("widget_task_change", { widget: askingWidget(w), account, list, change }),
+    "event-change": (w, { account, calendar, change }) => privateCall("widget_event_change", { widget: askingWidget(w), account, calendar, change }),
+  };
+  // Windows' own file window is outside the bubble, like the right-click menu: using it isn't leaving.
+  async function pickMailFiles(w) {
+    if (pickingFiles) throw "Choose your files first.";
+    pickingFiles = true;
+    try { return await invoke("widget_mail_attach", { widget: askingWidget(w) }); }
+    finally { setTimeout(() => { pickingFiles = false; }, 300); }
+  }
 
-  // A widget sees one calendar per account, and you choose it here: the list is Luna's, and the
+  // A widget sees only the calendars and task lists you choose here: the list is Luna's, and the
   // widget's page isn't there yet (or not any more).
   const seesCalendar = (a) => a.may.includes("calendar.see");
-  async function chooseCalendar(w, a) {
+  const seesTasks = (a) => a.may.includes("tasks.see");
+  const CALENDAR_PICKER = { name: "Calendars", short: "Calendars", choices: "calendars", read: "widget_calendars", save: "widget_calendar_use", key: "calendars", empty: "has no calendar of its own" };
+  const TASK_PICKER = { name: "Task Lists", short: "Lists", choices: "task lists", read: "widget_task_lists", save: "widget_task_list_use", key: "lists", empty: "has no task lists" };
+  const chooseCalendar = (w, a) => chooseResource(w, a, CALENDAR_PICKER);
+  async function chooseResource(w, a, picker) {
     leaveMail();
-    const back = button("Back", "btn", () => { leaveMail(); renderAccountWidget(w, true); });
-    const head = (words) => say("Choose a Calendar", words), page = el("div");
+    const back = button("Back", "btn", () => { leaveMail(); void accountBack(w); });
+    const head = (words) => say(`Choose ${picker.name}`, words), page = el("div");
     widgetBody.replaceChildren(page);
     const draw = (...parts) => { page.replaceChildren(...parts); retarget(); };
     const here = () => w === widget && page.isConnected && shown && !closing && widgetPrefs.hidden && !els.widget.hidden;
-    draw(head("Loading your calendars…"), actionRow(back));
+    draw(head(`Loading your ${picker.choices}…`), actionRow(back));
     back.focus({ preventScroll: true });
     let list;
-    try { list = await privateRead("widget_calendars", { widget: askingWidget(w), id: a.id }, here); }
+    try { list = await privateRead(picker.read, { widget: askingWidget(w), id: a.id }, here); }
     catch (e) {
-      if (here()) draw(head(String(e)), actionRow(back, button("Try Again", "btn primary", () => void chooseCalendar(w, a))));
+      if (here()) draw(head(String(e)), actionRow(back, button("Try Again", "btn primary", () => void chooseResource(w, a, picker))));
       return;
     }
     const group = el("div", "group");
-    for (const c of list) {
-      const b = button(c.title, "item item-action", async () => {
-        for (const other of group.children) other.disabled = true;
+    if (list.length) {
+      const on = new Set(list.filter((c) => c.chosen).map((c) => c.id));
+      const save = button(`Use These ${picker.short}`, "btn primary", async () => {
+        save.disabled = true;
         try {
-          await invoke("widget_calendar_use", { widget: askingWidget(w), id: a.id, calendar: c.id });
+          await invoke(picker.save, { widget: askingWidget(w), id: a.id, [picker.key]: list.map((c) => c.id).filter((id) => on.has(id)) });
           if (here()) await reopenAccountWidget();
         } catch (e) {
           showNote(String(e), 6000);
-          for (const other of group.children) other.disabled = false;
+          save.disabled = !on.size;
         }
       });
-      group.append(b);
+      save.disabled = !on.size;
+      for (const c of list) {
+        const row = el("label", "item account-row"), box = el("input", "toggle");
+        box.type = "checkbox";
+        box.checked = on.has(c.id);
+        box.setAttribute("aria-label", c.title);
+        box.addEventListener("change", () => {
+          if (box.checked) on.add(c.id); else on.delete(c.id);
+          save.disabled = !on.size;
+        });
+        row.append(el("span", "bubble-name", c.title), box);
+        group.append(row);
+      }
+      draw(head(`${w.info.name || "This widget"} uses only the ${picker.short.toLowerCase()} you turn on.`), group, actionRow(back, save));
+      group.querySelector("input").focus({ preventScroll: true });
+      return;
     }
-    const name = w.info.name || "This widget";
-    if (list.length) draw(head(`${name} sees titles and times in this one only. It can’t change anything.`), group, actionRow(back));
-    else draw(head(`${a.email} has no calendar of its own.`), actionRow(back));
-    group.firstChild?.focus({ preventScroll: true });
+    draw(head(`${a.email} ${picker.empty}.`), actionRow(back));
   }
 
   const privateShowing = (w) => w === widget && w.info.private && w.frame?.isConnected && shown && !closing && widgetPrefs.hidden && !els.widget.hidden;
@@ -6418,16 +6525,32 @@
   function reviewMail(w, details) {
     return new Promise((resolve) => {
       const dialog = el("dialog", "account-review"), unsure = details.before === "unknown";
-      const send = details.do === "send";
-      const heading = el("h2", "", unsure ? "Check Sent first" : send ? "Send this email?" : "Move this email to Trash?");
+      const send = details.do === "send", none = "(No subject)";
+      const day = (s) => new Date(s).toLocaleString([], { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      const size = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1000))} KB`;
+      // What Luna asks, what about, and the button that does it.
+      const [asks, about, does] = {
+        send: () => [details.forward ? "Forward this email?" : "Send this email?",
+          [["To", details.to], ["Cc", details.cc], ["Bcc", details.bcc], ["Subject", details.subject || none], ["Files", details.files?.join(", ")]], "Send Email"],
+        delete: () => ["Move this email to Trash?", [["From", details.sender], ["Subject", details.subject || none]], "Move to Trash"],
+        "save-file": () => ["Save this file to Downloads?", [["File", details.file], ["Size", size(details.size)], ["From", details.sender]], "Save File"],
+        "delete-task": () => ["Delete this task?", [["Task", details.task], ["List", details.list]], "Delete Task"],
+        "delete-list": () => ["Delete this list and all its tasks?", [["List", details.list]], "Delete List"],
+        "delete-event": () => [details.series ? "Delete every event of this series?" : "Delete this event?",
+          [["Event", details.event], ["When", details.allDay ? details.start : day(details.start)], ["Calendar", details.calendar]], details.series ? "Delete All" : "Delete Event"],
+      }[details.do]();
+      const notes = {
+        "save-file": "Other programs on this computer, and Luna’s agents, can read what’s in Downloads. Only open files you expected.",
+        "delete-event": details.guests ? `${details.guests === 1 ? "One guest was" : `${details.guests} guests were`} invited. Google won’t email them about this.` : "",
+        send: details.forward ? "The email you’re forwarding is included below your message." : "",
+      }[details.do];
+      const heading = el("h2", "", unsure ? "Check Sent first" : asks);
       heading.id = "mail-review-title";
       dialog.setAttribute("aria-labelledby", heading.id);
       const info = el("dl");
-      for (const [name, value] of [["Account", details.account], [send ? "To" : "From", send ? details.to : details.sender], ["Subject", details.subject || "(No subject)"]]) {
-        info.append(el("dt", "", name), el("dd", "", value || ""));
-      }
+      for (const [name, value] of [["Account", details.account], ...about]) if (value) info.append(el("dt", "", name), el("dd", "", value));
       const cancel = button("Cancel", "btn", () => finish(false));
-      const yes = button(unsure ? "Try Sending Again" : send ? "Send Email" : "Move to Trash", "btn primary", () => finish(true));
+      const yes = button(unsure ? "Try Sending Again" : does, "btn primary", () => finish(true));
       const check = el("input");
       check.type = "checkbox";
       const checked = el("label", "account-review-check");
@@ -6449,17 +6572,19 @@
       dialog.style.maxHeight = `${Math.max(120, bounds.height - 16)}px`;
       els.widget.append(dialog);
       dialog.append(heading, info);
-      if (send) dialog.append(el("pre", "account-review-body", details.text));
+      if (send && details.text) dialog.append(el("pre", "account-review-body", details.text));
+      if (notes) dialog.append(el("p", "", notes));
       if (unsure) dialog.append(el("p", "", `${({ google: "Gmail", microsoft: "Outlook" })[details.service] || "The provider"} didn’t confirm the last send. It may have gone out.`), checked);
       dialog.append(actionRow(cancel, yes));
       mailReview = { finish };
       dialog.showModal();
+      if (!reduced.matches) dialog.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: cssVar("--enter") });
       cancel.focus();
     });
   }
   let preparingMail = false;
   async function widgetMailAction(w, ask) {
-    if (mailReview || preparingMail) throw "Finish the open email confirmation first.";
+    if (mailReview || preparingMail) throw "Finish the open confirmation first.";
     preparingMail = true;
     try {
       const details = await privateCall("widget_mail_ask", { widget: askingWidget(w), ask });
@@ -7110,12 +7235,18 @@
         const a = w.access.accounts.find((a) => a.id === widgetSignInNext.id);
         widgetSignInNext = null;
         if (a) editWidgetAccess(w, a); else renderAccountWidget();
-      } else if (w.access.accounts.some((a) => seesCalendar(a) && !a.calendar)) {
-        void chooseCalendar(w, w.access.accounts.find((a) => seesCalendar(a) && !a.calendar));
+      } else if (w.access.accounts.some((a) => seesCalendar(a) && !a.calendars?.length)) {
+        void chooseCalendar(w, w.access.accounts.find((a) => seesCalendar(a) && !a.calendars?.length));
+      } else if (w.access.accounts.some((a) => seesTasks(a) && !a.taskLists?.length)) {
+        void chooseResource(w, w.access.accounts.find((a) => seesTasks(a) && !a.taskLists?.length), TASK_PICKER);
       } else if (w.access.accounts.some((a) => a.may.length)) {
         renderKind(w, false, panelChanging);
         readAhead(w);
-      } else renderAccountWidget();
+      } else {
+        const previous = w.access.accounts.filter((a) => a.previousMay?.length);
+        if (previous.length === 1) renderChangedWidget(w, previous[0]);
+        else renderAccountWidget();
+      }
       sayAccountsNote();
     } else if (info.widget.kind === "kind" && info.connect && info.connect.way !== "site") {
       connectScreen(info);
@@ -7250,7 +7381,7 @@
   // `later`: its frame takes its place now (so it can be measured), its page loads with loadBehind.
   function renderKind(w = widget, background = false, later = false) {
     const frame = document.createElement("iframe");
-    frame.className = w.info.fitContent ? "kind-frame fit" : "kind-frame";
+    frame.className = w.info.fitContent ? "kind-frame fits" : "kind-frame";
     frame.sandbox = "allow-scripts";
     frame.title = w.info.name || "";
     const fileKey = { kind: w.info.widget.id, target: w.info.target };
@@ -7304,16 +7435,22 @@
       if (Object.hasOwn(PRIVATE_READS, m.op)) {
         const ahead = w.ahead;
         w.ahead = null;
-        return void reply(ahead?.op === m.op ? ahead.answer : readFor(w, m.op));
+        const refresh = m.data?.refresh === true, visible = m.data?.visible === true;
+        if (visible && mailReview) return void reply(Promise.reject("Finish the review first."));
+        const view = {};
+        for (const name of PRIVATE_VIEWS[m.op]) if (["string", "number"].includes(typeof m.data?.[name])) view[name] = m.data[name];
+        const plain = !refresh && !visible && !Object.keys(view).length;
+        return void reply(plain && ahead?.op === m.op ? ahead.answer : readFor(w, m.op, refresh, visible, view));
       }
-      if (m.op === "mail-open" || m.op === "mail-action") {
+      if (m.op === "mail-folders") {
+        if (!privateShowing(w) || !privateOpen) return tellKind(w, { re: m.id, error: "Open the widget first." });
+        return void reply(privateCall("widget_mail_folders", { widget: askingWidget(w) }));
+      }
+      if (Object.hasOwn(PRIVATE_ACTS, m.op)) {
         if (!privateShowing(w) || !privateOpen || !navigator.userActivation?.isActive) {
           return tellKind(w, { re: m.id, error: "Choose the email or action in the open widget first." });
         }
-        if (m.op === "mail-action") return void reply(widgetMailAction(w, m.data));
-        const { account, id } = m.data || {};
-        return void reply(privateCall("widget_mail_open", { widget: askingWidget(w), account, id })
-          .then((value) => { if (!privateShowing(w) || !privateOpen) throw "The widget is put away."; return value; }));
+        return void reply(PRIVATE_ACTS[m.op](w, m.data || {}));
       }
       // Explicit allowlist: unsanitized messages, file/network writes, and background work stay out.
       if (!["hello", "ready", "fit"].includes(m.op)) {
@@ -7454,6 +7591,10 @@
     });
   }
   async function widgetBack() {
+    if (widgetPrefs.hidden && widget?.fromSettings && !widget.frame) {
+      leaveMail();
+      return void openWidgetPrefs();
+    }
     if (widgetPrefs.hidden) return goBackToLuna();
     if (widgetPrefs.inert) return;
     const w = widget, request = ++panelRequest;
@@ -7606,14 +7747,75 @@
     })];
   }
 
+  // Each account it uses: what it may do with it, what it sees of it, and whether Luna keeps
+  // that ready. Everything about a widget's accounts is here.
   function accountChoices(w) {
     if (!w.access || w.access.error) return [el("p", "group-note", w.access?.error || "Go back to the widget to connect it.")];
-    return [button("Manage Account Access…", "item item-action", async () => {
-      if (widget !== w) return;
-      const request = ++panelRequest;
-      await pageTransition(() => openWidget(w.index, false, request, { widget: w.info }, true));
-      if (request === panelRequest && widget?.info.private) renderAccountWidget(widget, true);
-    })];
+    const rows = [], of = (a, label) => `${label} ${a.email}`;
+    const act = (label, name, draw) => named(button(label, "btn tiny", () => void accountPage(w, draw)), name);
+    const same = (now, a) => now.access?.accounts?.find((x) => x.id === a.id);
+    for (const a of w.access.accounts) {
+      const page = (draw) => (now) => { const fresh = same(now, a); if (fresh) draw(now, fresh); };
+      const inUse = a.may.length > 0;
+      const one = accountRow(a.email, inUse ? mayWords(a) : "Not used here", act(inUse ? "Manage" : "Use", of(a, inUse ? "Manage" : "Use"), page(editWidgetAccess)),
+        named(button("Remove…", "btn tiny", () => void askRemove(w, a, one)), of(a, "Remove")));
+      one.classList.add("own-line"); // (its buttons go under it: an address is often long)
+      rows.push(one);
+      if (!inUse) continue;
+      for (const [sees, picker, chosen] of [[seesCalendar, CALENDAR_PICKER, a.calendars], [seesTasks, TASK_PICKER, a.taskLists]]) {
+        const verb = chosen?.length ? "Change" : "Choose";
+        if (sees(a)) rows.push(accountRow(picker.name, chosen?.join(", ") || "None chosen yet", act(verb, of(a, `${verb} ${picker.name} for`), page((now, fresh) => void chooseResource(now, fresh, picker)))));
+      }
+      if (!a.may.some((id) => ["mail.see", "calendar.see", "tasks.see"].includes(id))) continue;
+      const row = el("label", "item account-row"), label = el("span", "bubble-name"), toggle = el("input", "toggle");
+      toggle.type = "checkbox";
+      toggle.checked = a.background === true;
+      toggle.setAttribute("aria-label", of(a, "Check while closed for"));
+      label.append(el("span", "", "Check While Closed"), el("small", "", "Keeps it up to date while this widget is closed"));
+      row.append(label, toggle);
+      toggle.addEventListener("change", async () => {
+        toggle.disabled = true;
+        try {
+          await invoke("accounts_widget_background", { widget: askingWidget(w), id: a.id, enabled: toggle.checked });
+          a.background = toggle.checked;
+        } catch (error) {
+          toggle.checked = a.background === true;
+          showNote(String(error), 6000);
+        } finally { toggle.disabled = false; }
+      });
+      rows.push(row);
+    }
+    for (const provider of w.info.connect.services.filter(canAdd)) rows.push(button(`Add ${PROVIDERS[provider]} Account…`, "item item-action", () => void accountPage(w, (now) => {
+      void connectAccount(provider, accountWidgetKey(now), { back: forWidget(now, []).back });
+    })));
+    return rows;
+  }
+  // Right in its row: off this widget only, or out of Luna completely. Keep puts the row back.
+  async function askRemove(w, a, row) {
+    const was = [...row.childNodes];
+    for (const b of row.querySelectorAll("button")) b.disabled = true;
+    await loadAccounts(); // (which other widgets use it, as of now)
+    for (const b of was) if (b.localName === "button") b.disabled = false;
+    if (!row.isConnected || widget !== w) return;
+    const here = (x) => x.kind === w.info.widget.id && x.target === w.info.target;
+    const others = [...new Set((accountOf(a.id)?.widgets || []).filter((x) => !here(x)).map((x) => widgetName(x.kind)))];
+    const [keep, luna] = confirmButtons("Remove From Luna", true), only = button("This Widget Only", "btn tiny", () => go(false)), all = [keep, only, luna];
+    const go = async (everywhere) => {
+      for (const b of all) b.disabled = true;
+      try {
+        if (everywhere) await removeAccount(a);
+        else await invoke("accounts_widget_use", { widget: askingWidget(w), id: a.id });
+        if (widget === w && shown && !closing) await accountPage(w, (now) => accountBack(now));
+      } catch (error) { showNote(String(error), 6000); row.replaceChildren(...was); }
+    };
+    keep.addEventListener("click", () => { row.replaceChildren(...was); was.at(-1).focus({ preventScroll: true }); });
+    luna.addEventListener("click", () => void go(true));
+    const label = el("span", "bubble-name");
+    label.append(el("span", "", `Remove ${a.email}?`), el("small", "", others.length
+      ? `Removing it from Luna signs it out. ${others.join(", ")} can’t use it then either.` : "Removing it from Luna signs it out."));
+    row.replaceChildren(label, keep, ...(a.may.length ? [only] : []), luna);
+    keep.focus({ preventScroll: true });
+    retarget();
   }
   // The website or account a widget needs: first in its Settings, where you'd look for it.
   function connectionSection(w, sc, section) {
@@ -7805,15 +8007,16 @@
   // Show the bubble as the chat or as Settings. Everything is switched while it's still
   // invisible (no fades, height set directly), and only then does it pop out of Luna, so
   // the chat and Settings never show through each other.
-  async function present(mode, toVersion = false, request = ++panelRequest, ready = null, handoff = false) {
-    pageMotion?.skipTransition();
+  // `swap`: the panel is out already, and a page transition shows the change: it stays where it is.
+  async function present(mode, toVersion = false, request = ++panelRequest, ready = null, handoff = false, swap = false) {
+    if (!swap) pageMotion?.skipTransition();
     panelChanging = true;
     cancelJump();
     userScrollUntil = 0;
     closeBubbleMenu();
     reportChatView();
     sinking++; // (a close still on its way in is called off)
-    bubbleEl.classList.remove("live", "pop", "closing", "settle", "approval-handoff");
+    if (!swap) bubbleEl.classList.remove("live", "pop", "closing", "settle", "approval-handoff");
     bubbleEl.classList.add("instant");
     hideCommands(true);
     setPicker(false, { still: true });
@@ -7882,21 +8085,21 @@
     } else if (openingChat && (freshChatDiscovering || !sel.project)) {
       setPicker(true, { still: true });
     }
-    snapHeight();
+    if (swap) retarget(); else snapHeight();
     if (chatInFront() && !pickerOpen()) {
       fitComposer();
       if (followingLatest) pinLatest();
     }
     if (toVersion) showVersionSection();
     if (openingChat && !pickerOpen()) els.input.focus({ preventScroll: true });
-    if (!reduced.matches && !handoff) {
+    if (!reduced.matches && !handoff && !swap) {
       await waitForVisibleFrame(request);
       if (request !== panelRequest) return;
     }
     void bubbleEl.offsetWidth;
     bubbleEl.classList.remove("instant");
     bubbleEl.classList.add("live");
-    if (!reduced.matches) {
+    if (!reduced.matches && !swap) {
       performance.clearMarks("luna-entrance-start");
       performance.mark("luna-entrance-start");
       if (handoff) bubbleEl.classList.add("approval-handoff");
@@ -7948,12 +8151,17 @@
       if (chatStartup && !/^(?:settings(?::update)?|widget-draft|widget:\d+(?::(?:signed-in|settings))?)$/.test(mode)) {
         if (mode !== "chat" || !(await emptyChat)) await chatStartup;
       }
-      if (request === panelRequest) await showMode(p, request, mode, began, sent, handoff);
+      if (request !== panelRequest) return;
+      const show = (swap) => showMode(p, request, mode, began, sent, handoff, swap);
+      // From what's on the glass now to a chat with news (the dots or "Reply" over her head): one
+      // page turns into the other, however much has to change for it on the way.
+      const turns = /^(?:reply|working)(?::|$)/.test(mode) && !handoff && !approvalActive && shown && !closing && bubbleEl.classList.contains("live");
+      await (turns ? pageTransition(() => show(true)) : show(false));
     } finally {
       if (opening === attempt) opening = null;
     }
   }
-  async function showMode(p, request, mode, began, sent, handoff) {
+  async function showMode(p, request, mode, began, sent, handoff, swap = false) {
     const toVersion = mode === "settings:update";
     if (toVersion) mode = "settings";
     let ready = p.ready;
@@ -8026,7 +8234,7 @@
     closing = false;
     shown = true;
     const before = performance.now();
-    await present(mode, toVersion, request, ready, handoff);
+    await present(mode, toVersion, request, ready, handoff, swap);
     if (request !== panelRequest) return;
     // how long from her click to its first frame on screen: only slow ones are noted
     requestAnimationFrame(() => {
@@ -8079,6 +8287,7 @@
     setMetrics(sel, snap.model, snap.context);
     busy = snap.busy;
     building = !!snap.building;
+    buildWait = snap.buildWait;
     compacting = !!snap.compacting;
     currentUnread = !!snap.unread;
     noteTranscript(snap);

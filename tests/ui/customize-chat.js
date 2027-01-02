@@ -30,7 +30,7 @@ const fixture = path.join(ui, '__customize-chat.html');
         if(c==='list_kinds') return {kinds:[],folder:'',keepIn:''};
         if(c==='get_snapshot') return {chat:1,selection:{project:'Home',worktree:'Home',agent:'pi',conversation:''},items:[]};
         if(c==='select') return {chat:1,selection:a.selection,items:[]};
-        if(c==='widget_info') { const s=prefs.shortcuts[a.index]; return {...s, widget: s.kind ? {kind:'kind',id:s.kind,url:'about:blank'} : {kind:'launchCard',destination:s.target,actionLabel:'Open'}}; }
+        if(c==='widget_info') { const s=prefs.shortcuts[a.index]; return {...s, fitContent: !!window.__fits && !!s.kind, widget: s.kind ? {kind:'kind',id:s.kind,url:'about:blank'} : {kind:'launchCard',destination:s.target,actionLabel:'Open'}}; }
       }};${mock}`;
     fs.writeFileSync(fixture, fs.readFileSync(path.join(ui, 'chat.html'), 'utf8')
       .replace('<script src="chat.js"></script>', () => `<script>${setup}</script><script src="chat.js"></script>`));
@@ -48,6 +48,13 @@ const fixture = path.join(ui, '__customize-chat.html');
         await p.locator('#widget-prefs').getByRole('button', { name: 'New Chat', exact: true }).click();
         await p.waitForFunction(() => document.activeElement?.id === 'input');
       };
+      // A widget that fits its content (YouTube Music's): its page, put away, mustn't hide the chat.
+      await p.evaluate(() => { window.__fits = true; });
+      await customize(0);
+      await p.waitForTimeout(500);
+      assert.deepEqual(await p.evaluate(() => { const s = getComputedStyle(document.querySelector('#bubble .content')); return [s.opacity, s.pointerEvents !== 'none']; }), ['1', true], 'its chat shows');
+      await p.evaluate(() => { window.__fits = false; window.__emit('bubble-close'); });
+      await p.waitForFunction(() => !document.querySelector('#bubble').classList.contains('live'));
       const send = async text => { await input.fill(text); await input.press('Enter'); };
 
       await customize(0);

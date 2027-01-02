@@ -426,7 +426,8 @@ fn a_new_account_allows_nothing_and_each_thing_is_asked_for_when_you_allow_it() 
     // off counts at once and is kept; on again needs no browser, as Google gave it already
     s.permit(see, |_| panic!("off needs no browser")).unwrap();
     let s = sign_in(Provider::Google, &google, &store, false);
-    assert!(s.may() == see && s.holds() == all);
+    // (Google's one right for deleting covers sorting too: held, but off until you turn it on)
+    assert!(s.may() == see && s.holds() == all.and(MailChange));
     s.permit(May::of(&[MailSee, MailSend]), |_| panic!("given already")).unwrap();
     s.permit(May::default(), |_| panic!("off needs no browser")).unwrap();
     assert!(s.may() == May::default() && s.connection_kept());
@@ -595,7 +596,7 @@ fn read(s: &SignIn, at: &str) -> Result<Vec<crate::google_connections::inbox::Ma
     let access = s.access()?;
     let readers = crate::google_connections::inbox::Readers::default();
     readers.connected(s.provider, &s.account().unwrap().id, s.may(), &[("widget".into(), see())]);
-    readers.read(s.provider, &s.account().unwrap().id, "widget", &[], &|url: &tauri::Url| mail::get_from(at, s.provider, url, &access),
+    readers.read(s.provider, &s.account().unwrap().id, "widget", &crate::google_connections::inbox::View::default(), &[], &|url: &tauri::Url| mail::get_from(at, s.provider, url, &access),
         &|urls: &[tauri::Url]| urls.iter().map(|url| mail::get_from(at, s.provider, url, &access)).collect())
 }
 
@@ -660,7 +661,7 @@ fn signing_in_reads_the_inbox_with_that_sign_in_and_nothing_else() {
     assert_eq!(mail.len(), 1);
     assert_eq!((mail[0].from.as_str(), mail[0].subject.as_str(), mail[0].at), ("Ann <ann@example.invalid>", "Lunch", 1000));
     let asked: Vec<_> = google.asked.lock().unwrap().iter().filter(|a| a.path.starts_with("/gmail")).cloned().collect();
-    assert_eq!(asked.len(), 2);
+    assert_eq!(asked.len(), 4, "the list, which ones are unread and starred, and one email");
     for a in &asked {
         assert_eq!(a.bearer.as_deref(), Some("Bearer access-1"));
         assert!(a.form.is_empty() && !a.query.contains_key("q") && !a.query.values().any(|v| v.contains("access-1")));
@@ -669,18 +670,27 @@ fn signing_in_reads_the_inbox_with_that_sign_in_and_nothing_else() {
     let access = Secret("access-1".into());
     let outlook = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages";
     for (provider, url) in [(Provider::Google, "https://gmail.googleapis.com.example.invalid/gmail/v1/users/me/messages"), (Provider::Google, "http://gmail.googleapis.com/gmail/v1/users/me/messages"),
-        (Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters"), (Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/me/messages/m1/modify"),
+        (Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters"), (Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/me/messages/m1/import"),
         (Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/other/messages"), (Provider::Google, "https://x@gmail.googleapis.com/gmail/v1/users/me/messages"),
         (Provider::Google, "https://gmail.googleapis.com:8443/gmail/v1/users/me/messages"), (Provider::Google, outlook),
         (Provider::Google, "https://gmail.googleapis.com/calendar/v3/users/me/calendarList"), (Provider::Google, "https://www.googleapis.com/gmail/v1/users/me/messages"),
         (Provider::Google, "https://www.googleapis.com/calendar/v3/calendars/c1"), (Provider::Google, "https://www.googleapis.com/calendar/v3/calendars/c1/acl"),
-        (Provider::Google, "https://www.googleapis.com/calendar/v3/calendars/c1/events/e1"), (Provider::Microsoft, "https://www.googleapis.com/calendar/v3/users/me/calendarList"),
-        (Provider::Microsoft, "https://gmail.googleapis.com/gmail/v1/users/me/messages"), (Provider::Microsoft, "https://graph.microsoft.com/v1.0/me/messages"),
+        (Provider::Google, "https://tasks.googleapis.com/tasks/v1/users/other/lists"),
+        (Provider::Google, "https://tasks.googleapis.com/tasks/v1/lists/L/tasks/T"),
+        (Provider::Google, "https://tasks.googleapis.com/tasks/v1/lists/%40default/tasks"),
+        (Provider::Google, "https://gmail.googleapis.com/tasks/v1/lists/L/tasks"),
+        (Provider::Microsoft, "https://tasks.googleapis.com/tasks/v1/lists/L/tasks"),
+        (Provider::Google, "https://www.googleapis.com/calendar/v3/calendars/c1/events/e1"), (Provider::Google, "https://www.googleapis.com/calendar/v3/calendars/c1/events/e1/instances"), (Provider::Microsoft, "https://www.googleapis.com/calendar/v3/users/me/calendarList"),
+        (Provider::Microsoft, "https://gmail.googleapis.com/gmail/v1/users/me/messages"), (Provider::Microsoft, "https://graph.microsoft.com/v1.0/me/contacts"),
         (Provider::Microsoft, "https://graph.microsoft.com/v1.0/users/x/mailFolders/inbox/messages"), (Provider::Microsoft, "http://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages")] {
         assert!(mail::get(provider, &tauri::Url::parse(url).unwrap(), &access).unwrap_err().contains("isn't something"), "{url}");
         assert!(mail::change(provider, &tauri::Url::parse(url).unwrap(), &json!({}), &access).unwrap_err().1.contains("isn't something"), "{url}");
     }
-    // reading can't change anything, and changing goes to four addresses
+    // a big email goes to Gmail whole, with its conversation beside it
+    let (kind, body) = mail::upload(&url_text(b"To: a\r\n\r\nhi"), &json!("t1")).unwrap();
+    assert_eq!((kind.as_str(), String::from_utf8(body).unwrap().as_str()), ("multipart/related; boundary=luna-upload",
+        "--luna-upload\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"threadId\":\"t1\"}\r\n--luna-upload\r\nContent-Type: message/rfc822\r\n\r\nTo: a\r\n\r\nhi\r\n--luna-upload--\r\n"));
+    // reading can't change anything, and changing goes to a few addresses
     for (provider, url) in [(Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"), (Provider::Google, "https://gmail.googleapis.com/gmail/v1/users/me/messages/m1/trash"),
         (Provider::Microsoft, "https://graph.microsoft.com/v1.0/me/sendMail"), (Provider::Microsoft, "https://graph.microsoft.com/v1.0/me/messages/m1/move")] {
         let url = tauri::Url::parse(url).unwrap();
@@ -699,19 +709,64 @@ fn signing_in_reads_the_inbox_with_that_sign_in_and_nothing_else() {
 }
 
 #[test]
-fn a_calendar_is_read_with_the_sign_in_it_belongs_to_and_never_written() {
+fn google_tasks_are_reached_at_their_own_addresses_only() {
+    use crate::google_connections::Method::{Delete, Get, Patch, Post};
     let access = Secret("access-1".into());
-    for path in ["/calendar/v3/users/me/calendarList", "/calendar/v3/calendars/me%40example.invalid/events"] {
-        let url = tauri::Url::parse(&format!("https://www.googleapis.com{path}?maxResults=100")).unwrap();
+    let url = |path: &str| tauri::Url::parse(&format!("https://tasks.googleapis.com{path}?x=1")).unwrap();
+    let say = json!({ "title": "One" });
+    let all: [(&str, &[crate::google_connections::Method]); 8] = [
+        ("/tasks/v1/users/@me/lists", &[Get, Post]), ("/tasks/v1/users/@me/lists/L", &[Patch, Delete]),
+        ("/tasks/v1/lists/L/tasks", &[Get, Post]), ("/tasks/v1/lists/L/tasks/T", &[Patch, Delete]), ("/tasks/v1/lists/L/tasks/T/move", &[Post]),
+        ("/tasks/v1/lists/L/clear", &[]), ("/tasks/v1/lists/@default/tasks", &[]), ("/tasks/v1/users/other/lists", &[]),
+    ];
+    for (path, takes) in all {
         let google = Fake::new(|_| (200, None, json!({ "items": [] })));
-        assert_eq!(mail::get_from(&google.at, Provider::Google, &url, &access), Ok(Some(json!({ "items": [] }))));
+        for method in [Get, Post, Patch, Delete] {
+            let ok = if method == Get { mail::get_from(&google.at, Provider::Google, &url(path), &access).is_ok() }
+                else { mail::send_at(&google.at, Provider::Google, method, &url(path), (method != Delete).then_some(&say), &access).is_ok() };
+            assert_eq!(ok, takes.contains(&method), "{method:?} {path}");
+        }
         let asked = google.asked(path);
-        assert_eq!((asked.len(), asked[0].bearer.as_deref()), (1, Some("Bearer access-1")));
-        assert!(mail::change(Provider::Google, &url, &json!({}), &access).unwrap_err().1.contains("isn't something"));
-        let off = Fake::new(|_| (403, None, json!({ "error": { "message": "access-1", "errors": [{ "reason": "accessNotConfigured" }] } })));
-        let why = mail::get_from(&off.at, Provider::Google, &url, &access).unwrap_err();
-        assert!(why.starts_with("Google Calendar isn't enabled") && !why.contains("access-1"), "{why}");
+        assert_eq!(asked.len(), takes.len());
+        assert!(asked.iter().all(|a| a.bearer.as_deref() == Some("Bearer access-1")));
+        assert!(mail::send(Provider::Microsoft, Post, &url(path), Some(&say), &access).is_err());
     }
+    // the other services take no other kinds of request
+    let gmail = tauri::Url::parse("https://gmail.googleapis.com/gmail/v1/users/me/messages/m1").unwrap();
+    assert!(mail::send(Provider::Google, Delete, &gmail, None, &access).unwrap_err().1.contains("isn't something"));
+    // gone, and a change that was never confirmed
+    let gone = Fake::new(|_| (404, None, json!({})));
+    assert!(mail::send_at(&gone.at, Provider::Google, Delete, &url("/tasks/v1/lists/L/tasks/T"), None, &access).unwrap_err().1.starts_with("That isn't there"));
+    let broken = Fake::new(|_| (503, None, json!({})));
+    assert_eq!(mail::send_at(&broken.at, Provider::Google, Post, &url("/tasks/v1/lists/L/tasks"), Some(&say), &access).unwrap_err().0, change::Outcome::Unknown);
+    assert_eq!(broken.asked("/tasks/v1/lists/L/tasks").len(), 1, "never tried twice");
+}
+
+#[test]
+fn a_calendar_is_reached_at_its_own_addresses_only() {
+    use crate::google_connections::Method::{Delete, Get, Patch, Post};
+    let access = Secret("access-1".into());
+    let all: [(&str, &[crate::google_connections::Method]); 6] = [
+        ("/calendar/v3/users/me/calendarList", &[Get]), ("/calendar/v3/calendars/me%40example.invalid/events", &[Get, Post]),
+        ("/calendar/v3/calendars/c/events/e", &[Patch, Delete]), ("/calendar/v3/calendars/c/events/e/move", &[Post]),
+        ("/calendar/v3/calendars/c", &[]), ("/calendar/v3/calendars/c/acl", &[]),
+    ];
+    for (path, takes) in all {
+        let url = tauri::Url::parse(&format!("https://www.googleapis.com{path}?x=1")).unwrap();
+        let google = Fake::new(|_| (200, None, json!({ "items": [] })));
+        for method in [Get, Post, Patch, Delete] {
+            let ok = if method == Get { mail::get_from(&google.at, Provider::Google, &url, &access).is_ok() }
+                else { mail::send_at(&google.at, Provider::Google, method, &url, None, &access).is_ok() };
+            assert_eq!(ok, takes.contains(&method), "{method:?} {path}");
+        }
+        let asked = google.asked(path);
+        assert_eq!(asked.len(), takes.len());
+        assert!(asked.iter().all(|a| a.bearer.as_deref() == Some("Bearer access-1")));
+    }
+    let url = tauri::Url::parse("https://www.googleapis.com/calendar/v3/users/me/calendarList").unwrap();
+    let off = Fake::new(|_| (403, None, json!({ "error": { "message": "access-1", "errors": [{ "reason": "accessNotConfigured" }] } })));
+    let why = mail::get_from(&off.at, Provider::Google, &url, &access).unwrap_err();
+    assert!(why.starts_with("Google Calendar isn't enabled") && !why.contains("access-1"), "{why}");
 }
 
 #[test]
@@ -848,8 +903,8 @@ fn a_choice_for_a_widget_holds_for_its_code_and_account_only() {
     let calendar = crate::google_connections::agenda::Calendar { id: "c1".into(), title: "Mine".into() };
     let sees = |some: &[Can], code: &str| Asking { may: May::of(some), ..who("C", code) };
     let mut with = chosen(&now, &sees(&[Can::CalendarSee], "1"), "home");
-    with.last_mut().unwrap().calendar = Some(calendar.clone());
-    let of = |g: &[widgets::Grant]| g.iter().filter(|g| g.target == "C").map(|g| (g.connection.clone(), g.calendar.clone())).collect::<Vec<_>>();
+    with.last_mut().unwrap().calendars = vec![calendar.clone()];
+    let of = |g: &[widgets::Grant]| g.iter().filter(|g| g.target == "C").map(|g| (g.connection.clone(), g.calendars.first().cloned())).collect::<Vec<_>>();
     assert_eq!(of(&chosen(&with, &sees(&[Can::CalendarSee, Can::MailSee], "1"), "home")), [("home".to_string(), Some(calendar.clone()))]);
     assert_eq!(of(&chosen(&with, &sees(&[Can::MailSee], "1"), "home")), [("home".to_string(), None)]);
     assert_eq!(of(&chosen(&with, &sees(&[Can::CalendarSee], "2"), "home")), [("home".to_string(), None)]);
@@ -857,7 +912,7 @@ fn a_choice_for_a_widget_holds_for_its_code_and_account_only() {
     // what an earlier Luna saved has no calendar in it
     let saved = serde_json::to_string(&with).unwrap();
     assert_eq!(serde_json::from_str::<Vec<widgets::Grant>>(&saved).unwrap(), with);
-    assert!(saved.matches("\"calendar\"").count() == 1 && serde_json::from_str::<Vec<widgets::Grant>>(&serde_json::to_string(&now).unwrap()).unwrap() == now);
+    assert!(saved.matches("\"calendars\"").count() == 1 && serde_json::from_str::<Vec<widgets::Grant>>(&serde_json::to_string(&now).unwrap()).unwrap() == now);
     // its code changed: what was chosen for the old one is over, for that widget only
     assert_eq!(list(&chosen(&now, &who("A", "2"), "work")), ["B 1 home", "A 2 work"]);
 }

@@ -14,7 +14,13 @@ pub(crate) enum Can {
     MailOpen,
     MailSend,
     MailDelete,
+    MailChange,
     CalendarSee,
+    CalendarChange,
+    CalendarDelete,
+    TasksSee,
+    TasksChange,
+    TasksDelete,
 }
 
 pub(crate) struct Permission {
@@ -38,18 +44,22 @@ const GMAIL_READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const GMAIL_CHANGE: &str = "https://www.googleapis.com/auth/gmail.modify";
 const CALENDAR_EVENTS: &str = "https://www.googleapis.com/auth/calendar.events.owned.readonly";
-/// (only their names, for you to choose one from)
+const CALENDAR_CHANGE: &str = "https://www.googleapis.com/auth/calendar.events.owned";
+/// (only their names, for you to choose from)
 const CALENDAR_LIST: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+
+const TASKS_READ: &str = "https://www.googleapis.com/auth/tasks.readonly";
+const TASKS_CHANGE: &str = "https://www.googleapis.com/auth/tasks";
 
 pub(crate) const ALL: &[Permission] = &[
     Permission {
         can: Can::MailSee, id: "mail.see", service: "Email", name: "See your inbox",
-        words: "Who wrote, the subject and when", needs: None,
+        words: "Who wrote, the subject and when, also in your other folders", needs: None,
         rights: &[(Provider::Google, &[GMAIL_LIST, GMAIL_READ, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadBasic", "Mail.Read", "Mail.ReadWrite"])], with: &[],
     },
     Permission {
         can: Can::MailOpen, id: "mail.open", service: "Email", name: "Open emails",
-        words: "Read the text of an email you click", needs: Some(Can::MailSee),
+        words: "Read one you click, save its files, and search", needs: Some(Can::MailSee),
         rights: &[(Provider::Google, &[GMAIL_READ, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.Read", "Mail.ReadWrite"])], with: &[],
     },
     Permission {
@@ -58,14 +68,44 @@ pub(crate) const ALL: &[Permission] = &[
         rights: &[(Provider::Google, &[GMAIL_SEND, GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.Send"])], with: &[],
     },
     Permission {
+        can: Can::MailChange, id: "mail.change", service: "Email", name: "Sort emails",
+        words: "Mark as read, star, archive and move them", needs: Some(Can::MailSee),
+        rights: &[(Provider::Google, &[GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadWrite"])], with: &[],
+    },
+    Permission {
         can: Can::MailDelete, id: "mail.delete", service: "Email", name: "Delete emails",
         words: "To the trash. Luna asks you each time", needs: Some(Can::MailSee),
         rights: &[(Provider::Google, &[GMAIL_CHANGE]), (Provider::Microsoft, &["Mail.ReadWrite"])], with: &[],
     },
     Permission {
         can: Can::CalendarSee, id: "calendar.see", service: "Calendar", name: "See your events",
-        words: "Titles and times in one calendar you choose", needs: None,
-        rights: &[(Provider::Google, &[CALENDAR_EVENTS])], with: &[CALENDAR_LIST],
+        words: "Titles, times, places and notes in the calendars you choose", needs: None,
+        rights: &[(Provider::Google, &[CALENDAR_EVENTS, CALENDAR_CHANGE])], with: &[CALENDAR_LIST],
+    },
+    Permission {
+        can: Can::CalendarChange, id: "calendar.change", service: "Calendar", name: "Add and edit events",
+        words: "Also move them to another of these calendars", needs: Some(Can::CalendarSee),
+        rights: &[(Provider::Google, &[CALENDAR_CHANGE])], with: &[],
+    },
+    Permission {
+        can: Can::CalendarDelete, id: "calendar.delete", service: "Calendar", name: "Delete events",
+        words: "Luna asks you each time", needs: Some(Can::CalendarSee),
+        rights: &[(Provider::Google, &[CALENDAR_CHANGE])], with: &[],
+    },
+    Permission {
+        can: Can::TasksSee, id: "tasks.see", service: "Tasks", name: "See your tasks",
+        words: "Titles, notes and dates in the lists you choose", needs: None,
+        rights: &[(Provider::Google, &[TASKS_READ, TASKS_CHANGE])], with: &[],
+    },
+    Permission {
+        can: Can::TasksChange, id: "tasks.change", service: "Tasks", name: "Add and edit tasks",
+        words: "Also complete, move and reorder them, and add or rename lists", needs: Some(Can::TasksSee),
+        rights: &[(Provider::Google, &[TASKS_CHANGE])], with: &[],
+    },
+    Permission {
+        can: Can::TasksDelete, id: "tasks.delete", service: "Tasks", name: "Delete tasks",
+        words: "Also whole lists. Luna asks you each time", needs: Some(Can::TasksSee),
+        rights: &[(Provider::Google, &[TASKS_CHANGE])], with: &[],
     },
 ];
 
@@ -175,16 +215,24 @@ mod tests {
         assert_eq!(ask(&[MailSee, MailSend], Provider::Google), [GMAIL_LIST, GMAIL_SEND]);
         assert_eq!(ask(&[MailSend], Provider::Google), [GMAIL_SEND]);
         assert_eq!(ask(&[MailOpen, MailSend, MailDelete], Provider::Google), [GMAIL_CHANGE]);
+        assert_eq!((ask(&[MailChange], Provider::Google), ask(&[MailChange], Provider::Microsoft)), (vec![GMAIL_CHANGE], vec!["Mail.ReadWrite"]));
         assert_eq!(ask(&[MailOpen], Provider::Microsoft), ["Mail.Read"]);
         assert_eq!(ask(&[MailOpen, MailSend, MailDelete], Provider::Microsoft), ["Mail.Send", "Mail.ReadWrite"]);
         assert!(!May::from_rights(Provider::Microsoft, &["Mail.ReadWrite"]).has(MailSend));
         // a calendar takes both of its rights; neither is any use for mail, nor the other way round
         assert_eq!(ask(&[CalendarSee], Provider::Google), [CALENDAR_EVENTS, CALENDAR_LIST]);
         assert_eq!(ask(&[MailSee, CalendarSee], Provider::Google), [GMAIL_LIST, CALENDAR_EVENTS, CALENDAR_LIST]);
+        assert_eq!(ask(&[CalendarChange], Provider::Google), [CALENDAR_LIST, CALENDAR_CHANGE]);
+        assert_eq!(ask(&[CalendarDelete], Provider::Google), [CALENDAR_LIST, CALENDAR_CHANGE]);
         assert!(May::from_rights(Provider::Google, &[CALENDAR_EVENTS]).none() && May::from_rights(Provider::Google, &[CALENDAR_LIST]).none());
         assert!(!May::from_rights(Provider::Google, &[GMAIL_CHANGE]).has(CalendarSee));
         assert!(known(Provider::Google, CALENDAR_LIST) && !known(Provider::Microsoft, CALENDAR_LIST));
         assert!(ask(&[CalendarSee], Provider::Microsoft).is_empty());
+        assert_eq!(ask(&[TasksSee], Provider::Google), [TASKS_READ]);
+        assert!(ask(&[TasksSee], Provider::Microsoft).is_empty());
+        assert_eq!(May::from_rights(Provider::Google, &[TASKS_READ]), May::of(&[TasksSee]));
+        assert_eq!(ask(&[TasksChange], Provider::Google), [TASKS_CHANGE]);
+        assert_eq!(ask(&[TasksSee, TasksDelete], Provider::Google), [TASKS_CHANGE]);
     }
 
     #[test]

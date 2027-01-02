@@ -95,7 +95,7 @@ pub(super) const ASK_HOVER_LIFT: f64 = 0.035;
 /// A panel that was asked for but never came out gives the pill back after this long.
 pub(super) const ASK_PANEL_WAIT: Duration = Duration::from_secs(5);
 
-/// What was clicked stays away this long: by then its panel is out, or never came.
+/// What was clicked goes in at the click, and waits this long for its panel to be on its way.
 pub(super) const STATUS_CLICK_WAIT: Duration = Duration::from_millis(1200);
 
 /// How long a chat being opened may take to say which one it is.
@@ -170,7 +170,9 @@ impl State {
         let out = self.inputs.chat_open || self.carried_above.is_some()
             || self.shared.bubble_hwnd.load(Ordering::SeqCst) != 0
             || self.shared.chat_tucking.load(Ordering::SeqCst) || crate::bubble::panel_out();
-        if self.status_clicked.is_some_and(|t| now.saturating_duration_since(t) > STATUS_CLICK_WAIT) {
+        // (a panel that's out, or on its way, has a side of her: there's nothing more to wait for)
+        let coming = out && !self.shared.chat_tucking.load(Ordering::SeqCst);
+        if coming || self.status_clicked.is_some_and(|t| now.saturating_duration_since(t) > STATUS_CLICK_WAIT) {
             self.status_clicked = None;
         }
         out || self.status_clicked.is_some()
@@ -187,20 +189,37 @@ impl State {
             return None;
         }
         // A chat is opening: wait to hear which, so its own reply doesn't show beside it first.
+        // (with replies from more chats than that one, something stays whichever it is)
         let (showing, to_chat) = crate::bubble::showing_a_chat();
+        let several = self.shared.replies.lock().is_ok_and(|replies| replies.unread_count() > 1);
         let since = match self.panel_since {
             Some((was, since)) if was == showing => since,
             _ => { self.panel_since = Some((showing, now)); now }
         };
-        if to_chat && now.saturating_duration_since(since) < CHAT_KNOWN_WAIT
+        if to_chat && !several && now.saturating_duration_since(since) < CHAT_KNOWN_WAIT
             && !self.inputs.chat_on_screen {
             return None;
         }
+        self.side_to_be()
+    }
+
+    fn side_to_be(&self) -> Option<bool> {
         if self.carried_above.is_some() { return self.carried_above; }
         if self.inputs.chat_open { return None; } // (a site's page just went)
         // not on her yet: the side it's about to be put on
         let a = self.area;
         Some(crate::util::chat_side(self.cat_box, (a.x as i32, a.y as i32, a.w as i32, a.h as i32), crate::util::system_scale(), None))
+    }
+
+    /// The side of a panel whose chat isn't known yet, as long as what's over her head is already
+    /// where it will be with that panel out: then it stays, rather than going in to come back out.
+    /// (One chat after another in an open panel, above all.)
+    pub(super) fn side_it_keeps(&self, its_place: impl Fn(bool) -> DotsSide) -> Option<bool> {
+        let tucking = self.shared.chat_tucking.load(Ordering::SeqCst) || crate::bubble::sprite_in_transit();
+        let out = self.status_clicked.is_some() || self.inputs.chat_open
+            || self.shared.bubble_hwnd.load(Ordering::SeqCst) != 0 || crate::bubble::panel_out();
+        if !out || tucking { return None; }
+        self.side_to_be().filter(|&side| self.presence.is((its_place(side), None)))
     }
 
     /// A widget's notice with words waits for the panel too, and then has the time it had left.

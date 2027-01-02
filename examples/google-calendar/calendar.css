@@ -1,10 +1,22 @@
-header { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+header, .line, .acts, #bar { display: flex; align-items: center; gap: 8px; }
+header { padding-top: 4px; }
+#bar, .acts { flex-wrap: wrap; gap: 6px; }
 h1 { flex: 1; margin: 6px 0; font-size: 1.15rem; }
 h2 { margin: 14px 0 4px; font-size: var(--fs-small, 12.5px); font-weight: 600; color: var(--muted); }
 #status { margin: 4px 0; }
 #status:empty { display: none; }
-.rows > li { align-items: baseline; }
+.rows > li { display: block; }
+.line { align-items: baseline; }
 time { flex: none; width: 9.5em; color: var(--muted); font-size: var(--fs-small, 12.5px); font-variant-numeric: tabular-nums; }
-.what { min-width: 0; overflow-wrap: anywhere; }
-.what small { display: block; color: var(--muted); }
+.what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.what small, .what details { display: block; color: var(--muted); }
+.notes { margin: 4px 0; white-space: pre-wrap; }
+.acts { margin-top: 4px; }
+.edit, .edit label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.edit { gap: 8px; margin-right: 10px; }
+.edit label:has([type="checkbox"]) { display: flex; }
+[hidden] { display: none !important; }
+input:not([type="checkbox"]), textarea, select { box-sizing: border-box; max-width: 100%; padding: 4px 8px; border: 1px solid var(--rim-soft); border-radius: 8px; background: var(--well); }
+.edit input:not([type="checkbox"]), textarea { width: 100%; }
+.acts select { width: 8em; font-size: var(--fs-small, 12.5px); }
 button:disabled { cursor: default; opacity: .6; }

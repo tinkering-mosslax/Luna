@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-accounts-widget-background"
+description = "Enables the accounts_widget_background command without any pre-configured scope."
+commands.allow = ["accounts_widget_background"]
+
+[[permission]]
+identifier = "deny-accounts-widget-background"
+description = "Denies the accounts_widget_background command without any pre-configured scope."
+commands.deny = ["accounts_widget_background"]

@@ -147,8 +147,8 @@ fn to_download(path: PathBuf, widget: Unpacked) -> Download {
 }
 
 /// What the selected widget file contains, without installing it. Only files
-/// Luna can actually install are eligible for the confirmation step.
-#[cfg(any(windows, test))]
+/// Luna can actually install are eligible for the confirmation step. The shared
+/// installer also uses this on non-Windows targets to identify the previous widget.
 pub(crate) fn download_at(path: PathBuf) -> Option<Download> {
     if !is_download(&path) { return None; }
     let widget = unpack(&path)?;
