@@ -136,6 +136,8 @@ The suite reports a pass only if the script exits successfully and ends with
   refresh after returning from another app, accounts in Widget Settings,
   removing an account from the widget only or from Luna, the default-off closed-check switch
   and private teardown.
+- `picker-switch.js` chooses another chat in the picker and looks at every frame: the rows under
+  **Project** keep their place and words until that chat is there, then show its own.
 - `local-chat-build.js` checks the build card, the reason shown while new code waits, and that
   **Build Here** sends the build request in that chat without touching your draft.
 - `customize-chat.js` also checks that the page of a widget that fits its content doesn't hide

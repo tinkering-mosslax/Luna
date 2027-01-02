@@ -165,7 +165,8 @@ explicit Refresh action to check the provider instead of using the recent in-mem
 result. Keep the default for ordinary opening. For visible updates, the
 optional `luna.watchAccount(read, apply, ready)` helper schedules one check at
 a time and backs off on errors; use `ready` to protect drafts and other local
-interaction. Checking while closed is a native, user-owned setting, not a widget
+interaction. Luna asks Google for a task list at most about every 30 seconds this way;
+checks in between get the last answer. Checking while closed is a native, user-owned setting, not a widget
 API. Neither mode changes access permissions.
 
 - `await luna.tasks()` returns `{ accounts, tasks, problems, more }`. Accounts are

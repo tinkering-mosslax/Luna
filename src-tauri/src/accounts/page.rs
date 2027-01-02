@@ -20,6 +20,9 @@ type R<T> = Result<T, String>;
 const OFFERED: bool = cfg!(all(windows, feature = "local-build"));
 /// Mail and events read this recently are shown again instead of asking for it again.
 const FRESH: Duration = Duration::from_secs(45);
+/// How often a task list is checked while its widget is open, and while it's closed.
+const TASKS_SHOWN: Duration = Duration::from_secs(30);
+const TASKS_CLOSED: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadMode { Open, Visible, Background, Refresh }
@@ -38,6 +41,17 @@ impl ReadMode {
             Self::Refresh => Duration::ZERO,
         }
     }
+    /// The same for tasks, asked for less often: Google counts every Luna's requests together, and
+    /// allows 50,000 a day (see docs/google-tasks.md). `ready`: Luna checks this list while its widget
+    /// is closed, so opening shows what she last read; the widget's own check follows at once.
+    fn recent_tasks(self, elapsed: Duration, ready: bool) -> bool {
+        match self {
+            Self::Open if ready => elapsed < TASKS_CLOSED + Duration::from_secs(30), // (her checks come in rounds)
+            Self::Visible => elapsed < TASKS_SHOWN,
+            Self::Background => elapsed < TASKS_CLOSED,
+            _ => self.recent(elapsed),
+        }
+    }
     fn check(self, connection: &str, who: &str) -> R<()> {
         if self != Self::Background || widgets::background_allowed(connection, who) { Ok(()) }
         else { Err("Background checking is off.".into()) }
@@ -52,6 +66,18 @@ fn explicit_refresh_ignores_even_a_recent_result() {
     assert!(!ReadMode::Visible.recent(Duration::from_secs(5)));
     assert!(ReadMode::Background.recent(Duration::from_secs(5)));
     assert!(!ReadMode::Background.recent(Duration::from_secs(15)));
+}
+
+#[test]
+fn tasks_are_checked_less_often_but_open_at_once_when_kept_ready() {
+    let s = Duration::from_secs;
+    assert!(ReadMode::Visible.recent_tasks(s(29), false) && !ReadMode::Visible.recent_tasks(s(30), true));
+    assert!(ReadMode::Background.recent_tasks(s(299), true) && !ReadMode::Background.recent_tasks(s(300), true));
+    assert!(ReadMode::Open.recent_tasks(s(315), true), "still there just before the next closed check");
+    assert!(!ReadMode::Open.recent_tasks(s(330), true), "her checks stopped working: ask");
+    assert!(!ReadMode::Open.recent_tasks(FRESH, false), "not kept ready: as for mail and events");
+    assert!(!ReadMode::Refresh.recent_tasks(Duration::ZERO, true), "Refresh always asks");
+    assert!(24 * 3600 / TASKS_CLOSED.as_secs() <= 288, "a list checked while closed, in a day");
 }
 
 #[test]
@@ -316,8 +342,9 @@ impl Accounts {
         let started = Instant::now();
         let account = this.account().ok_or("That account isn't connected any more.")?;
         let place = (this.id.clone(), list_id.to_string());
+        let ready = mode == ReadMode::Open && widgets::background_allowed(&this.id, who);
         let recent = || {
-            let saved = lock(&self.task_views).get(&place).filter(|(at, _)| mode.recent(at.elapsed())).map(|(_, tasks)| tasks.clone());
+            let saved = lock(&self.task_views).get(&place).filter(|(at, _)| mode.recent_tasks(at.elapsed(), ready)).map(|(_, tasks)| tasks.clone());
             saved.filter(|_| self.task_lists.may(&account.id, who, list_id))
         };
         if let Some(saved) = recent() { return Ok(saved); }

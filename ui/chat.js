@@ -2025,7 +2025,19 @@
       }
     }
   }
-  async function switchChat(id, { notice = false, request = panelRequest, handoff = false, fromPicker = false } = {}) {
+  const switchChat = (id, how = {}) => how.fromPicker ? fromPickerTo(() => showChat(id, how)) : showChat(id, how);
+  async function fromPickerTo(go) {
+    leavingPicker++;
+    try {
+      return await go();
+    } finally {
+      if (!--leavingPicker) {
+        void refreshChatBuild();
+        void catchUpWhere().catch((e) => showNote(String(e), 4000));
+      }
+    }
+  }
+  async function showChat(id, { notice = false, request = panelRequest, handoff = false, fromPicker = false } = {}) {
     try {
       // (not queued: a newer showing never waits behind a delayed one; Luna drops a stale
       // one by its showing)
@@ -2110,7 +2122,7 @@
     }
     if (snap.chats) openChats = snap.chats;
     sel = snap.selection;
-    void refreshChatBuild();
+    if (!leavingPicker) void refreshChatBuild();
     setMetrics(sel, snap.model, snap.context);
     if (widgetChat && moved) {
       closePreview();
@@ -2129,16 +2141,26 @@
     renderAll(list);
     awaited.get(chatId)?.();
     renderStatus();
-    if (before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent) {
-      const where = showWhere();
+    whereStale ||= before.project !== sel.project || before.worktree !== sel.worktree || before.agent !== sel.agent;
+    if (!leavingPicker) {
+      const where = catchUpWhere();
       // Picker metadata is not needed to show or answer the inline card.
       if (handoff) void where.catch(() => {});
       else await where;
-    } else renderConversations();
+    }
     updateNote();
     renderLatest();
     reportChatView();
     if (chatInFront() && !pickerOpen()) els.input.focus({ preventScroll: true });
+  }
+  // You chose a chat in the picker: what's under Project there stays as it is until the chat has
+  // taken its place, rather than changing line by line on its way out.
+  let leavingPicker = 0, whereStale = false;
+  async function catchUpWhere() {
+    const stale = whereStale;
+    whereStale = false;
+    if (stale) await showWhere();
+    else renderConversations();
   }
   // the pickers show the project, worktree, agent and conversation of the chat on screen
   async function showWhere() {
@@ -2233,6 +2255,9 @@
     let snap;
     try {
       snap = await serial(() => invoke("select", { selection, ...(resume && { resume }), have: have() }));
+    } catch (e) {
+      clearChatBuild();
+      throw e;
     } finally {
       if (pendingSel === mine) pendingSel = null;
     }
@@ -2252,7 +2277,7 @@
 
   els.project.addEventListener("change", async () => {
     sel.project = els.project.value;
-    clearChatBuild();
+    holdChatBuild();
     const request = worktreeRequest + 1;
     if (!(await loadWorktrees())) return;
     sel.worktree = defaultWorktree();
@@ -2265,7 +2290,7 @@
   });
   els.worktree.addEventListener("change", async () => {
     sel.worktree = els.worktree.value;
-    clearChatBuild();
+    holdChatBuild();
     sel.conversation = "";
     await loadConversations();
     await applySelection();
@@ -2283,7 +2308,8 @@
       showNote(String(e), 4000);
     }
   });
-  async function enterConversation(selection) {
+  const enterConversation = (selection) => fromPickerTo(() => goToConversation(selection));
+  async function goToConversation(selection) {
     try {
       await applySelection(selection);
       setPicker(false);
@@ -2348,20 +2374,30 @@
     const shown = buildTarget();
     return shown?.chat === target.chat && shown?.worktree === target.worktree;
   };
-  function clearChatBuild() {
+  // Nothing to press for now, in the same place.
+  function holdChatBuild() {
     buildRequest++;
     buildSettings = null;
-    buildRow.hidden = true;
     buildToggle.disabled = true;
+  }
+  function clearChatBuild() {
+    holdChatBuild();
+    buildRow.hidden = true;
   }
   async function refreshChatBuild() {
     const target = buildTarget();
     if (target && buildSettings && sameBuildTarget(buildSettings.target)) return;
-    clearChatBuild();
-    if (!target) return;
+    if (!target) return clearChatBuild();
+    // (the row keeps its place until the answer is here, so nothing below it jumps up and back)
+    holdChatBuild();
     const request = buildRequest;
     const enabled = await invoke("chat_build_automation", target).catch(() => null);
-    if (request !== buildRequest || !sameBuildTarget(target) || typeof enabled !== "boolean") return;
+    if (request !== buildRequest || !sameBuildTarget(target)) return;
+    if (typeof enabled !== "boolean") {
+      clearChatBuild();
+      retarget();
+      return;
+    }
     buildSettings = { target, enabled };
     buildToggle.checked = enabled;
     buildToggle.disabled = false;

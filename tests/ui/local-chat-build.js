@@ -190,7 +190,7 @@ const warning = 'Luna is reviewing or building an update. Chat replies resume wh
     await p.waitForFunction(() => !document.querySelector('#context .note-line').classList.contains('show'));
     await worktree.selectOption('F:/Other');
     await p.waitForFunction(() => window.__calls.some(([name, a]) => name === 'chat_build_automation' && a.worktree === 'F:/Other'));
-    assert.equal(await toggle.count(), 0);
+    await toggle.waitFor({ state: 'hidden' });
     await worktree.selectOption('F:/P');
     await toggle.waitFor();
     assert.equal(await toggle.isChecked(), true);
