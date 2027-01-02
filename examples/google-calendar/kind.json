@@ -1,15 +1,17 @@
 {
   "name": "Google Calendar",
-  "about": "See what’s coming up in a Google calendar you choose.",
+  "about": "See and change events in the Google calendars you choose.",
   "file": "Google Calendar.txt",
-  "version": 1,
+  "version": 4,
   "connect": {
     "services": [
       "google"
     ],
     "uses": [
-      "calendar.see"
+      "calendar.see",
+      "calendar.change",
+      "calendar.delete"
     ],
-    "why": "Choose an account, then the one calendar to show here."
+    "why": "Choose an account, then the calendars to show here."
   }
 }

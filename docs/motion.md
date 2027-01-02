@@ -59,8 +59,10 @@ parts that work like it change with it.
    is asked for it sinks in and grows out on Luna's other side (`panel_side`), all within about a
    third of a second, so it is never in two places and never slides across her. As the panel
    closes it sinks in, and it grows out over her head once the window is hidden; if its place is
-   the same with and without the panel it doesn't move at all. A clicked one sinks in at the click,
-   and opening a chat hides them until it's known which chat. Interrupted, it turns round from
+   the same with and without the panel it doesn't move at all. A clicked one sinks in at the click
+   and comes out beside its panel; one that is already beside the panel stays there while you go
+   from chat to chat. Opening a chat hides them until it's known which chat, unless several have
+   replied: then something is left to show whichever it is. Interrupted, it turns round from
    wherever it is. It shares no spot with the menu's row: it waits inside her until the row has
    tucked in (0.2 s, however many bubbles) or turned to her other side.
    Opening never makes a button look chosen: a focus ring shows only once you use Tab or the
@@ -134,8 +136,8 @@ crossing afterward. If the chat must
 tuck away to make room, the approval waits for the tuck to finish. A new pill waits
 until the chat has finished closing, but an already visible pill stays on its side
 through the tuck. Luna sends the initial cards with the approval window so its
-first layout does not wait for a separate snapshot call. At startup, after the
-Chat page is ready, Luna prepares one hidden review window and waits for its
+first layout does not wait for a separate snapshot call. Once an agent works while
+Chat is away, Luna prepares one hidden review window and waits for its
 renderer to report ready. No pending cards are loaded until an actual request.
 The window stays loaded for later opens. Review request uses the same 700 ms entrance as
 the other bubbles, including the same glass and text reveal. Opening Chat
@@ -262,7 +264,9 @@ crossfades into the finished new page in 0.16 s (`--move`). There is never a
 "Loading" frame, an empty list that fills in, a page that swaps its words halfway
 through a fade, or bare glass between pages. If you navigate while the panel is
 still opening, the page change takes over; the destination does not replay the
-panel's entrance fade.
+panel's entrance fade. The working dots and **Reply** do the same while the panel is out: the
+chat they lead to, a widget's or the ordinary one, crossfades in place of the one on screen
+(`swap` in `present`), and counts as read once it's fully there.
 
 The page is pictured inside the glass (`.clip-inner`), not with the glass itself.
 A change of size still springs as usual, and the pictures are cut to the glass's

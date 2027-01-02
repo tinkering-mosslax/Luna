@@ -405,9 +405,10 @@ src-tauri/src/
   kind_package.rs        widget downloads (.lunawidget): listing and installing them
   widget_net.rs          what a widget may fetch, from sites you allowed
   background.rs          widgets' background work, once you allow it
+  last_song.rs           YouTube Music's last song, shown while its site loads
   pages.rs               lets pages out of sight rest and sleep
   accounts/              Google and Microsoft sign-ins, widget grants and confirmations (docs/accounts.md)
-  google_connections/    provider routes for email and reading a calendar; its other services, and calendar/ (editing), are offline designs
+  google_connections/    provider routes for email, calendars and tasks; its other services, and calendar/, are offline designs
   reminders.rs           times and repeats on your lists, and Luna minding them
   kind_animation.rs      a widget's own animations: reading, checking and placing them
   widget_notices.rs      notices a widget's own program leaves for its bubbles (opt-in)

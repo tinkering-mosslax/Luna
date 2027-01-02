@@ -1,0 +1,19 @@
+header { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+h1 { flex: 1; margin: 6px 0; font-size: 1.15rem; }
+h2 { margin: 14px 0 4px; font-size: var(--fs-small, 12.5px); color: var(--muted); }
+h2 small { margin-left: 6px; font-weight: 400; }
+#status:empty { display: none; }
+.rows > li { display: block; overflow-wrap: anywhere; }
+.rows > li.nested { margin-left: 22px; }
+.rows small { display: block; color: var(--muted); }
+.line, .add, .acts { display: flex; align-items: center; gap: 6px; }
+.line { align-items: baseline; }
+.what { flex: 1; min-width: 0; }
+.what.done > span { text-decoration: line-through; color: var(--muted); }
+.notes { white-space: pre-wrap; }
+.acts { flex-wrap: wrap; margin-top: 4px; }
+.add { margin: 4px 0; }
+.add input { flex: 1; min-width: 0; }
+.edit { display: grid; gap: 6px; }
+input:not([type="checkbox"]), textarea, select { box-sizing: border-box; max-width: 100%; padding: 4px 8px; border: 1px solid var(--rim-soft); border-radius: 8px; background: var(--well); }
+.acts select { width: 8em; font-size: var(--fs-small, 12.5px); }

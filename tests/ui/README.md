@@ -117,7 +117,7 @@ The suite reports a pass only if the script exits successfully and ends with
 - `chat-stream.js` streams random Markdown in pieces and compares every step with the same
   text drawn whole. It also checks that a long reply's finished paragraphs aren't read again.
   `LUNA_STREAM_SEED` and `LUNA_STREAM_REPLIES` choose another run.
-- `reply.js` checks exact timed replies, single and multiple lingering replies, stale
+- `reply.js` checks that going from one chat to another is a page turn in a panel that stays out, exact timed replies, single and multiple lingering replies, stale
   targets, and cold and prewarmed views. Reply and the desktop working dots dismiss
   open project and command menus. It also checks that drafts and attachments stay
   with their chat and that Settings does not report a transcript as read. It delays a Reply request to check that a newer showing can open the same
@@ -126,11 +126,23 @@ The suite reports a pass only if the script exits successfully and ends with
 - `accounts.js` drives the Mail example through Luna's widget bridge in both themes:
   identity-only sign-in before showing the permission picker, default-deny grants,
   independent account choices, a synthetic Calendar permission,
-  plain text, exact trusted confirmation, duplicate and unconfirmed sends, Trash,
+  plain text, folders, search, older mail, sorting, saving and attaching files, answers to
+  everyone, forwarding, exact trusted confirmation, duplicate and unconfirmed sends, Trash,
   reopening changed widget code, and teardown before asking Luna to resume agents.
   It uses a stand-in native service, not real providers or Windows protection.
+- `tasks.js` checks Google Tasks default deny, the trusted picker with several lists, adding,
+  editing, completing and moving tasks, no change without a click, an unconfirmed change, Luna's
+  question before deleting, due dates in two time zones, automatic visible updates,
+  refresh after returning from another app, accounts in Widget Settings,
+  removing an account from the widget only or from Luna, the default-off closed-check switch
+  and private teardown.
+- `local-chat-build.js` checks the build card, the reason shown while new code waits, and that
+  **Build Here** sends the build request in that chat without touching your draft.
+- `customize-chat.js` also checks that the page of a widget that fits its content doesn't hide
+  that widget's own new chat.
 - `calendar.js` drives the Google Calendar example the same way, in two time zones: default
-  deny, Luna's own calendar list, a busy agent, one calendar per account, the widget being
+  deny, Luna's own calendar list, a busy agent, several calendars, other days, adding, editing and
+  moving events, Luna's question before deleting, the widget being
   refused the list and the choice, reading that starts while the page still loads, and
   teardown when closed while the list is on its way.
 - `approve.js` opens separate real browser pages with mocked Tauri commands. It checks

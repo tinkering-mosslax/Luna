@@ -9,6 +9,7 @@ mod cat_native;
 mod config;
 mod kind_package;
 mod kinds;
+mod last_song;
 mod background;
 mod pages;
 mod reminders;
@@ -21,7 +22,7 @@ mod widget_net;
 mod accounts;
 #[cfg(test)]
 mod calendar;
-#[cfg_attr(not(test), allow(dead_code))] // (only mail is in use so far)
+#[cfg_attr(not(test), allow(dead_code))] // (filters and Drive aren't in use)
 mod google_connections;
 #[cfg(all(windows, feature = "local-build"))]
 mod luna_build;
@@ -333,6 +334,7 @@ fn hide_bubble(app: &AppHandle, showing: Option<u64>) -> bool {
     };
     let _ = w.hide();
     let _ = w.set_ignore_cursor_events(false);
+    pages::in_hand();
     if tucking {
         widget_bubble::put_away(app);
         let app = app.clone();
@@ -366,10 +368,10 @@ fn menu_action(app: &AppHandle, action: cat_native::MenuAction) {
     use cat_native::MenuAction::*;
     match action {
         Warm => {
-            // (a click is probably next: the chat's page is ready to draw by then)
+            pages::in_hand();
+            // (a click is probably next: the chat's page is ready to draw by then, and nothing
+            // that can wait is started now)
             if let Some(chat) = app.get_webview("chat") { pages::wake(&chat); }
-            widget_menu::prewarm(app);
-            warm_site_pages(app);
             preload_widget(app);
             accounts::page::get_ready();
             let _ = app.emit_to("chat", "library-preload", ());
@@ -406,6 +408,8 @@ fn menu_action(app: &AppHandle, action: cat_native::MenuAction) {
                 let _ = open_bubble(app, &format!("widget:{index}"));
                 let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
                 if let Some(plan) = widget_host::site_plan(&cfg, &sc) {
+                    // (not loaded yet: once the panel is open, so it opens smoothly)
+                    if app.get_window(plan.label()).is_none() { std::thread::sleep(Duration::from_millis(600)); }
                     let _ = web_window(app, &plan, &sc.name);
                 }
             }
@@ -464,14 +468,17 @@ fn preload_widget(app: &AppHandle) {
 }
 
 #[cfg(windows)]
-/// The sites in your bubbles, loaded (hidden) ahead of time, so their widgets are ready,
-/// signed-in state and all, the moment you open one.
-fn warm_site_pages(app: &AppHandle) {
+/// Load permitted sites out of sight so their widgets can show the first site report.
+/// The early pass makes at most one page: YouTube Music can take a while to report its player.
+fn warm_site_pages(app: &AppHandle, early: bool) {
     let cfg = lock(&app.state::<SharedAgent>().inner).cfg.clone();
     for sc in &cfg.shortcuts {
-        if let Some(plan) = widget_host::site_plan(&cfg, sc) {
+        let Some(plan) = widget_host::site_plan(&cfg, sc) else { continue };
+        if early && !widget_host::is_youtube_music(&plan.origin) { continue; }
+        if app.get_webview(plan.label()).is_none() {
             let _ = web_window(app, &plan, &sc.name);
         }
+        if early { break; }
     }
 }
 
@@ -755,8 +762,16 @@ fn get_snapshot(agent: State<SharedAgent>) -> Snapshot {
 }
 
 #[cfg(any(windows, test))]
-fn asks_for_luna_build(text: &str, no_files: bool) -> bool {
-    no_files && text.trim().trim_end_matches(['.', '!']).eq_ignore_ascii_case("Build and test this update")
+fn luna_build_request(text: &str, no_files: bool) -> Option<Option<&str>> {
+    const ASK: &str = "Build and test this update";
+    if !no_files { return None; }
+    let text = text.trim();
+    if text.trim_end_matches(['.', '!']).eq_ignore_ascii_case(ASK) { return Some(None); }
+    let (verb, name) = text.split_once(':')?;
+    let name = name.trim_matches(' ');
+    (verb.eq_ignore_ascii_case(ASK) && !name.is_empty() && !matches!(name, "." | "..")
+        && !name.contains(['/', '\\', ':', '"', '<', '>', '|', '?', '*']) && !name.chars().any(char::is_control))
+        .then_some(Some(name))
 }
 
 /// "Show in folder" on the latest build's card. The page says which build, never a path.
@@ -796,11 +811,14 @@ async fn chat_build_automation(window: WebviewWindow, agent: State<'_, SharedAge
 #[cfg(test)]
 #[test]
 fn the_build_request_is_exact_and_attachment_free() {
-    assert!(asks_for_luna_build("Build and test this update", true));
-    assert!(asks_for_luna_build(" BUILD AND TEST THIS UPDATE! ", true));
-    assert!(!asks_for_luna_build("Build and test this update", false));
-    for text in ["Don't build and test this update", "\"Build and test this update\"", "Build and test this update\nthen publish"] {
-        assert!(!asks_for_luna_build(text, true), "{text}");
+    assert_eq!(luna_build_request("Build and test this update", true), Some(None));
+    assert_eq!(luna_build_request(" BUILD AND TEST THIS UPDATE! ", true), Some(None));
+    assert_eq!(luna_build_request("Build and test this update: Google Tasks", true), Some(Some("Google Tasks")));
+    assert_eq!(luna_build_request("Build and test this update: Google Tasks", false), None);
+    for text in ["Don't build and test this update", "\"Build and test this update\"", "Build and test this update\nthen publish",
+        "Build and test this update: ../Google Tasks", "Build and test this update: D:\\Google Tasks",
+        "Build and test this update: Google Tasks\nthen publish", "Build and test this update:"] {
+        assert_eq!(luna_build_request(text, true), None, "{text}");
     }
 }
 
@@ -811,12 +829,15 @@ async fn send_message(window: WebviewWindow, agent: State<'_, SharedAgent>, chat
     let a = agent.inner().clone();
     let files = files.unwrap_or_default();
     #[cfg(windows)]
-    if window.label() == "chat" && asks_for_luna_build(&text, files.is_empty()) {
+    if window.label() == "chat" && luna_build_request(&text, files.is_empty()).is_some() {
         #[cfg(feature = "local-build")]
         {
             let local = a.clone();
             let request = text.clone();
-            let took = tauri::async_runtime::spawn_blocking(move || local.build_luna_from_chat(chat, &request))
+            let took = tauri::async_runtime::spawn_blocking(move || {
+                let name = luna_build_request(&request, true).flatten();
+                local.build_luna_from_chat(chat, &request, name)
+            })
                 .await.map_err(|e| e.to_string())??;
             if took || a.report_luna_build_unavailable(chat, &text)? { return Ok(()); }
         }
@@ -1218,6 +1239,7 @@ pub fn run() {
             agent.watch_build_inputs();
             accounts::page::stay_signed_in();
             app.manage(agent);
+            accounts::widgets::start_background(app.handle().clone());
             {
                 let cfg = cfg.clone();
                 std::thread::spawn(move || widget_workspace::tidy_empty(&cfg));
@@ -1282,15 +1304,22 @@ pub fn run() {
                         }
                         let _ = slot.set(n);
                         sync_shortcuts(&handle, &cfg);
-                        // the sites in your bubbles load (hidden) once she's settled in, so
-                        // their widgets are ready the first time you open one
+                        // What makes the first use quick loads (hidden) once she's settled in and
+                        // you aren't using her: her widget menu, a widget that asks for it,
+                        // one permitted Music page, then the remaining sites.
                         let h5 = handle.clone();
                         std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_secs(6));
+                            let (calm, most) = (Duration::from_secs(4), Duration::from_secs(600));
+                            pages::calm(calm, most);
                             widget_menu::prewarm(&h5);
+                            pages::calm(calm, most);
+                            preload_widget(&h5);
+                            pages::calm(calm, most);
+                            warm_site_pages(&h5, true);
+                            pages::calm(Duration::from_secs(12), most);
                             #[cfg(feature = "crash-drill")]
                             widget_menu::drill(&h5);
-                            warm_site_pages(&h5);
+                            warm_site_pages(&h5, false);
                         });
                         watch_outside_clicks(&handle);
                     }
@@ -1384,9 +1413,18 @@ pub fn run() {
             accounts::page::accounts_permit,
             accounts::widgets::accounts_widget,
             accounts::widgets::accounts_widget_use,
+            accounts::widgets::accounts_widget_background,
             accounts::widgets::widget_calendars,
             accounts::widgets::widget_calendar_use,
             accounts::widgets::widget_calendar,
+            accounts::widgets::widget_task_lists,
+            accounts::widgets::widget_task_list_use,
+            accounts::widgets::widget_tasks,
+            accounts::widgets::widget_task_change,
+            accounts::widgets::widget_event_change,
+            accounts::widgets::widget_mail_folders,
+            accounts::widgets::widget_mail_mark,
+            accounts::widgets::widget_mail_attach,
             accounts::widgets::widget_mail,
             accounts::widgets::widget_mail_open,
             accounts::widgets::widget_mail_ask,
@@ -1477,7 +1515,7 @@ mod permission_tests {
             let other = [granted, remote, worker, approval, popup, authoring].iter().any(|scope| scope.contains(&perm));
             let (build_only, mine_only) = (chat_build.contains(&perm), accounts.contains(&perm));
             assert!(other || build_only || mine_only, "{c} isn't granted");
-            assert_eq!(c.contains("account") || c.starts_with("widget_mail") || c.starts_with("widget_calendar"), mine_only, "{c}");
+            assert_eq!(c.contains("account") || c.starts_with("widget_mail") || c.starts_with("widget_calendar") || c.starts_with("widget_event") || c.starts_with("widget_task"), mine_only, "{c}");
             if mine_only { assert!(!other && !build_only, "{c} isn't exclusive to Luna's own bubble"); }
             assert_eq!(["chat_build_automation", "show_last_build"].contains(c), build_only);
             if build_only { assert!(!other, "{c} isn't exclusive to Main Chat"); }

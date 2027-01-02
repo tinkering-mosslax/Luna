@@ -874,7 +874,8 @@ mod tests {
         let mail = |json: &str| uses_accounts(&serde_json::from_str::<Kind>(json).unwrap());
         assert!(mail(r#"{"connect":{"services":["google"],"uses":["mail.see"]}}"#));
         assert_eq!(read(r#"{"connect":{"services":["google"],"uses":["mail.open"]}}"#).unwrap()["uses"], serde_json::json!(["mail.see", "mail.open"]), "with what it needs");
-        assert!(!mail(r#"{"connect":{"services":["google"],"uses":["tasks.see"]}}"#) && !mail(&format!("{{{shop}}}")));
+        assert!(mail(r#"{"connect":{"services":["google"],"uses":["tasks.see"]}}"#));
+        assert!(!mail(r#"{"connect":{"services":["google"],"uses":["tasks.complete"]}}"#) && !mail(&format!("{{{shop}}}")));
         let long = Kind { connect: Some(KindConnect { why: "a".repeat(500), ..Default::default() }), ..Default::default() };
         assert_eq!(connection(&long).unwrap()["why"].as_str().unwrap().len(), 90);
     }

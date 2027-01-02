@@ -77,12 +77,29 @@ draws.
   `tests/ui/quiet.js` counts the redraws.
 - **Resting while out of sight.** A hidden window doesn't tell its page so: left alone, the page
   goes on drawing and keeps its memory. [`pages.rs`](../src-tauri/src/pages.rs) does. Twenty
-  seconds after its last use a page rests: it draws nothing and gives back memory, while its
+  seconds after its last use a page rests: it draws nothing, while its
   scripts still run (the chat still gets replies, a website still plays). Review request's page,
-  the right-click menu's and a site's Back bar then sleep, as does a website that has been silent
-  for two minutes. `tidy` runs with the background tick; `wake` comes before showing a page or
+  the right-click menu's and a site's Back bar then sleep, as does a website where nothing has
+  played for two minutes: she listens every ten seconds and counts from the last sound, and a site
+  that says it's playing (also while it loads) stays awake. Only websites give their memory back: Luna's own pages share the panel's process,
+  and emptying it made the next opening slower (laying out a panel took about 100 ms instead of 42). `tidy` runs with the background tick; `wake` comes before showing a page or
   talking to it, and as her menu comes out, so the chat is ready before the click. Anything new that
   shows a hidden page or evaluates a script in one must call `wake` first.
+- **Never make a window on the main thread.** Windows can't create a page while it answers another
+  one: every page of Luna's would stop for good. Plain `#[tauri::command]` functions run there, so
+  one that may need a website's window (`web_window`) is `async` or hands over to a thread. A test
+  in `widget_host.rs` checks that.
+- **Starting stays out of your way.** Making a page stops every window of Luna's for a moment
+  (150-350 ms in a debug build). At startup she makes only her panel. The rest waits in `pages::calm`
+  until you've left her alone for a few seconds. The right-click menu and a widget that asks
+  to load early go first. After at least four quiet seconds and its turn in the queue, one
+  already-permitted YouTube Music page can load so it can report the player sooner. Other
+  sites still wait for 12 quiet seconds. Until the site reports, its widget shows the last song
+  from Luna's profile (see **YouTube Music's last song** below). Choosing a site widget before its site is loaded still loads
+  it just after its panel has opened.
+- **A page made out of sight never takes the keyboard.** A new window or webview does, unless it's
+  built with `.focused(false)`. The panel you had just opened then lost the focus and closed by
+  itself. A test in `widget_host.rs` checks every builder.
 - **One process for Luna's pages.** `--process-per-site` in `BROWSER_ARGS` puts all of Luna's own
   pages in one process. Widgets' sealed pages and each website keep their own.
 - **Quiet while closed.** With nothing out, those loops wait for `PANELS` to be nudged (or a
@@ -155,10 +172,11 @@ draws.
   visible pill. It doesn't open while Luna is carried or pressed or while she's
   leaving, and the host opens nothing if every request was answered meanwhile.
   [`approval.rs`](../src-tauri/src/approval.rs) opens a separate WebView using the
-  same approval cards and stylesheet as the chat. It is prepared hidden once at
-  startup, after the shared chat renderer is ready. The review signals readiness
+  same approval cards and stylesheet as the chat. It is prepared hidden once an
+  agent works while the chat is away (`warm_for_work`, on the background tick): it's a page as
+  large as the chat's. The review signals readiness
   before receiving any cards. An early click or hover queues one request; if
-  startup preparation fails or times out, the normal on-demand path remains.
+  that preparation fails or times out, the normal on-demand path remains.
   After hiding, the renderer can reopen without building another WebView. Opening or
   answering never selects a transcript. The review has no navigation controls;
   whenever the pinned transcript becomes visible through the regular chat
@@ -265,12 +283,14 @@ the edit is rejected. A backup failure after the primary commits is logged separ
 | Selected conversation and **Open chats** entries | [`config.rs`](../src-tauri/src/config.rs), `Config.last` and `Config.open_chats` | `%APPDATA%\luna\config.json`. An entry stores its selection (including agent, worktree and provider conversation ID), display title, and whether it has an unread reply. At startup that unread state goes to the cat too, so the dot on her **Chat** bubble returns without waiting for a chat event. |
 | Short AI titles | [`titles.rs`](../src-tauri/src/titles.rs) | `%APPDATA%\luna\titles.json`, keyed by agent and conversation, each with the first words it was made from (older files hold just the title). `Agent::title_new_conversation` runs as soon as a new conversation has its first message and an id (otherwise after the first reply). It only builds a `titles::Job`: the agent itself first, then Claude Code, then Pi as fallbacks. `titles::start` runs the job on its own thread and tries each writer until a title passes the checks. Nothing is fixed: no model is named, so the agent's current default (or the model chosen in the chat) answers. Claude Code and Pi run once with nothing saved (`claude -p --no-session-persistence --tools "" --setting-sources project --strict-mcp-config`; `pi -p --no-session --no-tools`, with Pi's extensions left on because the model can come from one), the request on standard input. An agent added through ACP is asked on its own temporary connection (`acp::side_session_text`): a new conversation, one question, then `session/delete`, or, for an agent Luna deletes the other way (Codex: its conversation file, see `setup::delete_conversation`), that way once the connection is closed. With neither way to delete, the agent is not asked, so nothing is left in its history. Each writer has 25 s. Only the opening request goes to the writer: a long request is sampled from both ends within the same 1,600-character budget, after attachment and skill bodies are removed. A title of 2–8 words (3–6 are asked for) with no links, paths or odd characters is kept; an unusable answer is asked for once more before the next writer is tried. After saving, Luna updates the matching open row in place. The job never blocks sending or changes the transcript; it logs the writer and failures without logging title text. If no writer returns a usable title, a long message gets the local label **Long Opening Message**; a short message keeps its existing first-words fallback. A one-shot tool keeps no conversation to reopen, so it gets no title. Deleting a conversation also removes its title; a full file (5,000 titles) makes room one title at a time. |
 | Saved conversation history | The agent; Luna reads it through [`sessions.rs`](../src-tauri/src/sessions.rs) or ACP | Agent-owned history, not a second transcript stored in Luna's settings. The whole conversation is read (outside the chat's lock, before a selection takes it) and the last four read are kept while their file's size and time are unchanged. Pi's tool answers are passed over without being parsed, and a damaged line is skipped on its own. The page holds it all but mounts only the latest 80 rows at first; scrolling up adds earlier rows in place, and returning to latest releases the older DOM when it is safe to do so. Every panel shares that page, so leaving thousands of visited rows mounted could slow later openings. |
+| Local build card destination | [`agent.rs`](../src-tauri/src/agent.rs), `Config.build_chats` | Once a build starts, Luna remembers its saved conversation (agent, worktree and conversation ID) by registered update worktree. This is routing only, separate from the protected approval and fixed recipe. If the conversation isn't open, the watcher waits; without a saved destination it requires a single exact worktree match. `Inner.build_wait` (memory only) holds the reason, and `build_wait_here` gives it to the workspace's chats, with **Build Here** when one has to be chosen. See [local builds](local-chat-build.md). |
 | Live agent, queued messages, pending approvals and questions | In-memory runtime chat | Not restarted or replayed by the Open chats list after Luna quits. |
 | Unsent text and attachments | In-memory composer, keyed by chat ID in `chat.js` | Kept while switching chats in the loaded bubble. Not saved across Luna restarts. |
 | Added and hidden projects | `Config.extra_projects` and `Config.hidden_projects` | Luna settings. Paths are compared using the platform's path conventions. |
 | Settings safety | [`config.rs`](../src-tauri/src/config.rs), [`util::write_atomic`](../src-tauri/src/util.rs) | Every save writes a new file, flushes it to disk and swaps it in, then refreshes `config.backup.json`. If a settings file can't be read, Luna moves it to `config.damaged-<time>.json`, loads the backup (or defaults), and says so once she appears. If the damaged file can't be moved, Luna leaves it alone and skips writes until it is fixed or moved. A missing primary is restored from a readable backup. Fields this version doesn't know (from a newer Luna) are kept as they are and written back; only retired fields (`hiddenBubbles`) are dropped. |
 | A bubble's kept file | [`kinds::keep`](../src-tauri/src/kinds.rs) | Saved the same whole-or-nothing way, so a crash mid-save leaves the previous version. A linked file is written at its real location. If another app holds the file so it can't be swapped, the save fails and Luna leaves the old contents intact. |
 | YouTube Music playback position | `bridge.js` and `music.js` in the standalone package | When the embedded YouTube Music player exposes its track ID, the bridge checks it against the player's response and validates the playback clock before sending the elapsed time. During a handoff the deck holds elapsed time and seeking until the clock is ready; it shows the new duration if confirmed. The media-element path is the fallback if the player interface is unavailable. Samples include their timestamp, playback rate, and whether the clock can advance. The deck accepts position corrections of any size and only projects a fresh, advancing sample for up to 1.5 seconds. A stale cached sample is held at its last known position until the visible panel gets a new report. |
+| YouTube Music's last song | [`last_song.rs`](../src-tauri/src/last_song.rs) | `last-song.json` in Luna's profile, by site page: title, artist, album, artwork address, position, length and volume; no account details or searches. Written for a new song, a pause, and at most every 15 seconds while it plays. After a start the widget shows it at once, paused, and Luna keeps it there while the site is still loading. Play pressed meanwhile starts the song once the site has that same title. The site's own report replaces it; if the site is up but brings no song back within 20 seconds, the widget says what the site says. Deleted when YouTube Music reports that you're signed out with nothing playing, on sign-out from Luna, and when the bubble, its widget's code or its site permission goes. |
 | YouTube Music volume set with the widget's slider | `bridge.js` in the standalone package | YouTube Music's origin storage in Luna's WebView profile. Once you choose a level, the bridge keeps page volume writes and new playback at that level before they reach the media element, with lifecycle events as a fallback. This applies only to YouTube Music. Clearing the profile's site data also clears the preference. |
 
 A saved conversation opens directly into the bubble and is added to **Open chats**.
@@ -802,17 +822,25 @@ nothing at first. A widget declares the service actions it needs; the catalogue 
 `permissions.rs` supplies the switches. Effective access is the intersection of the
 account's allowed actions and the user's choices for that widget instance and code.
 Sign-in, additional consent, permissions and send outcomes are separate state machines.
-Only Luna's own `chat` WebView invokes the native commands. The Mail widget renders the
-inbox, message and composer. The Google Calendar widget renders events from the one calendar
-chosen in Luna's own list (`chooseCalendar` in `ui/chat.js`, `google_connections/agenda.rs`). Luna hosts the connection UI, authorizes provider calls
+Only Luna's own `chat` WebView invokes the native commands. The Mail widget renders
+folders, messages and the composer (`google_connections/inbox.rs`, `gmail.rs`, `outlook.rs`); files
+to send or save stay with Luna (`accounts/files.rs`). The Google Calendar widget shows and changes
+events in the calendars chosen in Luna's own list (`google_connections/agenda.rs`, `events.rs`), and
+the Google Tasks widget tasks in the chosen lists (`task_lists.rs`, `tasks.rs`). A click in the widget
+is enough for what can be changed back; Luna confirms sends, deletions and saved files herself.
+Both pickers are hosted in `ui/chat.js`; widget pages are never told about the calendars and lists you didn't choose.
+Luna hosts the connection UI, authorizes provider calls
 and confirms the exact send or Trash request herself. She pauses her agents before a
 private response and clears the widget and any confirmation before resuming them.
+Opted-in closed-widget reads stay in Luna's native accounts broker and share
+the in-memory result with foreground reads. No hidden widget is started and no
+private payload is sent to a WebView until a permitted view asks for it.
 See [Accounts](accounts.md) for the rules and limits.
 
 The [Google connections scope](google-connections.md) describes the offline policies
 and request contracts for Calendar, Gmail, Tasks, and Drive. The [Calendar plan](calendar-integration.md)
-covers the separate connection, permission and sync state machines. Apart from email and
-reading a chosen calendar, these policies are not connected to the running app. None changes the existing widget
+covers the separate connection, permission and sync state machines. Apart from email,
+Calendar and Tasks, these policies are not connected to the running app. None changes the existing widget
 fetch capability.
 
 ## Verification boundaries

@@ -114,6 +114,30 @@ const warning = 'Luna is reviewing or building an update. Chat replies resume wh
     assert.equal(await messages.locator('.info').count(), 1);
     console.log('PASS Luna updates one build status row and keeps the draft until chat resumes');
 
+    // New code that isn't being built says why, and one press builds it in this chat.
+    const wait = (buildWait, chat = 1) => p.evaluate(({ buildWait, chat }) => window.__emit('chat', { kind: 'status', chat, busy: false, buildWait }), { buildWait, chat });
+    const bar = p.locator('#build-wait'), here = bar.getByRole('button', { name: 'Build Here', exact: true });
+    assert.equal(await bar.isVisible(), false);
+    await wait({ text: 'New code in Google Tasks builds once the other chats finish.', build: null });
+    await bar.getByText('once the other chats finish').waitFor();
+    assert.equal(await here.isVisible(), false, 'nothing to press while it only has to wait');
+    await wait({ text: 'For another chat', build: 'Google Tasks' }, 2);
+    assert.equal(await bar.getByText('For another chat').count(), 0);
+    await input.fill('Still my draft');
+    await wait({ text: 'New code in Google Tasks is ready. Build it in this chat?', build: 'Google Tasks' });
+    if (process.env.LUNA_BUILD_THEME_EVIDENCE) for (const theme of ['light', 'dark']) {
+      await p.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await p.locator('#glass').screenshot({ path: path.join(process.env.LUNA_BUILD_THEME_EVIDENCE, 'build-wait-' + theme + '.png') });
+    }
+    await here.click();
+    await messages.getByText('Build and test this update: Google Tasks', { exact: true }).waitFor();
+    assert.deepEqual(await p.evaluate(() => window.__calls.filter(([c]) => c === 'send_message').at(-1)[1]), { chat: 1, text: 'Build and test this update: Google Tasks', files: [] });
+    assert.equal(await input.inputValue(), 'Still my draft');
+    await wait(null);
+    await bar.waitFor({ state: 'hidden' });
+    await input.fill('');
+    console.log('PASS a waiting build says why, and Build Here builds it in this chat without touching the draft');
+
     // as it is after a restart: part of the transcript, not news
     const restore = (built, warn = false) => p.evaluate(({ built, warn }) => window.__emit('chat', { kind: 'reset', chat: 1, snapshot: { chat: 1,
       selection: { project: 'F:/P', worktree: 'F:/P', agent: 'pi', conversation: 'c' }, chats: [], busy: false,
@@ -184,7 +208,7 @@ const warning = 'Luna is reviewing or building an update. Chat replies resume wh
     await input.waitFor();
     assert.equal(await messages.getByText(/automatic builds (on|off)/i).count(), 0);
     assert.deepEqual(await p.evaluate(() => window.__calls.filter(([name]) => name === 'send_message').map(([, a]) => a.text)),
-      ['My unsent draft', 'My unsent draft']);
+      ['My unsent draft', 'My unsent draft', 'Build and test this update: Google Tasks']);
     await p.evaluate(() => window.__emit('bubble-show', { mode: 'settings' }));
     await p.locator('#settings').waitFor();
     assert.equal(await p.locator('#settings').getByText(/automatic builds/i).count(), 0);

@@ -183,13 +183,49 @@ pub(crate) fn offer_scope(root: &Path, selected: &str) -> bool {
     is_worktree(root, selected) || workspace_chat(selected)
 }
 
+/// An update as its folder names it, which is how Chat asks for its build.
+pub(crate) fn update_name(root: &Path) -> String {
+    root.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The folders (path keys) whose chats an update's build may go to: see `offer_scope`.
+pub(crate) fn chat_places(root: &Path) -> Vec<String> {
+    let home = workspace().map(|w| [w.root().to_owned(), w.root().join("source")]);
+    std::iter::once(root.to_owned()).chain(home.into_iter().flatten())
+        .filter_map(|p| p.to_str().map(crate::util::path_key)).collect()
+}
+
 pub(crate) fn auto_scope(selected: &str) -> bool { workspace_for_chat(selected).is_some() }
 
-pub(crate) fn manual_target(selected: &str) -> Option<PathBuf> {
-    let root = workspace()?;
-    let targets = root.targets();
-    if is_home_chat(&root, selected) && targets.len() == 1 { return targets.into_iter().next(); }
+pub(crate) fn manual_target(selected: &str, name: Option<&str>) -> Option<PathBuf> {
+    let workspace = workspace()?;
+    choose_manual_target(workspace.targets(), is_home_chat(&workspace, selected), selected, name)
+}
+
+fn choose_manual_target(targets: Vec<PathBuf>, home: bool, selected: &str, name: Option<&str>) -> Option<PathBuf> {
+    if let Some(name) = name {
+        // Match a registered folder name, never a path supplied by Chat.
+        let mut matches = targets.into_iter().filter(|root| (home || is_worktree(root, selected))
+            && root.parent().and_then(Path::file_name).and_then(|p| p.to_str())
+                .is_some_and(|folder| folder.eq_ignore_ascii_case(name)));
+        let first = matches.next()?;
+        return matches.next().is_none().then_some(first);
+    }
+    if home && targets.len() == 1 { return targets.into_iter().next(); }
     targets.into_iter().find(|root| is_worktree(root, selected))
+}
+
+#[test]
+fn a_named_manual_build_selects_only_a_registered_update_in_scope() {
+    let tasks = PathBuf::from("F:/Luna/Development Files/Google Tasks/worktree");
+    let other = PathBuf::from("F:/Luna/Development Files/Other/worktree");
+    let choose = |home, selected, name| choose_manual_target(vec![tasks.clone(), other.clone()], home, selected, name);
+    assert_eq!(choose(true, "F:/Luna", Some("Google Tasks")), Some(tasks.clone()));
+    assert_eq!(choose(true, "F:/Luna", None), None);
+    assert_eq!(choose(true, "F:/Luna", Some("Missing")), None);
+    assert_eq!(choose(false, "F:/unrelated", Some("Google Tasks")), None);
+    assert_eq!(choose(false, "F:/Luna/Development Files/Google Tasks/worktree", Some("Other")), None);
+    assert_eq!(choose(false, "F:/Luna/Development Files/Google Tasks/worktree", None), Some(tasks));
 }
 
 /// A root is already checked by enumeration; the build also rechecks it on launch.

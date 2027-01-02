@@ -7,6 +7,7 @@
 //! agents have none, and no token leaves as text except to its own provider.
 mod callback;
 mod change;
+mod files;
 pub(crate) mod connection;
 mod letter;
 mod mail;
@@ -23,6 +24,7 @@ pub(crate) mod widgets;
 
 use connection::{Attempt, Connection, Consent, EffectResult, State, Widening};
 use permissions::May;
+pub(crate) use letter::words_of;
 pub(crate) use provider::Provider;
 use provider::{Asks, Client, Endpoints, Refused, Tokens};
 use std::collections::BTreeMap;

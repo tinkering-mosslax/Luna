@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-task-lists"
+description = "Enables the widget_task_lists command without any pre-configured scope."
+commands.allow = ["widget_task_lists"]
+
+[[permission]]
+identifier = "deny-widget-task-lists"
+description = "Denies the widget_task_lists command without any pre-configured scope."
+commands.deny = ["widget_task_lists"]

@@ -93,6 +93,8 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || {
         // (the page that's off screen from the start rests with the others: see pages.rs)
         let mut built_at: Option<std::time::Instant> = None;
+        // (not while Luna herself is starting, or you've just opened something)
+        crate::pages::calm(Duration::from_secs(3), Duration::from_secs(30));
         loop {
             let jobs = current(&app);
             let window = app.get_webview_window(LABEL);
@@ -124,6 +126,8 @@ pub fn start(app: &AppHandle) {
                 (None, true) => {}
             }
             crate::pages::tidy(&app);
+            #[cfg(windows)]
+            crate::approval::warm_for_work(&app);
             std::thread::sleep(TICK);
         }
     });

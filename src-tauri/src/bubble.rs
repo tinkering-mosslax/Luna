@@ -561,9 +561,7 @@ pub(crate) fn warm_first_bubble(app: &AppHandle) {
     app.listen("bubble-ready", move |_| {
         let app = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            let warming = matches!(&*first_bubble(), FirstBubble::Warming { .. });
             finish_first_warmup(&app);
-            if warming { crate::approval::warm_at_startup(&app); }
         });
     });
     if app.get_webview_window("chat").is_some() {
@@ -667,6 +665,7 @@ fn open_bubble_at(app: &AppHandle, mode: &str, at: u64) -> Result<(), String> {
     if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
+    crate::pages::in_hand();
     if let FirstBubble::Warming { requested } = &mut *first_bubble() {
         if requested.replace((mode.to_owned(), at)).is_none() {
             give_up_warming_later(app);

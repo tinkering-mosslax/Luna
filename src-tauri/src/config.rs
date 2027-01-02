@@ -155,6 +155,9 @@ pub struct Config {
     /// Folders removed from Luna, even if they still have saved chats.
     pub hidden_projects: Vec<String>,
     pub open_chats: Vec<SavedOpenChat>,
+    /// Automatic build card destinations by registered worktree. This does not grant build access.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub build_chats: std::collections::BTreeMap<String, Selection>,
     /// Optional full paths to the agent programs.
     pub claude_path: String,
     pub pi_path: String,
@@ -286,6 +289,7 @@ impl Default for Config {
             extra_projects: vec![],
             hidden_projects: vec![],
             open_chats: vec![],
+            build_chats: Default::default(),
             claude_path: String::new(),
             pi_path: String::new(),
             custom_agents: vec![],

@@ -1,11 +1,14 @@
 //! Who may read or change what, in which connected account, and the exact address for each. No
-//! network and no tokens here: accounts/ signs in and asks. Mail (inbox.rs) and calendars (agenda.rs) are in
-//! use; labels, filters, tasks and files are tested only.
+//! network and no tokens here: accounts/ signs in and asks. Mail (inbox.rs), calendars (agenda.rs)
+//! and tasks (task_lists.rs) are in use; filters and files in Drive are tested only.
 pub(crate) mod agenda;
+pub(crate) mod events;
+pub(crate) mod task_lists;
 mod drive;
 mod gmail;
 pub(crate) mod inbox;
-mod tasks;
+mod outlook;
+pub(crate) mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +34,7 @@ enum Scope {
     GmailSend,
     CalendarList,
     CalendarEvents,
+    CalendarWrite,
     TasksRead,
     TasksWrite,
     DriveFile,
@@ -51,6 +55,7 @@ impl Scope {
             | Self::GmailSend
             | Self::CalendarList
             | Self::CalendarEvents
+            | Self::CalendarWrite
             | Self::TasksRead
             | Self::TasksWrite
             | Self::DriveFile => Provider::Google,
@@ -72,7 +77,7 @@ impl Scope {
             | Self::MicrosoftMailRead
             | Self::MicrosoftMailWrite
             | Self::MicrosoftMailSend => Service::Mail,
-            Self::CalendarList | Self::CalendarEvents => Service::Calendar,
+            Self::CalendarList | Self::CalendarEvents | Self::CalendarWrite => Service::Calendar,
             Self::TasksRead | Self::TasksWrite => Service::Tasks,
             Self::DriveFile => Service::Drive,
             Self::MicrosoftTasksRead => Service::Tasks,
@@ -87,6 +92,7 @@ impl Scope {
             Self::GmailSend => "https://www.googleapis.com/auth/gmail.send",
             Self::CalendarList => "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
             Self::CalendarEvents => "https://www.googleapis.com/auth/calendar.events.owned.readonly",
+            Self::CalendarWrite => "https://www.googleapis.com/auth/calendar.events.owned",
             Self::TasksRead => "https://www.googleapis.com/auth/tasks.readonly",
             Self::TasksWrite => "https://www.googleapis.com/auth/tasks",
             Self::DriveFile => "https://www.googleapis.com/auth/drive.file",
@@ -105,6 +111,8 @@ enum Capability {
     /// For Luna, to let you choose. A widget on its own may only `View`.
     Choose,
     Content,
+    /// Look for words, which can tell what's in an email.
+    Search,
     Modify,
     Filter,
     Send,
@@ -116,6 +124,8 @@ enum Caller<'a> {
     Widget(&'a str),
     /// You clicked in the widget: it may fetch what you let it open, but change nothing.
     Clicked(&'a str),
+    /// You clicked in the widget, to change something you can change back. Nothing is removed.
+    Acted(&'a str),
     /// You said yes to exactly this in Luna's own words (not a widget-controlled event).
     Confirmed(&'a str),
     Untrusted,
@@ -126,6 +136,7 @@ enum Resource {
     Inbox,
     Calendars,
     Calendar(String),
+    TaskLists,
     TaskList(String),
     PickedFile(String),
 }
@@ -134,7 +145,7 @@ impl Resource {
         match self {
             Self::Inbox => Service::Mail,
             Self::Calendars | Self::Calendar(_) => Service::Calendar,
-            Self::TaskList(_) => Service::Tasks,
+            Self::TaskLists | Self::TaskList(_) => Service::Tasks,
             Self::PickedFile(_) => Service::Drive,
         }
     }
@@ -150,7 +161,7 @@ struct Account {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Method {
+pub(crate) enum Method {
     Get,
     Post,
     Patch,
@@ -307,11 +318,12 @@ impl Broker {
         let route = request.route(key.account.provider, &key.resource)?;
         let widget = match caller {
             Caller::Widget(widget)
-                if route.capability == Capability::View && route.method == Method::Get =>
+                if matches!(route.capability, Capability::View | Capability::Search) && route.method == Method::Get =>
             {
                 widget
             }
             Caller::Clicked(widget) if route.method == Method::Get => widget,
+            Caller::Acted(widget) if route.capability == Capability::Modify && route.method != Method::Delete => widget,
             Caller::Confirmed(widget) => widget,
             _ => return None,
         };
@@ -363,16 +375,25 @@ enum Request<'a> {
     ReadInbox,
     /// `page`: where an earlier answer left off.
     ReadCalendars { page: Option<&'a str> },
-    ReadEvents { now: chrono::DateTime<chrono::Utc>, page: Option<&'a str> },
+    ReadTaskLists { page: Option<&'a str> },
+    ReadChosenTasks { page: Option<&'a str> },
+    ReadEvents { from: chrono::DateTime<chrono::Utc>, to: chrono::DateTime<chrono::Utc>, page: Option<&'a str> },
     ReadTasks,
+    /// `only`: of those, the ones Gmail marked so.
+    LookInMail { view: &'a inbox::View, only: Option<&'a str> },
+    MailFolders,
     OpenMail(&'a str),
+    MailFiles(&'a str),
+    MailFile { message: &'a str, file: &'a str },
+    MarkMail { message: &'a str, mark: &'a inbox::Mark },
     /// `answers`: Outlook sends an answer by the email it answers. Gmail finds that in `letter`.
-    SendMail { answers: Option<&'a str>, letter: &'a Value },
+    SendMail { answers: Option<(inbox::Kind, &'a str)>, letter: &'a Value },
     /// Never for good: both providers keep it in their bin for a while.
     TrashMail(&'a str),
     // Existing Google-specific contracts and offline write experiments.
     Gmail(gmail::Action<'a>),
-    Tasks(tasks::Action<'a>),
+    ChangeTasks(&'a tasks::Change),
+    ChangeEvents(&'a events::Change),
     Drive(drive::Action<'a>),
 }
 impl Request<'_> {
@@ -388,6 +409,8 @@ impl Request<'_> {
             (Google, Self::ReadInbox, Resource::Inbox) => {
                 gmail::Action::List(gmail::Inbox::Recent).route()
             }
+            (Google, Self::ReadTaskLists { page }, Resource::TaskLists) => next(tasks::choices()?, page),
+            (Google, Self::ReadChosenTasks { page }, Resource::TaskList(id)) => next(tasks::chosen(id)?, page),
             (Google, Self::ReadCalendars { page }, Resource::Calendars) => next(
                 Route::new(CALENDAR, &["users", "me", "calendarList"], Method::Get, Capability::Choose, &[Scope::CalendarList])?
                     .query("minAccessRole", "owner")
@@ -395,23 +418,20 @@ impl Request<'_> {
                     .query("fields", "nextPageToken,items(id,summary,summaryOverride,accessRole,deleted)"),
                 page,
             ),
-            (Google, Self::ReadEvents { now, page }, Resource::Calendar(id)) => {
+            (Google, Self::ReadEvents { from, to, page }, Resource::Calendar(id)) => {
                 let time = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                 next(
-                    Route::new(CALENDAR, &["calendars", id, "events"], Method::Get, Capability::View, &[Scope::CalendarEvents])?
-                        .query("timeMin", &time(now))
-                        .query("timeMax", &time(now.checked_add_days(chrono::Days::new(agenda::DAYS))?))
+                    Route::new(CALENDAR, &["calendars", id, "events"], Method::Get, Capability::View, &[Scope::CalendarEvents, Scope::CalendarWrite])?
+                        .query("timeMin", &time(from))
+                        .query("timeMax", &time(to))
                         .query("singleEvents", "true")
                         .query("orderBy", "startTime")
                         .query("maxResults", &agenda::AT_ONCE.to_string())
-                        .query("fields", "nextPageToken,items(summary,start(date,dateTime),end(date,dateTime),status)"),
+                        .query("fields", "nextPageToken,items(id,summary,location,description,start(date,dateTime),end(date,dateTime),status,recurringEventId,eventType,organizer(email,self),attendees(email,self))"),
                     page,
                 )
             }
-            (Google, Self::ReadTasks, Resource::TaskList(id)) => tasks::Action::List {
-                include_completed: true,
-            }
-            .route(id),
+            (Google, Self::ReadTasks, Resource::TaskList(id)) => tasks::chosen(id),
             (Microsoft, Self::ReadInbox, Resource::Inbox) => Some(
                 Route::new(
                     GRAPH,
@@ -434,16 +454,27 @@ impl Request<'_> {
                 )?
                 .query("$top", "50"),
             ),
+            (Google, Self::LookInMail { view, only }, Resource::Inbox) => gmail::look(view, only),
+            (Google, Self::MailFolders, Resource::Inbox) => gmail::folders(),
+            (Google, Self::MailFile { message, file }, Resource::Inbox) => gmail::file(message, file),
+            (Google, Self::MarkMail { message, mark }, Resource::Inbox) => gmail::mark(message, mark),
+            (Microsoft, Self::LookInMail { view, only: None }, Resource::Inbox) => outlook::look(view),
+            (Microsoft, Self::MailFolders, Resource::Inbox) => outlook::folders(),
+            (Microsoft, Self::MailFiles(id), Resource::Inbox) => outlook::files(id),
+            (Microsoft, Self::MailFile { message, file }, Resource::Inbox) => outlook::file(message, file),
+            (Microsoft, Self::MarkMail { message, mark }, Resource::Inbox) => outlook::mark(message, mark),
             (Google, Self::OpenMail(id), Resource::Inbox) => gmail::Action::PlainBody(id).route(),
             (Google, Self::SendMail { answers: None, letter }, Resource::Inbox) => gmail::Action::Send(letter).route(),
             (Google, Self::TrashMail(id), Resource::Inbox) => gmail::Action::Trash(id).route(),
             (Microsoft, Self::OpenMail(id), Resource::Inbox) => Some(
                 Route::new(GRAPH, &["me", "messages", id], Method::Get, Capability::Content, &[Scope::MicrosoftMailRead, Scope::MicrosoftMailWrite])?
-                    .query("$select", "subject,from,replyTo,body,hasAttachments"),
+                    .query("$select", "subject,from,replyTo,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments"),
             ),
             (Microsoft, Self::SendMail { answers, letter }, Resource::Inbox) => {
                 let parts = match answers {
-                    Some(id) => vec!["me", "messages", id, "reply"],
+                    Some((inbox::Kind::Reply, id)) => vec!["me", "messages", id, "reply"],
+                    Some((inbox::Kind::ReplyAll, id)) => vec!["me", "messages", id, "replyAll"],
+                    Some((inbox::Kind::Forward, id)) => vec!["me", "messages", id, "forward"],
                     None => vec!["me", "sendMail"],
                 };
                 Some(Route::new(GRAPH, &parts, Method::Post, Capability::Send, &[Scope::MicrosoftMailSend])?.json(letter.clone()))
@@ -453,7 +484,8 @@ impl Request<'_> {
                     .json(serde_json::json!({ "destinationId": "deleteditems" })),
             ),
             (Google, Self::Gmail(action), Resource::Inbox) => action.route(),
-            (Google, Self::Tasks(action), Resource::TaskList(id)) => action.route(id),
+            (Google, Self::ChangeTasks(change), _) => change.route(resource),
+            (Google, Self::ChangeEvents(change), _) => change.route(resource),
             (Google, Self::Drive(action), Resource::PickedFile(id)) => action.route(id),
             _ => None,
         }

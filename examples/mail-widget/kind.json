@@ -1,8 +1,8 @@
 {
   "name": "Mail",
-  "about": "See your inbox and write mail from accounts you choose.",
+  "about": "Read, search, sort and write mail from accounts you choose.",
   "file": "Mail.txt",
-  "version": 1,
+  "version": 4,
   "connect": {
     "services": [
       "google",
@@ -12,8 +12,9 @@
       "mail.see",
       "mail.open",
       "mail.send",
+      "mail.change",
       "mail.delete"
     ],
-    "why": "Choose which inboxes to see and whether you want to send or trash email."
+    "why": "Choose which accounts to see and what you want to do with their email."
   }
 }

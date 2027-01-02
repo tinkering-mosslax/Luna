@@ -151,29 +151,73 @@ List the providers and exact permission IDs the widget will ask for. For example
 "connect": { "services": ["google", "microsoft"], "uses": ["mail.see", "mail.open"], "why": "Read recent emails here" }
 ```
 
-Luna shows the account and permission picker before it loads your page. A code update or
-Customize asks again. The [Mail widget example](../../examples/mail-widget/) also requests
-`mail.send` and `mail.delete`. `calendar.see` (Google only) shows events from one calendar,
-which the person chooses in Luna's own list; see the [Google Calendar example](../../examples/google-calendar/).
-Other service IDs will require a separate integration.
+Luna shows the account and permission picker before it loads your page. The
+**Accounts** part of Widget Settings is native Luna UI: a widget cannot grant or revoke
+its own access. Pressing **Update** in Widget Library keeps the access already chosen and adds
+none; code changed by Customize or by hand has to be allowed again before it can read anything. The [Mail widget example](../../examples/mail-widget/) also requests
+`mail.send`, `mail.change` and `mail.delete`. `calendar.see`, `calendar.change` and `calendar.delete`
+(Google only) cover the calendars the person chooses in Luna's own list; see the [Google Calendar example](../../examples/google-calendar/).
+`tasks.see`, `tasks.change` and `tasks.delete` (Google only) cover the lists chosen in Luna's own picker; see the
+[Google Tasks example](../../examples/google-tasks/). Other service IDs require separate integrations.
 
-- `await luna.mail()` returns `{ accounts, mail, problems }`. Accounts are
+Use `{ refresh: true }` with `luna.mail()`, `luna.calendar()` or `luna.tasks()` on an
+explicit Refresh action to check the provider instead of using the recent in-memory
+result. Keep the default for ordinary opening. For visible updates, the
+optional `luna.watchAccount(read, apply, ready)` helper schedules one check at
+a time and backs off on errors; use `ready` to protect drafts and other local
+interaction. Checking while closed is a native, user-owned setting, not a widget
+API. Neither mode changes access permissions.
+
+- `await luna.tasks()` returns `{ accounts, tasks, problems, more }`. Accounts are
+  `{ id, email, service, can, lists: [{ id, title }] }`. Tasks are `{ account, list, id, title,
+  notes, due, completed, parent, position }`, where `due` is a date (`YYYY-MM-DD`) or null and
+  `position` sorts as text among tasks with the same `parent`.
+- `luna.taskAdd({ account, list, title, notes, due, completed, parent, previous })`,
+  `luna.taskEdit({ account, list, id, … })` (only the fields you pass change; `""` clears `notes`
+  or `due`), `luna.taskMove({ account, list, id, parent, previous, to })`, `luna.taskDelete({ account,
+  list, id })`, `luna.taskListAdd({ account, title })`, `luna.taskListRename({ account, list, title })`
+  and `luna.taskListDelete({ account, list })`. Each works only right after a click or key press in
+  your page and resolves to `{ state, why }`: `applied`, `failed`, `cancelled`, or `unknown` when
+  Google never confirmed it. Luna never repeats one by herself; neither should you. A new list
+  has to be turned on under **Widget Settings → Accounts** before the widget sees it.
+- Each `luna.tasks()` problem has `{ account, list, why }`; `more` means part of a list was beyond Luna's read limit.
+
+- `await luna.mail()` returns `{ accounts, mail, problems, more }`. Accounts are
   `{ id, email, service, can }`, where `can` lists the enabled IDs. The list is newest first:
-  `{ account, id, from, subject, at }`. `account` refers to the account ID and `at` is epoch
-  milliseconds. Problems are `{ account, why }`.
+  `{ account, id, from, to, subject, at, unread, starred }`. `account` refers to the account ID and
+  `at` is epoch milliseconds. Problems are `{ account, why }`. Pass `folder` (`inbox`, `unread`,
+  `starred`, `sent`, `archive`, `spam`, `trash`, or an id from `luna.mailFolders()`, together with its
+  `account`), `search` (needs `mail.open`) and `pages` (1 to 8, of 25) for other emails.
 - `await luna.mailOpen(account, id)` requires an open grant and a click on a listed message.
-  It returns `{ text, files, to, subject }`. Use text nodes; never inject message data as HTML.
-- `await luna.mailSend({ account, to, subject, text, answers? })` and
+  It returns `{ text, files: [{ name, size }], to, others, subject }`. `others` is null when Luna
+  can't answer everyone. Use text nodes; never inject message data as HTML.
+- `await luna.mailMark({ account, id, as, to? })` (`mail.change`, from a click) marks a listed email
+  `read`, `unread`, `star`, `unstar`, `archive`, `inbox` or `spam`, or with `move` puts it in the
+  folder `to`. The result is `{ state, why }`.
+- `await luna.mailAttach()` opens Windows' file window, from a click, and returns
+  `[{ id, name, size }]` to pass as `files: [id]`. Luna keeps the files until the widget closes.
+- `await luna.mailSend({ account, to, cc, bcc, subject, text, files })`,
+  `await luna.mailSave({ account, id, file })` (`file` is its place in `files`) and
   `await luna.mailTrash(account, id)` ask Luna to show her own confirmation.
-  Call from the widget's button, not an automatic retry. For replies, `answers` is the
-  original message ID and Luna resolves the actual destination. The result is
+  Call from the widget's button, not an automatic retry. To answer or pass on an email, give its ID
+  as `answers`, `answersAll` or `forwards`; Luna resolves who an answer goes to. The result is
   `{ state, why }`, with `applied`, `cancelled`, `failed` or `unknown`. On unknown send,
   keep the draft and tell the user to check Sent. Luna will require confirmation of that check.
-- `await luna.calendar()` returns `{ accounts, events, more, problems }` for the next 30 days.
-  Accounts are `{ id, email, service, calendar }`, where `calendar` is the chosen one's name.
-  Events are `{ account, title, start, end, allDay }`, in order within each account. Timed
+- `await luna.calendar()` returns `{ accounts, events, more, problems }` for the next 30 days, or from
+  `from` to `to` (times with their offset, at most 366 days apart).
+  Accounts are `{ id, email, service, can, calendars: [{ id, title }] }`.
+  Events are `{ account, calendar, id, title, start, end, allDay, location, notes, repeats, yours,
+  guests }`, in order within each calendar. Timed
   events have ISO times with an offset. All-day events have dates (`2026-04-03`): read them as
-  local days, and `end` is the day after the last. `more` says Google has others. It's read-only.
+  local days, and `end` is the day after the last. `more` says Google has others. Only events that
+  are `yours` can be edited or moved.
+- `luna.eventAdd({ account, calendar, title, start, end, zone, location, notes, repeat })`,
+  `luna.eventEdit({ account, calendar, id, all, … })` (only the fields you pass change),
+  `luna.eventMove({ account, calendar, id, to })` and `luna.eventDelete({ account, calendar, id, all })`
+  work like the task calls above. `start` and `end` go together: two dates, or two times like
+  `2026-04-03T18:30` in `zone` (`Intl.DateTimeFormat().resolvedOptions().timeZone`). `repeat` is
+  `{ every: "day" | "weekday" | "week" | "month" | "year", times? }`. `all` means every event of a
+  series; its days and times can't change that way.
 - Drafts and authoring previews have no live account access. Use an independent fake service in tests.
   Account widgets can't declare `network`, `site`, or `background`; their bridge only
   accepts account actions and basic rendering messages. See [Accounts](../../docs/accounts.md).
@@ -204,7 +248,7 @@ signed-in page, so only grant access to packages you trust.
 An allowed site widget can optionally register `luna.site.account(fn)` for the Account
 button beside Widget Settings. Pass `null` to hide it. Only the active widget body
 gets the button; its callback opens the widget's account UI and grants no new access.
-Keep sign-out as a separate, confirmed action.
+Keep sign-out as a separate, confirmed action. **Back** or **Escape** in the Windows website panel returns to its widget and stops watching any unfinished sign-in. The YouTube Music bridge reports `signIn: null` while the account state is unknown, and pairs `signIn: false` with `signedIn: true` only when YouTube confirms it. A missing sign-in button alone is not proof; Luna treats older Music reports without that confirmation as unknown.
 
 Declare `fitContent: true` for height to follow the page until the user resizes it.
 Declare boolean `options` as `{id, label, default}` entries. Read `luna.options` and

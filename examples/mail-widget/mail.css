@@ -1,17 +1,26 @@
 main, #status { padding: 4px 12px; }
-header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 header h1 { flex: 1; }
 h1 { font-size: 1.15rem; margin: 8px 0; overflow-wrap: anywhere; }
-button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .6; }
+input, select, textarea { box-sizing: border-box; max-width: 100%; padding: 4px 8px; border: 1px solid var(--rim-soft); border-radius: 8px; background: var(--well); }
 ul { list-style: none; padding: 0; }
-li + li { margin-top: 4px; }
-li > button, li > div { display: grid; gap: 3px; text-align: left; width: 100%; padding: 10px; overflow-wrap: anywhere; }
-li time, .muted { opacity: .76; }
-form, label { display: grid; gap: 6px; }
+li { display: block; }
+li + li { margin-top: 8px; }
+.email { display: grid; gap: 3px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: var(--well); box-shadow: none; text-align: left; font-weight: 400; overflow-wrap: anywhere; }
+.email strong { font-weight: 500; }
+.unread .email strong { font-weight: 700; }
+time, .muted, .email small { color: var(--muted); }
+small:empty { display: none; }
+li footer { margin: 4px 0 0; }
+footer select { max-width: 9em; font-size: var(--fs-small, 12.5px); }
+.search { display: flex; gap: 6px; margin: 6px 0; }
+.search input { flex: 1; min-width: 0; }
+form, label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 label { margin: 3px 0; }
-form input, form textarea { width: 100%; box-sizing: border-box; }
+form input, form textarea { width: 100%; }
 textarea { min-height: 130px; resize: vertical; }
 .message { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.files li { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.files span { flex: 1; min-width: 0; }
 #status:empty { display: none; }

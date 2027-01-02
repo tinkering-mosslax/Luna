@@ -55,9 +55,36 @@ const setup = `
     const emit = (mode, showing) => p.evaluate(payload => window.__emit('bubble-show', payload), { mode, showing });
     const calls = cmd => p.evaluate(c => window.__calls.filter(([name]) => name === c).map(([, args]) => args), cmd);
     const targets = async cmd => (await calls(cmd)).map(args => args.chat);
+    const readLast = id => p.waitForFunction(id => window.__calls.filter(([name]) => name === 'mark_read').at(-1)?.[1].chat === id, id);
     const input = p.locator('#input');
     const attached = () => p.locator('#attachments .file-chip').allTextContents();
     const drop = paths => p.evaluate(paths => window.__emit('tauri://drag-drop', { paths }), paths);
+
+    // From one chat to another with the panel out: one page turn, and the panel never goes in.
+    await p.goto('https://luna.test/chat.html?warm');
+    await p.waitForFunction(() => window.__ready);
+    await emit('chat', 1);
+    await transcript(1);
+    await p.waitForFunction(() => !document.querySelector('#bubble').classList.contains('pop'));
+    await p.evaluate(() => {
+      const bubble = document.querySelector('#bubble'), start = document.startViewTransition.bind(document);
+      window.__went = []; window.__turns = 0;
+      document.startViewTransition = (change) => { window.__turns++; return start(change); };
+      new MutationObserver(() => { if (!bubble.classList.contains('live') || bubble.classList.contains('pop')) window.__went.push(bubble.className); })
+        .observe(bubble, { attributes: true, attributeFilter: ['class'] });
+    });
+    await emit('working:2', 2);
+    await transcript(2);
+    assert.equal(await p.getByText('Transcript 1', { exact: true }).count(), 0);
+    await p.waitForFunction(() => !document.querySelector('#bubble').classList.contains('page-motion'));
+    await emit('reply:3', 3);
+    await transcript(3);
+    assert.deepEqual(await p.evaluate(() => [window.__turns, window.__went]), [2, []]);
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await emit('working:1', 4);
+    await transcript(1);
+    assert.deepEqual(await p.evaluate(() => [window.__turns, window.__went]), [2, []], 'Reduced Motion swaps at once');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
 
     // Type through the focused element on the first live frame of ordinary Chat.
     for (const reducedMotion of ['no-preference', 'reduce']) {
@@ -88,7 +115,8 @@ const setup = `
     await emit('reply:2');
     await transcript(2);
     assert.deepEqual(await targets('show_chat'), [2]);
-    assert.equal((await targets('mark_read')).at(-1), 2);
+    // (read once it's fully there: the page turn has ended)
+    await readLast(2);
     assert.equal(await input.inputValue(), '');
     assert.deepEqual(await attached(), []);
     await input.fill('Draft for chat 2');
@@ -160,7 +188,7 @@ const setup = `
     await emit('working:3');
     await transcript(3);
     assert.deepEqual(await targets('show_chat'), [3]);
-    assert.equal((await targets('mark_read')).at(-1), 3);
+    await readLast(3);
     console.log('PASS the working dots open the requested chat, not the previously shown chat');
 
     await p.goto('https://luna.test/chat.html');
@@ -173,7 +201,7 @@ const setup = `
     await p.locator('#open-chats').getByRole('button', { name: /Chat 3/ }).click();
     await transcript(3);
     assert.deepEqual(await targets('show_chat'), [3]);
-    assert.equal((await targets('mark_read')).at(-1), 3);
+    await readLast(3);
     console.log('PASS multiple replies show only unread conversations and wait for a choice');
 
     await p.goto('https://luna.test/chat.html?mode=reply:99');
