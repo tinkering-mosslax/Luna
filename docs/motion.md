@@ -268,6 +268,9 @@ panel's entrance fade. The working dots and **Reply** do the same while the pane
 chat they lead to, a widget's or the ordinary one, crossfades in place of the one on screen
 (`swap` in `present`), and counts as read once it's fully there.
 
+Choosing a chat under **Open chats** moves the highlight at once. Everything under **Project** keeps
+its place and words until the chat has taken over (`leavingPicker` in `chat.js`).
+
 The page is pictured inside the glass (`.clip-inner`), not with the glass itself.
 A change of size still springs as usual, and the pictures are cut to the glass's
 live edge (`--page-cut-*`). The old and new pictures

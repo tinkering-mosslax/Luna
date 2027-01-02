@@ -55,8 +55,8 @@ Mail owns the inbox, reader and composer. With inbox access, the widget gets lis
 
 ### Automatic updates
 
-The Mail inbox, Calendar and Tasks check about every five seconds while their
-widget is open. They keep the current list on screen and update it when the
+The Mail inbox and Calendar check about every five seconds while their widget is
+open, and Tasks about every 30 seconds, as Google allows fewer Tasks requests. They keep the current list on screen and update it when the
 answer changes. Clicking another app can close the widget. Returning shows the
 cached list where possible and starts an early check. Mail does not replace an
 open message or draft. **Refresh**
@@ -64,7 +64,7 @@ still asks the provider immediately.
 
 To also keep a list ready while its widget is closed, turn on **Check While Closed** under **Widget Settings → Accounts**. It is
 off by default and does not ask for new Google or Microsoft scopes. Luna runs
-one native check cycle about every 15 seconds, uses a shared memory cache,
+one native check cycle about every 15 seconds (each task list: about every 5 minutes), uses a shared memory cache,
 skips repeated reads of the same resource, and waits longer after errors. The
 closed widget does not run or receive data. Checks stop when Luna quits or
 access is removed, or when the widget's code changes other than by **Update**. A request already sent
@@ -84,7 +84,7 @@ A widget using accounts can't declare `network`, `site` or `background`. Luna do
 - **Agents are paused while mail, events or your list of calendars show.** An agent could read the screen. Luna ends idle Pi and Claude Code processes first, and their chats continue with your next message. If an agent is busy, waiting for you, or can't be resumed, the mail stays closed. Agents may start again only after the mail is off the page.
 - **Saved sign-ins** are encrypted for your Windows account, in `%APPDATA%\luna\accounts`, in files agents can't open. The same goes for the choices you made for widgets. Where the computer has a usable security chip, a Google sign-in is also tied to it.
 - **Loading.** A fresh Gmail inbox read asks Gmail for the current inbox list. Beside it she asks which of those are unread and which are starred, as the list doesn't say. She reuses the sender, recipients, subject and arrival time already in memory for that connection, but only for message IDs Gmail still lists. It asks for up to 25 missing headers in one [batch](https://developers.google.com/workspace/gmail/api/guides/batch), skipping the batch entirely when no headers are missing. Gmail may turn some of them down for coming too fast; those are asked for again one by one. The list is delivered after the final access check. When you open a widget, Luna starts reading while its page loads. Unless you opt in to closed-widget checks, she reads nothing before you open it. The **Refresh** button asks the provider now rather than using the recent list. Gmail still reuses known message headers. Luna logs total widget reads of 700 ms or more. For an uncached account read of 450 ms or more, she also records how much time went to sign-in, provider requests (list and details), and the remaining Luna work. The timing lines contain no account identifiers, request URLs or private contents.
-- **No cached mail, events or drafts on disk.** Luna reuses a list in memory for up to 45 seconds and drops it on disconnect. The names and IDs of the calendars and task lists you chose are saved with the widget's other choices, encrypted in the same way. The example widget loses an unsent draft when it closes. Luna keeps only a protected fingerprint and outcome per attempted send, so closing or restarting doesn't silently forget a confirmed or uncertain attempt.
+- **No cached mail, events or drafts on disk.** Luna reuses a list in memory for up to 45 seconds (a task list checked while closed: until its next check) and drops it on disconnect. The names and IDs of the calendars and task lists you chose are saved with the widget's other choices, encrypted in the same way. The example widget loses an unsent draft when it closes. Luna keeps only a protected fingerprint and outcome per attempted send, so closing or restarting doesn't silently forget a confirmed or uncertain attempt.
 - **Requests** go only to a fixed list of addresses at the account's own provider, with no redirects and limits on size and time. Reading and changing have separate lists. Nothing that changes something is tried twice by itself.
 - **Agents, chats and previews can't open, change, send or delete.** An active, granted widget can request an action right after you click in it; only Luna's own confirmation can authorize a send, a deletion or saving a file. Provider acceptance is not a guarantee of delivery. Without confirmation, Luna never retries automatically: check Sent before asking Luna to try again.
 

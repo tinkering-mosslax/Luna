@@ -30,13 +30,16 @@ click or key press in the open widget and has to name a task Luna last showed th
 takes Luna's own confirmation. Luna sends each change once. If Google doesn't confirm it, the
 widget says so, and you check before trying again. Sign-in tokens never reach the widget.
 
-Luna reads up to 100 tasks per list. Due dates are dates and aren't moved between time zones. A
-recent result can be shown for 45 seconds on opening; **Refresh** and every change read the list
-again. See [Accounts](accounts.md#automatic-updates) for automatic checks.
+Luna reads up to 100 tasks per list. Due dates are dates and aren't moved between time zones. **Refresh**
+and every change read the list again. Otherwise Luna checks it about every 30 seconds while the
+widget is open and, if you turned on **Check While Closed**, about every 5 minutes while it's closed.
+Opening shows a list read in the last 45 seconds, or the last closed check, at once. The widget then
+checks straight away if that is more than 30 seconds old. See [Accounts](accounts.md#automatic-updates).
 
 **Limit before a public release:** Google allows [50,000 Tasks requests a day](https://developers.google.com/workspace/tasks/limits)
-for all users of Luna's registration together. Each list checked while closed takes up to 5,760 a
-day, and a list on screen up to 720 an hour. A public release needs slower checks or a larger quota.
+for all users of Luna's registration together. A list of up to 100 tasks takes one request: up to 288 a
+day while closed, and up to 120 an hour on screen. About 170 lists checked while closed all day would
+use the whole quota, so a wide release needs a larger one.
 
 The maintainer enables the [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com)
 and adds both rights in the existing [OAuth project](../src-tauri/registration/README.md).
